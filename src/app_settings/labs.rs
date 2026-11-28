@@ -100,7 +100,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, and the graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, and the graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -117,7 +117,6 @@ pub struct LabsSettings {
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
     pub live_chapters: bool,
-    pub playground: bool,
     /// Names and terms shown in the focused window become temporary
     /// vocabulary for each dictation (macOS).
     pub screen_vocabulary: bool,
@@ -156,6 +155,15 @@ pub struct LabsSettings {
     /// wording on this Mac instead of the OpenCode rewrite and the cleanup
     /// (macOS).
     pub neutral_voice: bool,
+    /// Ums, repeated words, false starts, and spoken corrections leave an
+    /// English dictation: Hex's own tagger proposes the words to remove, on
+    /// this Mac's CPU, and a guard admits them. It only removes words (macOS,
+    /// Labs › Clean up what I say).
+    pub cleanup_tagger: bool,
+    /// The next cleanup tagger runs in place of `cleanup_tagger`: it also
+    /// writes spoken numbers, emails, and links as text, from a model folder
+    /// on this Mac (macOS developer builds, Labs › Clean up what I say v2).
+    pub cleanup_tagger_v2: bool,
     /// `second_dictation_hotkey` dictates like the dictation shortcut (issue 627).
     pub second_dictation_shortcut: bool,
     /// Up to four more dictation shortcuts, each with its own activation
@@ -272,6 +280,10 @@ pub struct LabsSettings {
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
     pub meeting_microphone_mute: bool,
+    /// A meeting recording of a Slack huddle reads who Slack shows speaking
+    /// and names remote speakers in the transcript (macOS; Labs › Speaker
+    /// names).
+    pub meeting_speaker_names: bool,
     /// The meeting recording indicator stays on the display it was dragged
     /// to, instead of only the primary display (macOS and Windows).
     pub meeting_indicator_display: bool,
@@ -313,6 +325,10 @@ pub struct LabsSettings {
     /// coding agents' own folders and, on macOS, links `hex` onto PATH
     /// (Labs › Install agent skill from Annotate).
     pub annotate_agent_install: bool,
+    /// Pressing the Annotate shortcut while a finished capsule shows Paste,
+    /// with no list open, pastes as clicking Paste does (macOS; Labs ›
+    /// Shortcut pastes a capture).
+    pub annotate_shortcut_pastes: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -519,7 +535,6 @@ impl Default for LabsSettings {
             failure_notices: false,
             live_typing: false,
             live_chapters: false,
-            playground: false,
             screen_vocabulary: false,
             learn_from_corrections: false,
             cursor_context: false,
@@ -535,6 +550,8 @@ impl Default for LabsSettings {
             filler_words: false,
             clean_up_with_apple_intelligence: false,
             neutral_voice: false,
+            cleanup_tagger: false,
+            cleanup_tagger_v2: false,
             second_dictation_shortcut: false,
             more_dictation_shortcuts: false,
             terminal_paste_shortcut: false,
@@ -582,6 +599,7 @@ impl Default for LabsSettings {
             vocabulary_menu: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
+            annotate_shortcut_pastes: false,
             api_processing: false,
             api_timestamps: false,
             team_auth: false,
@@ -613,6 +631,7 @@ impl Default for LabsSettings {
             transcript_edits: false,
             stop_any_call_recording: false,
             meeting_microphone_mute: false,
+            meeting_speaker_names: false,
             meeting_indicator_display: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,

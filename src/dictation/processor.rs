@@ -58,6 +58,12 @@ struct DictationLabs {
     spoken_formatting: bool,
     spoken_symbols: bool,
     filler_words: bool,
+    /// Labs › Clean up what I say: the tagger takes disfluencies out of an
+    /// English dictation ahead of any cleanup pass or rewrite (macOS).
+    cleanup_tagger: bool,
+    /// Labs › Clean up what I say v2: the next tagger cleans in place of
+    /// v1 (macOS developer builds).
+    cleanup_tagger_v2: bool,
     /// Labs › Dictation style's choice while on; None leaves the text as
     /// the corrections and rewrite wrote it.
     dictation_style: Option<DictationStyle>,
@@ -70,6 +76,8 @@ impl DictationLabs {
             spoken_formatting: crate::labs::spoken_formatting(),
             spoken_symbols: crate::labs::spoken_symbols(),
             filler_words: crate::labs::filler_words(),
+            cleanup_tagger: crate::labs::cleanup_tagger(),
+            cleanup_tagger_v2: crate::labs::cleanup_tagger_v2(),
             dictation_style: crate::labs::dictation_style(),
         }
     }
@@ -594,6 +602,28 @@ impl Profiles {
                 language,
             );
         }
+        // Labs › Clean up what I say: the tagger takes the ums, repeats, and
+        // spoken corrections out of what was heard, ahead of the Apple
+        // Intelligence pass or the mode's rewrite. Verbatim, numbers alone,
+        // and typed text stay as they are.
+        let (corrected, tagged) = if source == Source::Dictation {
+            crate::dictation::cleanup::stage(
+                crate::dictation::cleanup::Model::chosen(
+                    labs.cleanup_tagger,
+                    labs.cleanup_tagger_v2,
+                ),
+                &corrected,
+                &crate::dictation::cleanup::Dictation {
+                    language,
+                    style,
+                    numbers_only,
+                    cancelled,
+                    vocabulary: &profile.vocabulary,
+                },
+            )
+        } else {
+            (corrected, None)
+        };
         if profile.ai_enabled && numbers_only {
             tracing::info!(
                 profile = profile.name,
@@ -618,7 +648,9 @@ impl Profiles {
                 Processed {
                     text,
                     nothing: false,
-                    observation,
+                    // One step is recorded: the Apple Intelligence pass when
+                    // it ran, else the tagger's.
+                    observation: observation.or(tagged),
                     transformations: profile.transformations.clone(),
                 },
                 style,
@@ -1106,9 +1138,13 @@ fn model_is_available(model: &ModelInfo) -> bool {
 static CACHED_RANKED_CANDIDATES: std::sync::Mutex<Option<(Service, Vec<Model>)>> =
     std::sync::Mutex::new(None);
 
+/// An empty list is never cached: a catalog read while OpenCode was still
+/// loading its providers lists no ranked model yet, and no candidate would
+/// ever fail to drop it (#3050). The next generation reads the catalog again.
 fn cache_ranked_candidates(service: &Service, catalog: &ModelCatalog) {
+    let candidates = catalog.ranked_candidates(None);
     if let Ok(mut guard) = CACHED_RANKED_CANDIDATES.lock() {
-        *guard = Some((service.clone(), catalog.ranked_candidates(None)));
+        *guard = (!candidates.is_empty()).then(|| (service.clone(), candidates));
     }
 }
 
@@ -2047,6 +2083,8 @@ mod tests {
             spoken_formatting: true,
             spoken_symbols: true,
             filler_words: true,
+            cleanup_tagger: false,
+            cleanup_tagger_v2: false,
             dictation_style: None,
         };
         let speech = "um first new line done comma thanks";
@@ -2129,6 +2167,142 @@ mod tests {
         );
         assert_eq!(api.text, "Um, I'll call Ravi.");
         assert_eq!(dictated.transformations, ["lowercase"]);
+    }
+
+    /// Labs › Clean up what I say: the tagger's deletions reach the paste of
+    /// an English dictation, after the corrections and ahead of the style and
+    /// the transformations, and nothing else.
+    #[test]
+    fn the_cleanup_tagger_cleans_an_english_dictation_and_nothing_else() {
+        use crate::app_settings::DictationStyle;
+        use crate::dictation::text_replacements::TextReplacement;
+        let profiles = Profiles::new(
+            Profile::new("Global", "")
+                .replacements(ReplacementSet::new(&[TextReplacement {
+                    matched_phrase: "ravi".into(),
+                    output: "Ravi".into(),
+                }]))
+                .transformations(vec!["lowercase".into()]),
+        );
+        let context = context("Zed", None);
+        let cancelled = AtomicBool::new(false);
+        let on = DictationLabs {
+            cleanup_tagger: true,
+            ..DictationLabs::default()
+        };
+        let said = "Um, call ravi on Tuesday, no wait, Thursday.";
+        let run = |text: &str, language: &str, source: Source, labs: DictationLabs| {
+            profiles.process_cancellable_inner(
+                text, language, &context, &cancelled, source, None, true, labs,
+            )
+        };
+        crate::dictation::cleanup::stand_in(Some(Ok(&["um", "tuesday", "no", "wait"])));
+
+        let cleaned = run(said, "en", Source::Dictation, on);
+        assert_eq!(cleaned.text, "Call Ravi on Thursday.");
+        let observation = cleaned.observation.as_ref().unwrap();
+        assert_eq!(observation.profile, "Clean up what I say");
+        assert_eq!((&observation.model, &observation.fallback), (&None, &None));
+        assert_eq!(cleaned.transformations, ["lowercase"]);
+
+        // The lab off, another language, typed text, Verbatim, and numbers
+        // alone never reach the tagger.
+        let as_heard = "Um, call Ravi on Tuesday, no wait, Thursday.";
+        let off = run(said, "en", Source::Dictation, DictationLabs::default());
+        assert_eq!((off.text.as_str(), &off.observation), (as_heard, &None));
+        for language in ["de", "auto"] {
+            let other = run(said, language, Source::Dictation, on);
+            assert_eq!((other.text.as_str(), &other.observation), (as_heard, &None));
+        }
+        let typed = run(said, "en", Source::TypedText, on);
+        assert_eq!((typed.text.as_str(), &typed.observation), (as_heard, &None));
+        let verbatim = DictationLabs {
+            dictation_style: Some(DictationStyle::Verbatim),
+            ..on
+        };
+        let verbatim = run(said, "en", Source::Dictation, verbatim);
+        assert_eq!(verbatim.text, as_heard);
+        assert_eq!(verbatim.observation, None);
+        let numbers = run("1, 2, 3", "en", Source::Dictation, on);
+        assert_eq!(
+            (numbers.text.as_str(), &numbers.observation),
+            ("1, 2, 3", &None)
+        );
+
+        // The style writes the tagger's text, not the words as heard.
+        let casual = DictationLabs {
+            dictation_style: Some(DictationStyle::Casual),
+            ..on
+        };
+        assert_eq!(
+            run(said, "en", Source::Dictation, casual).text,
+            "call Ravi on Thursday"
+        );
+        crate::dictation::cleanup::stand_in(None);
+    }
+
+    /// A tagger that is still downloading, late, or broken pastes the
+    /// corrected words as heard and says why in History.
+    #[test]
+    fn a_tagger_that_cannot_answer_keeps_the_corrected_transcript() {
+        use crate::dictation::cleanup::Skip;
+        let profiles = Profiles::new(Profile::new("Global", ""));
+        let on = DictationLabs {
+            cleanup_tagger: true,
+            ..DictationLabs::default()
+        };
+        for (skip, why) in [
+            (Skip::ModelMissing, "the cleanup model is still downloading"),
+            (Skip::Late, "the cleanup took longer than 150 ms"),
+            (Skip::Failed("no model".into()), "no model"),
+        ] {
+            crate::dictation::cleanup::stand_in(Some(Err(skip)));
+            let processed = profiles.process_cancellable_inner(
+                "Um, so we go",
+                "en",
+                &context("Zed", None),
+                &AtomicBool::new(false),
+                Source::Dictation,
+                None,
+                true,
+                on,
+            );
+            assert_eq!(processed.text, "Um, so we go");
+            assert!(!processed.nothing);
+            let observation = processed.observation.unwrap();
+            assert_eq!(observation.profile, "Clean up what I say");
+            assert_eq!(observation.fallback.as_deref(), Some(why));
+        }
+        crate::dictation::cleanup::stand_in(None);
+    }
+
+    /// Labs › Clean up what I say v2 cleans in place of v1 while both are
+    /// on, and History names it.
+    #[test]
+    fn the_cleanup_tagger_v2_cleans_in_place_of_v1() {
+        let profiles = Profiles::new(Profile::new("Global", ""));
+        let both = DictationLabs {
+            cleanup_tagger: true,
+            cleanup_tagger_v2: true,
+            ..DictationLabs::default()
+        };
+        crate::dictation::cleanup::stand_in(Some(Ok(&["um"])));
+        crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um", "so"])));
+        let processed = profiles.process_cancellable_inner(
+            "Um, so we go",
+            "en",
+            &context("Zed", None),
+            &AtomicBool::new(false),
+            Source::Dictation,
+            None,
+            true,
+            both,
+        );
+        assert_eq!(processed.text, "We go");
+        let observation = processed.observation.unwrap();
+        assert_eq!(observation.profile, "Clean up what I say v2");
+        crate::dictation::cleanup::stand_in_v2(None);
+        crate::dictation::cleanup::stand_in(None);
     }
 
     /// Labs › Transform typed text runs the same profile but never the
@@ -2354,28 +2528,45 @@ mod tests {
 
     #[test]
     fn only_model_unavailability_is_retried() {
-        for names_model in [false, true] {
-            assert!(retryable_generation_error(
-                "Model unavailable: example/rewrite-model",
-                names_model
-            ));
-            assert!(!retryable_generation_error(
-                "Provider request failed",
-                names_model
-            ));
-            assert!(!retryable_generation_error(
-                "processor returned empty text",
-                names_model
-            ));
-        }
         assert!(retryable_generation_error(
-            "Model not found: example/rewrite-model",
-            true
+            "Model unavailable: example/rewrite-model"
         ));
-        assert!(!retryable_generation_error(
-            "Model not found: example/rewrite-model",
-            false
+        assert!(retryable_generation_error(
+            "Model not found: example/rewrite-model"
         ));
+        assert!(!retryable_generation_error("Provider request failed"));
+        assert!(!retryable_generation_error("processor returned empty text"));
+    }
+
+    /// A request naming no model is asked once more when OpenCode's own
+    /// default is briefly missing while an idle workspace boots (#3048).
+    #[test]
+    fn opencode_default_model_not_found_at_startup_is_retried_once() {
+        let mut posts = 0;
+        let text = generate_single_model(
+            "Rewrite.",
+            None,
+            Instant::now(),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            |_, _, _| {
+                posts += 1;
+                Ok(if posts == 1 {
+                    Response::Error {
+                        message: "Model not found: opencode-go/claude-haiku-5-5".into(),
+                    }
+                } else {
+                    Response::Success {
+                        data: ResponseData {
+                            text: "rewritten".into(),
+                        },
+                    }
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(text, "rewritten");
+        assert_eq!(posts, 2);
     }
 
     /// A chosen model OpenCode reports missing while its provider still loads
@@ -2516,6 +2707,31 @@ mod tests {
         );
     }
 
+    /// A catalog read before OpenCode lists its providers has no ranked
+    /// model; the next generation must read the catalog again instead of
+    /// reusing that empty list until Hex restarts (#3050).
+    #[test]
+    fn an_empty_catalog_is_read_again_by_the_next_generation() {
+        let loaded = r#"{"data":[{"id":"gemini-3.1-flash-lite","providerID":"google","name":"Gemini 3.1 Flash Lite","enabled":true,"capabilities":{"output":["text"]},"variants":[]}]}"#;
+        let (url, server) = crate::desktop::opencode_service::tests::serve(vec![
+            ("GET /api/model".into(), 200, r#"{"data":[]}"#.into()),
+            ("GET /api/model".into(), 200, loaded.into()),
+        ]);
+        let service = crate::desktop::opencode_service::tests::fixture(&url);
+        let cancelled = AtomicBool::new(false);
+
+        assert!(ranked_candidates_for(&service, Duration::from_secs(5), &cancelled).is_empty());
+        let candidates = ranked_candidates_for(&service, Duration::from_secs(5), &cancelled);
+
+        assert_eq!(
+            candidates
+                .first()
+                .map(|model| (model.provider.as_str(), model.id.as_str())),
+            Some(("google", "gemini-3.1-flash-lite"))
+        );
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
     /// The service fixture answering each `(path, status, body)` POST in order.
     fn generation_server(
         routes: Vec<(&'static str, u16, &'static str)>,
@@ -2541,24 +2757,32 @@ mod tests {
     }
 
     #[test]
-    fn generation_falls_back_to_the_legacy_route_only_when_the_new_one_is_missing() {
+    fn generation_falls_back_to_legacy_routes_only_when_newer_ones_are_missing() {
         let success = r#"{"data":{"text":"fixture result"}}"#;
         let unavailable = r#"{"_tag":"InvalidRequestError","message":"Model unavailable: x"}"#;
         for (routes, expected) in [
             (
                 vec![
+                    ("/api/experimental/generate/text", 404, ""),
                     ("/api/experimental/generate", 404, ""),
                     ("/api/generate", 200, success),
                 ],
                 Ok("fixture result"),
             ),
             (
-                vec![("/api/experimental/generate", 400, unavailable)],
+                vec![
+                    ("/api/experimental/generate/text", 404, ""),
+                    ("/api/experimental/generate", 200, success),
+                ],
+                Ok("fixture result"),
+            ),
+            (
+                vec![("/api/experimental/generate/text", 400, unavailable)],
                 Err("Model unavailable: x"),
             ),
             (
                 vec![(
-                    "/api/experimental/generate",
+                    "/api/experimental/generate/text",
                     404,
                     r#"{"_tag":"NotFoundError","message":"Model not found: github-copilot/gpt-5.4-nano"}"#,
                 )],
@@ -2567,10 +2791,11 @@ mod tests {
             (
                 vec![
                     (
-                        "/api/experimental/generate",
+                        "/api/experimental/generate/text",
                         404,
                         r#"{"error":"Not Found"}"#,
                     ),
+                    ("/api/experimental/generate", 404, ""),
                     ("/api/generate", 404, ""),
                 ],
                 Err("does not serve a generation route"),
@@ -2805,12 +3030,12 @@ mod tests {
         ];
         let (service, server) = generation_server(vec![
             (
-                "/api/experimental/generate",
+                "/api/experimental/generate/text",
                 400,
                 r#"{"message":"Model unavailable: google/gemini-3.1-flash-lite"}"#,
             ),
             (
-                "/api/experimental/generate",
+                "/api/experimental/generate/text",
                 200,
                 r#"{"data":{"text":"resolved from second ranked model"}}"#,
             ),
@@ -3007,7 +3232,7 @@ mod tests {
     #[test]
     fn a_meeting_generation_posts_one_request_naming_no_model() {
         let (service, server) = generation_server(vec![(
-            "/api/experimental/generate",
+            "/api/experimental/generate/text",
             200,
             r#"{"data":{"text":"from OpenCode's default"}}"#,
         )]);

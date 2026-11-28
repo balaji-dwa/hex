@@ -8,9 +8,7 @@ impl Feature {
     /// The card's title.
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Meetings => "Meetings (beta)",
             Self::VoiceFilter => "Voice Filter",
-            Self::Playground => "Playground",
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
             Self::FailureNotices => "Failure notices",
@@ -33,6 +31,8 @@ impl Feature {
             Self::FillerWords => "Remove filler words",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
+            Self::CleanupTagger => "Clean up what I say",
+            Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
@@ -92,6 +92,7 @@ impl Feature {
             Self::VocabularyMenu => "Vocabulary menu",
             Self::AnnotateAgentTools => "Agent tools for captures",
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
+            Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -104,15 +105,14 @@ impl Feature {
             Self::MeetingIndicatorDisplay => "Indicator on any display",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
+            Self::MeetingSpeakerNames => "Speaker names",
         }
     }
 
     /// The card's one line, under its title.
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::Meetings => "Record calls and keep a written copy",
             Self::VoiceFilter => "A Hex Microphone other apps can pick, with live voice filters",
-            Self::Playground => "Browse scenes and stories in a window",
             Self::LiveText => {
                 "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted"
             }
@@ -170,6 +170,12 @@ impl Feature {
             }
             Self::NeutralVoice => {
                 "Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show"
+            }
+            Self::CleanupTagger => {
+                "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
+            }
+            Self::CleanupTaggerV2 => {
+                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac"
             }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"
@@ -351,6 +357,9 @@ impl Feature {
             Self::AnnotateAgentInstall => {
                 "Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH"
             }
+            Self::AnnotateShortcutPastes => {
+                "Press the Annotate shortcut again to paste a finished capture when its capsule shows Paste"
+            }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {
                 "Format every dictation as Polished, Casual, Notes, or Verbatim, like the iPhone app, without an AI model"
@@ -384,6 +393,9 @@ impl Feature {
             }
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
+            }
+            Self::MeetingSpeakerNames => {
+                "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
             }
         }
     }

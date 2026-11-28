@@ -144,6 +144,7 @@ fn empty_list() -> crate::rune_ui::capture_capsule::flow::List {
         footer: crate::rune_ui::capture_capsule::flow::Footer::Suggesting,
         always: None,
         queued: false,
+        suggested: 0,
     }
 }
 

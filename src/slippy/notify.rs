@@ -50,7 +50,7 @@ pub(super) fn authorize() {
 
 pub(super) fn post(ts: &str, seq: u64, title: &str, body: &str) {
     let identifier = format!("hex.slippy.{ts}.{seq}");
-    let link = format!("{}://slippy/{ts}", crate::rune_ui::story_link::scheme());
+    let link = format!("{}://slippy/{ts}", crate::rune_ui::deep_link::scheme());
     let string = |value: &str| CString::new(value.replace('\0', "")).unwrap_or_default();
     let (identifier, title, body, link) = (
         string(&identifier),
