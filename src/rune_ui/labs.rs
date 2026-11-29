@@ -830,6 +830,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             #[cfg(hex_capture)]
             if ui.platform.scrawl.is_some() {
                 rows.push(row(Feature::AnnotateShortcutPastes, Some(&KEYBOARD)));
+                // Hex's session tap hands the open suggestions their arrow keys.
+                rows.push(row(Feature::AnnotateArrowSuggestions, Some(&KEYBOARD)));
             }
         }
     }
@@ -868,12 +870,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));
-    // Core ML runs the tagger, and only macOS builds link its bridge, so
+    // Core ML runs the v1 tagger, and only macOS builds link its bridge, so
     // Linux renders of macOS scenes leave it out.
     if caps.os == super::platform::Os::Macos && cfg!(target_os = "macos") {
         rows.push(row(Feature::CleanupTagger, Some(&SPARKLES)));
-        rows.push(row(Feature::CleanupTaggerV2, Some(&SPARKLES)));
     }
+    // Every OS runs the v2 tagger (Core ML on macOS, pure-Rust ONNX on Windows
+    // and Linux) in developer builds.
+    rows.push(row(Feature::CleanupTaggerV2, Some(&SPARKLES)));
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
     rows.push(row(Feature::DictationStyle, None));
@@ -995,6 +999,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::CopyCaptureZip, Some(&FOLDER)));
         rows.push(row(Feature::AnnotateAgentTools, Some(&TERMINAL)));
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
+        rows.push(row(
+            Feature::AnnotateLastSession,
+            Some(Pane::Annotate.icon()),
+        ));
+        rows.push(row(
+            Feature::AnnotateRepeatSend,
+            Some(Pane::Annotate.icon()),
+        ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
@@ -1137,6 +1149,9 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::AnnotateAgentTools => "lab-annotate-agent-tools",
         Feature::AnnotateAgentInstall => "lab-annotate-agent-install",
         Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
+        Feature::AnnotateLastSession => "lab-annotate-last-session",
+        Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
+        Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
         Feature::MeetingImport => "lab-meeting-import",
         Feature::TranscriptEdits => "lab-transcript-edits",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",

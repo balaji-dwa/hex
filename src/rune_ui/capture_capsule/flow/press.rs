@@ -16,6 +16,12 @@ impl Flow {
         .then_some(bundle)
     }
 
+    /// Keeps a finished capsule visible briefly while an async action settles.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_hold(&mut self, now: f64) {
+        self.fold_hold(now);
+    }
+
     pub(super) fn paste_bundle(&self) -> Option<&std::path::PathBuf> {
         if self.uncopied {
             return None;

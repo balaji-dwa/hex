@@ -484,7 +484,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.cleanup_tagger_v2",
         Kind::Bool,
-        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (macOS, developer builds)",
+        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (developer builds)",
     ),
     key(
         "labs.second_dictation_shortcut",
@@ -693,6 +693,21 @@ pub(super) const KEYS: &[Key] = &[
         "labs.annotate_agent_install",
         Kind::Bool,
         "Labs: Annotate gains an Agents section that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, copies the npx skills add command, and on macOS links hex onto PATH without replacing another program's hex (macOS, Linux, Windows)",
+    ),
+    key(
+        "labs.annotate_last_session",
+        Kind::Bool,
+        "Labs: a capture's suggestions lead with the session the last capture of the same site, terminal folder or app was sent to by hand in the past day; a suggestion only, never sent on its own, and saved rules still decide first (macOS, Linux, Windows)",
+    ),
+    key(
+        "labs.annotate_repeat_send",
+        Kind::Bool,
+        "Labs: a capture made within five minutes of sending one of the same site, terminal folder or app to a session by hand is sent to that session after the Undo countdown, and each send keeps the run going; Undo ends the run, and saved rules still decide first (macOS, Linux, Windows)",
+    ),
+    key(
+        "labs.annotate_arrow_suggestions",
+        Kind::Bool,
+        "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
     ),
     key(
         "labs.annotate_shortcut_pastes",

@@ -1091,6 +1091,7 @@ mod tests {
                     always: None,
                     queued: false,
                     suggested: 1,
+                    arrows: false,
                 },
             )),
             ..Done::plain(Lead::Check, "")

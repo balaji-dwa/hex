@@ -145,6 +145,7 @@ fn empty_list() -> crate::rune_ui::capture_capsule::flow::List {
         always: None,
         queued: false,
         suggested: 0,
+        arrows: false,
     }
 }
 

@@ -7,6 +7,7 @@ struct ExperimentsSettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
     @State private var cleanupAvailability = AppleIntelligenceCleanupAvailability.current
+    @State private var cleanupV2Installed = CleanupV2ModelStore.isInstalled()
     @State private var adaptiveTouchStatus = AdaptiveTouchStatus.sessionOnly
     @State private var confirmingTouchReset = false
 
@@ -68,6 +69,7 @@ struct ExperimentsSettingsPage: View {
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
         .onAppear {
             cleanupAvailability = AppleIntelligenceCleanupAvailability.current
+            cleanupV2Installed = CleanupV2ModelStore.isInstalled()
             refreshAdaptiveTouchStatus()
             revision += 1
         }
@@ -109,6 +111,25 @@ struct ExperimentsSettingsPage: View {
                 )
             )
             .disabled(!cleanupAvailability.isAvailable)
+
+            SettingsDivider()
+
+            SettingsToggleRow(
+                title: String(localized: "Clean up what I say v2"),
+                detail: cleanupV2Installed
+                    ? String(localized: "Fixes fillers, self-corrections, and punctuation on device")
+                    : String(localized: "Model not installed yet"),
+                isOn: toggleBinding(
+                    { CleanupV2Settings().isEnabled },
+                    { enabled in
+                        CleanupV2Settings().isEnabled = enabled
+                        if !enabled {
+                            CleanupV2Engine.shared.unload()
+                        }
+                    }
+                )
+            )
+            .disabled(!cleanupV2Installed)
         }
     }
 
@@ -254,7 +275,7 @@ struct ExperimentsSettingsPage: View {
 
             if adaptiveTouchOn {
                 Text(adaptiveTouchStatusText)
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -267,7 +288,7 @@ struct ExperimentsSettingsPage: View {
                     confirmingTouchReset = true
                 } label: {
                     Text("Reset touch learning")
-                        .font(.system(size: 15, weight: .regular))
+                        .font(.body)
                         .foregroundStyle(HexTheme.danger)
                         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                         .padding(.horizontal, 16)

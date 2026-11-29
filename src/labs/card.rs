@@ -93,6 +93,9 @@ impl Feature {
             Self::AnnotateAgentTools => "Agent tools for captures",
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
+            Self::AnnotateLastSession => "Suggest the last session",
+            Self::AnnotateRepeatSend => "Repeat the last send",
+            Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -175,7 +178,7 @@ impl Feature {
                 "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
             }
             Self::CleanupTaggerV2 => {
-                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac"
+                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer"
             }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"
@@ -359,6 +362,15 @@ impl Feature {
             }
             Self::AnnotateShortcutPastes => {
                 "Press the Annotate shortcut again to paste a finished capture when its capsule shows Paste"
+            }
+            Self::AnnotateLastSession => {
+                "Suggests the session your last capture of the same site, terminal folder, or app went to"
+            }
+            Self::AnnotateArrowSuggestions => {
+                "Opens a finished capture's top five sessions so the arrow keys and Return send it"
+            }
+            Self::AnnotateRepeatSend => {
+                "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes"
             }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {

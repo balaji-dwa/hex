@@ -9,7 +9,9 @@ Agent or terminal                                  // control.cli; every OS
 │   ├── Speech -> the loaded model's device ("Vulkan — AMD Radeon RX 9060 XT"),
 │   │   or "CPU (GPU start crashed twice)" after a Windows GPU-start
 │   │   crash; omitted before a load, once unloaded, and on macOS
-│   ├── Wayland listener -> its warning names a missing wl-copy before paste fails
+│   ├── Wayland listener -> its warning names a missing wl-copy before paste fails,
+│   │   or a missing wtype where the compositor's virtual keyboard is the only way
+│   │   to paste (no RemoteDesktop portal)
 │   ├── Capture -> listener query: shortcut/CLI or SDK recording, including a
 │   │   pending microphone start and release tail, plus accepted output jobs
 │   │   └── Listener does not answer -> capture unknown, never inferred idle from logs
@@ -21,6 +23,10 @@ Agent or terminal                                  // control.cli; every OS
 │   │   managed copy. Any other launch that exits gets a 2 s grace
 │   ├── Still no answer after an exit -> failed, "run `hex start` again":
 │   │   another Hex is probably still shutting down and holds the instance
+│   ├── Windows: neither `hex.com` nor `hex.exe` lets the caller's terminal
+│   │   or pipe handles reach the launched Hex, and it leaves the caller's job
+│   │   when the job allows it, so the command returns once Hex answers and
+│   │   Hex outlives a closed terminal or `timeout`
 │   └── The caller's HEX_* variables -> open --env (values never logged)
 ├── hex quit | restart [--force]
 │   ├── Meeting or dictation in progress, no --force -> refused, exit 1
