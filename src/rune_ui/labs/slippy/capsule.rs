@@ -67,8 +67,14 @@ pub(crate) fn send(bundle: PathBuf) {
         return;
     }
     let send = match slippy::send_annotation_bundle(bundle.clone()) {
-        Ok(receiver) => Send::Pending(receiver),
-        Err(error) => Send::Finished(Err(error)),
+        Ok(receiver) => {
+            tracing::info!(target: "hex::slippy", "Slippy capsule send queued");
+            Send::Pending(receiver)
+        }
+        Err(error) => {
+            tracing::warn!(target: "hex::slippy", error = ?error, "Slippy capsule send rejected");
+            Send::Finished(Err(error))
+        }
     };
     *state = Some((bundle, send));
 }
@@ -81,7 +87,12 @@ pub(crate) fn pending() -> bool {
     };
     if let Send::Pending(receiver) = send {
         match result(receiver) {
-            Some(answer) => *send = Send::Finished(answer.map(|_| ())),
+            Some(answer) => {
+                if let Err(error) = &answer {
+                    tracing::warn!(target: "hex::slippy", error = ?error, "Slippy capsule send failed");
+                }
+                *send = Send::Finished(answer.map(|_| ()));
+            }
             None => return true,
         }
     }

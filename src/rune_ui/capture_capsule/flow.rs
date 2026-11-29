@@ -1298,8 +1298,14 @@ impl Flow {
 
     /// A folded list leaves the capsule up a brief moment more, not
     /// at once.
-    fn fold_hold(&mut self, now: f64) {
+    pub(super) fn fold_hold(&mut self, now: f64) {
         self.hold_floor = self.hold_floor.max(now + tuning::get().brief_hold_s);
+    }
+
+    /// Keeps a finished capsule visible briefly while an async action settles.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_hold(&mut self, now: f64) {
+        self.fold_hold(now);
     }
 
     /// When `tick` next has something to do.

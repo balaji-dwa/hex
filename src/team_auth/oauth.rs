@@ -348,7 +348,11 @@ fn decode<T: DeserializeOwned>(
     mut response: Response<Body>,
     error: AuthError,
 ) -> Result<T, AuthError> {
+    let status = response.status().as_u16();
     if !response.status().is_success() {
+        if matches!(status, 408 | 429 | 500..=599) {
+            return Err(AuthError::Service);
+        }
         return Err(error);
     }
     let data = response
