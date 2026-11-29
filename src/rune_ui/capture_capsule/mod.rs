@@ -693,12 +693,13 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
             changed |= s.surface.set_metered(metered, now);
         }
     }
-    changed |= s.flow.tick(now);
-    s.sound();
     #[cfg(target_os = "macos")]
     if crate::rune_ui::labs::slippy::capsule::pending() {
+        s.flow.extend_hold(now);
         tx.wake_after(Duration::from_millis(100));
     }
+    changed |= s.flow.tick(now);
+    s.sound();
     changed |= s.present(now);
     changed |= s.surface.tick(now);
     // Whether the overlay is up this poll: the capsule stays up while it

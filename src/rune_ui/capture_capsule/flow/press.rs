@@ -132,12 +132,13 @@ impl Flow {
                 self.phase = Phase::Dismissed;
                 vec![Action::Paste(bundle)]
             }
-            (_, Id::Slippy) => self
-                .slippy_bundle()
-                .cloned()
-                .map(Action::SendSlippy)
-                .into_iter()
-                .collect(),
+            (_, Id::Slippy) => {
+                let Some(bundle) = self.slippy_bundle().cloned() else {
+                    return Vec::new();
+                };
+                self.fold_hold(now);
+                vec![Action::SendSlippy(bundle)]
+            }
             (_, Id::Inspect) => {
                 self.phase = Phase::Dismissed;
                 vec![Action::Inspect]

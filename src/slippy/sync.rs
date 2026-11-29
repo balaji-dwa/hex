@@ -58,6 +58,7 @@ pub(crate) struct Handle {
 
 struct Shared {
     cancelled: AtomicBool,
+    reauth: AtomicBool,
     pane: AtomicBool,
     state: Mutex<State>,
     wake: Wake,
@@ -184,8 +185,11 @@ pub(super) fn reconcile_with(
     if service.worker.is_none()
         && let Ok(auth) = auth()
     {
-        service.worker = Worker::start(auth, member, pane, Arc::new(wake)).ok();
-        ACTIVE.store(service.worker.is_some(), Ordering::Release);
+        ACTIVE.store(true, Ordering::Release);
+        match Worker::start(auth, member, pane, Arc::new(wake)) {
+            Ok(worker) => service.worker = Some(worker),
+            Err(_) => ACTIVE.store(false, Ordering::Release),
+        }
     }
     if let Some(worker) = &service.worker {
         let was_open = worker.handle.shared.pane.swap(pane, Ordering::AcqRel);
@@ -361,10 +365,19 @@ impl Handle {
     }
 
     fn send(&self, command: Command) -> Result<(), Error> {
+        if self.shared.reauth.load(Ordering::Acquire) {
+            return Err(Error::Auth(AuthError::Refresh));
+        }
         if self.shared.cancelled.load(Ordering::Acquire) {
             return Err(Error::Unavailable);
         }
-        self.commands.send(command).map_err(|_| Error::Unavailable)
+        self.commands.send(command).map_err(|_| {
+            if self.shared.reauth.load(Ordering::Acquire) {
+                Error::Auth(AuthError::Refresh)
+            } else {
+                Error::Unavailable
+            }
+        })
     }
 }
 
@@ -405,6 +418,7 @@ impl Worker {
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             cancelled: AtomicBool::new(false),
+            reauth: AtomicBool::new(false),
             pane: AtomicBool::new(pane),
             state: Mutex::default(),
             wake,
@@ -436,15 +450,40 @@ impl Worker {
     }
 }
 
+fn should_stop(shared: &Shared) -> bool {
+    shared.cancelled.load(Ordering::Acquire) || shared.reauth.load(Ordering::Acquire)
+}
+
+fn drain_on_exit(shared: &Shared, pending: &mut VecDeque<Command>, commands: &Receiver<Command>) {
+    let error = if shared.reauth.load(Ordering::Acquire) {
+        Error::Auth(AuthError::Refresh)
+    } else {
+        Error::Unavailable
+    };
+    while let Ok(command) = commands.try_recv() {
+        pending.push_back(command);
+    }
+    for command in pending.drain(..) {
+        match command {
+            Command::Submit(_, answer) | Command::Reply(_, _, answer) => {
+                let _ = answer.send(Err(error));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command>) {
     // Ask now, not at the first send: a two-second answer would otherwise
     // post before the permission prompt was answered.
     super::notify::authorize();
+    tracing::info!(target: "hex::slippy", "Slippy worker started");
     let mut cursor = Cursor::load(path);
     let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
     poll(shared, client, path, &mut cursor);
-    while !shared.cancelled.load(Ordering::Acquire) {
+    let mut reason = "stop";
+    while !should_stop(shared) {
         while let Ok(command) = commands.try_recv() {
             enqueue(&mut pending, command);
         }
@@ -457,7 +496,14 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                     continue;
                 }
                 match commands.recv_timeout(shared.interval()) {
-                    Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(Command::Stop) => {
+                        reason = "stop";
+                        break;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        reason = "disconnected";
+                        break;
+                    }
                     Ok(command) => {
                         enqueue(&mut pending, command);
                         while let Ok(more) = commands.try_recv() {
@@ -472,11 +518,15 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 }
             }
         };
-        if shared.cancelled.load(Ordering::Acquire) || shared.state.lock().unwrap().needs_reauth {
-            return;
+        if should_stop(shared) {
+            pending.push_front(command);
+            break;
         }
         match command {
-            Command::Stop => return,
+            Command::Stop => {
+                reason = "stop";
+                break;
+            }
             Command::Poll | Command::Refresh => {
                 poll(shared, client, path, &mut cursor);
                 detail(shared, client, matches!(command, Command::Refresh));
@@ -484,8 +534,11 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
             Command::Select => detail(shared, client, false),
             Command::Preview => preview(shared, client),
             Command::Submit(prepare, answer) => {
+                let started = Instant::now();
                 let mut sent = Vec::new();
+                let mut origin_kind = None;
                 let result = prepare().and_then(|(origin, text, files)| {
+                    origin_kind = Some(origin);
                     if shared.cancelled.load(Ordering::Acquire) {
                         return Err(Error::Unavailable);
                     }
@@ -497,6 +550,30 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                         .collect();
                     Ok(created.task)
                 });
+                let ms = started.elapsed().as_millis() as u64;
+                match &result {
+                    Ok(task) => {
+                        let bytes: usize = sent.iter().map(Vec::len).sum();
+                        tracing::info!(
+                            target: "hex::slippy",
+                            origin = ?origin_kind,
+                            ts = %task.ts,
+                            images = sent.len(),
+                            bytes,
+                            ms,
+                            "Slippy task submitted"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "hex::slippy",
+                            origin = ?origin_kind,
+                            error = ?error,
+                            ms,
+                            "Slippy task submit failed"
+                        );
+                    }
+                }
                 let ts = result.as_ref().ok().map(|task| task.ts.clone());
                 finish(shared, result, answer);
                 // What this Mac sent never downloads again.
@@ -505,16 +582,44 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                         shared.cache.stage(&ts, index, bytes);
                     }
                 }
-                poll(shared, client, path, &mut cursor);
+                if !should_stop(shared) {
+                    poll(shared, client, path, &mut cursor);
+                }
             }
             Command::Reply(ts, text, answer) => {
+                let started = Instant::now();
                 let result = client.reply(&ts, &text).map(|reply| reply.task);
+                let ms = started.elapsed().as_millis() as u64;
+                match &result {
+                    Ok(_) => tracing::info!(
+                        target: "hex::slippy",
+                        ts = %ts,
+                        ms,
+                        "Slippy reply sent"
+                    ),
+                    Err(error) => tracing::warn!(
+                        target: "hex::slippy",
+                        ts = %ts,
+                        error = ?error,
+                        ms,
+                        "Slippy reply failed"
+                    ),
+                }
                 finish(shared, result, answer);
-                poll(shared, client, path, &mut cursor);
-                detail(shared, client, false);
+                if !should_stop(shared) {
+                    poll(shared, client, path, &mut cursor);
+                    detail(shared, client, false);
+                }
             }
         }
     }
+    if shared.reauth.load(Ordering::Acquire) {
+        reason = "needs_reauth";
+    } else if shared.cancelled.load(Ordering::Acquire) {
+        reason = "cancelled";
+    }
+    drain_on_exit(shared, &mut pending, &commands);
+    tracing::info!(target: "hex::slippy", reason, "Slippy worker stopped");
 }
 
 /// Keeps user actions (`Select`, `Preview`, `Submit`, `Reply`) ahead of
@@ -654,10 +759,25 @@ fn finish(shared: &Shared, result: Result<Task, Error>, answer: Answer) {
 }
 
 fn report(shared: &Shared, error: Error) {
+    let needs_reauth = matches!(error, Error::Auth(auth) if auth.requires_reauth());
+    if needs_reauth {
+        shared.reauth.store(true, Ordering::Release);
+        ACTIVE.store(false, Ordering::Release);
+    }
+    let mut should_log = needs_reauth;
     shared.update(|state| {
+        should_log |= state.error != Some(error);
         state.error = Some(error);
-        state.needs_reauth |= matches!(error, Error::Auth(auth) if auth.requires_reauth());
+        state.needs_reauth |= needs_reauth;
     });
+    if should_log {
+        tracing::warn!(
+            target: "hex::slippy",
+            error = ?error,
+            needs_reauth,
+            "Slippy sync error"
+        );
+    }
 }
 
 /// Shows the selected thread: its kept detail while that is as new as the

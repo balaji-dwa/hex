@@ -665,6 +665,75 @@ fn sign_out_stops_the_worker_and_clears_its_state() {
     assert!(!super::active());
 }
 
+#[test]
+fn a_worker_reauth_rejection_stops_offering_slippy_and_exits_promptly() {
+    struct SignOutGuard;
+    impl Drop for SignOutGuard {
+        fn drop(&mut self) {
+            super::sign_out();
+            sync::reconcile_with(None, false, || {}, || Err(AuthError::Storage));
+            wait_until("guard worker stop", || !sync::stopping());
+        }
+    }
+
+    let _guard = SignOutGuard;
+    let dir = TempDir::new();
+    let ts = "991795815723.000009";
+    let reject = Arc::new(AtomicBool::new(false));
+    let server_reject = reject.clone();
+    let server =
+        Mock::start(
+            move |request| match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/api/hex/tasks") if server_reject.load(Ordering::Acquire) => {
+                    (401, Vec::new(), json!({}))
+                }
+                ("GET", "/api/hex/tasks") => (
+                    200,
+                    Vec::new(),
+                    json!({
+                        "cursor": 1,
+                        "tasks": [task(ts, "done", 1)],
+                    }),
+                ),
+                ("POST", "/token") => (400, Vec::new(), json!({"error": "invalid_grant"})),
+                _ => (404, Vec::new(), json!({})),
+            },
+        );
+    let auth = server.client(&dir.0);
+    let cursor = auth.cursor_path(MEMBER);
+    let cache = auth.cache_dir(MEMBER);
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("kept"), "saved").unwrap();
+    let auth = Mutex::new(Some(auth));
+    let take = || auth.lock().unwrap().take().ok_or(AuthError::Storage);
+
+    sync::reconcile_with(Some(MEMBER), false, || {}, take);
+    assert!(super::active());
+    wait_until("the first load", || super::snapshot().tasks.len() == 1);
+    assert!(cursor.exists());
+
+    reject.store(true, Ordering::Release);
+    let handle = super::handle().unwrap();
+    handle.refresh();
+    wait_until("reauth required", || super::snapshot().needs_reauth);
+
+    assert!(
+        !super::active(),
+        "a worker needing reauth must stop offering Slippy before the window polls"
+    );
+    wait_until("reauth worker exits and cleans up promptly", || {
+        !cursor.exists() && !cache.exists()
+    });
+    assert!(
+        super::snapshot().needs_reauth,
+        "pane::poll must still see needs_reauth so TeamAuth can transition to NeedsReauth"
+    );
+    assert_eq!(
+        handle.dictation("follow up".into()).err(),
+        Some(Error::Auth(AuthError::Refresh))
+    );
+}
+
 fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity((width * height * 3) as usize);
     for y in 0..height {

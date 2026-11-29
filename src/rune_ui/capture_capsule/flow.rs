@@ -1298,8 +1298,14 @@ impl Flow {
 
     /// A folded list leaves the capsule up a brief moment more, not
     /// at once.
-    fn fold_hold(&mut self, now: f64) {
+    pub(super) fn fold_hold(&mut self, now: f64) {
         self.hold_floor = self.hold_floor.max(now + tuning::get().brief_hold_s);
+    }
+
+    /// Keeps a finished capsule visible briefly while an async action settles.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_hold(&mut self, now: f64) {
+        self.fold_hold(now);
     }
 
     /// When `tick` next has something to do.
@@ -1590,6 +1596,32 @@ mod tests {
         flow.input(Input::Routed(rule()), 2.1);
         assert!(!done(&flow, 2.1).paste);
         assert!(flow.click(Id::Paste, 2.2).is_empty());
+    }
+
+    #[test]
+    fn clicking_slippy_extends_the_finished_capsule_hold() {
+        use super::super::surface::Id;
+        let mut flow = Flow::new();
+        flow.input(
+            Input::Written {
+                bundle: "shown.scrawl".into(),
+                routing: false,
+            },
+            0.0,
+        );
+        let near_end = tuning::get().done_hold_s - 0.5;
+        assert_eq!(
+            flow.click(Id::Slippy, near_end),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+        assert!(
+            !flow.tick(tuning::get().done_hold_s + 0.1),
+            "clicking Slippy near the end of the hold must keep the capsule visible for feedback"
+        );
+        assert!(matches!(
+            flow.pres(tuning::get().done_hold_s + 0.1),
+            Pres::Done(_)
+        ));
     }
 
     #[test]

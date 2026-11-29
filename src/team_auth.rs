@@ -166,11 +166,28 @@ impl Client {
         let state = signed_in(session);
         match result {
             Ok(()) => Ok(RefreshOutcome::Complete(state)),
-            Err(AuthError::Service) => Ok(RefreshOutcome::Retry(state)),
-            Err(error) => state
-                .reauth(error)
-                .map(RefreshOutcome::Complete)
-                .ok_or(error),
+            Err(AuthError::Service) => {
+                tracing::warn!(
+                    target: "hex::team_auth",
+                    error = ?AuthError::Service,
+                    "Team auth check deferred; keeping saved session"
+                );
+                Ok(RefreshOutcome::Retry(state))
+            }
+            Err(error) => {
+                if error != AuthError::Cancelled {
+                    tracing::warn!(
+                        target: "hex::team_auth",
+                        error = ?error,
+                        requires_reauth = error.requires_reauth(),
+                        "Team auth check failed"
+                    );
+                }
+                state
+                    .reauth(error)
+                    .map(RefreshOutcome::Complete)
+                    .ok_or(error)
+            }
         }
     }
 
