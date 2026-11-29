@@ -21,16 +21,21 @@ secrets live in macOS Keychain (`hex-notary` for Apple notarization), `~/.aws/cr
 3. Fetch `origin dev` and `upstream dev`.
 4. If `upstream/dev` is not yet an ancestor of `origin/dev`:
    - Create a temporary worktree on a new branch `codex/upstream-sync-<timestamp>` from `origin/dev`.
-   - Merge the fetched `upstream/dev` SHA cleanly without force-pushing or dropping fork changes.
-   - On merge conflict: abort the merge, push a review branch pointing to the fetched `upstream/dev`,
-     open a fork PR listing the conflicting files, leave `dev` and the live team feed untouched,
-     and report the blocker.
+   - Merge the fetched `upstream/dev` SHA without force-pushing or dropping fork changes
+     (Planner, Team sign-in, Slippy, and team release tooling).
+   - If the merge hits conflicts or post-merge compile, lint, code-shape, or test failures,
+     work through and resolve them cleanly in the temporary worktree. Regenerate
+     `site/src/labs.json` if needed (`HEX_UPDATE_LABS_JSON=1 scripts/check labs::web`), and
+     keep upstream Linux golden PNGs when running on macOS where Linux goldens cannot render.
    - Run `scripts/check`, `scripts/test-app-identity.sh`, `python3 -m unittest discover -s scripts/team-release -p 'test_*.py'`,
      `node --test packaging/team-release-worker/worker.test.mjs`, and `git diff --check`.
-   - On test failure: push the merged candidate, open a fork PR with the failing command output,
-     leave `dev` and the live team feed untouched, and report the blocker.
-   - On pass: push the tested candidate, open a fork PR recording the SHAs and checks, and
-     fast-forward `origin/dev` to the exact tested commit, then fast-forward local `dev`.
+   - Only if a conflict or check failure remains genuinely unresolvable after working through it:
+     push the review branch (or fetched `upstream/dev` if aborted), open a fork PR with the
+     conflicting files or failing command output, leave `dev` and the live team feed untouched,
+     and report the blocker.
+   - On pass: push the tested candidate, open a fork PR recording the SHAs and checks,
+     fast-forward `origin/dev` to the exact tested commit, then fast-forward local `dev`, and
+     clean up the temporary worktree and sync branch.
 
 ## 2. Decide whether a new team release is needed
 
