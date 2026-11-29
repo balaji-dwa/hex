@@ -39,6 +39,8 @@ pub use dictation_processing::{
     DictationMode, DictationPostProcessing, DictationProcessingSettings,
 };
 pub use extra_shortcuts::*;
+#[cfg(target_os = "macos")]
+pub(crate) use hotkeys::layout_key_code;
 pub use hotkeys::*;
 pub use labs::*;
 pub use meeting_folder::default_meeting_output_folder;

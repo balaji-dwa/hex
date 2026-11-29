@@ -305,6 +305,9 @@ pub(crate) enum Input {
     /// The router started posting the capture: a rule's send has gone,
     /// and Undo can no longer stop it.
     Sending,
+    /// Send the finished capture to Slippy (`⌥S` on macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SendSlippy,
 }
 
 /// What the host should do about an input or a click.

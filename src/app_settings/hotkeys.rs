@@ -899,7 +899,7 @@ pub(super) fn paste_key_code() -> u16 {
 
 /// The active layout's key for `character`.
 #[cfg(target_os = "macos")]
-pub(super) fn layout_key_code(character: char) -> Option<u16> {
+pub(crate) fn layout_key_code(character: char) -> Option<u16> {
     shortcut_layout_key_code(character, false)
 }
 

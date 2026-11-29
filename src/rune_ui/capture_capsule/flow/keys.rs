@@ -241,4 +241,72 @@ mod tests {
         assert!(off.input(Input::Record, 0.2).is_empty());
         assert!(shows_paste(&off));
     }
+
+    #[test]
+    fn slippy_shortcut_sends_finished_capsule_only_without_list_or_popover() {
+        let mut flow = Flow::new();
+        assert!(flow.input(Input::SendSlippy, 0.0).is_empty());
+        flow.input(Input::Stage(Stage::Recording), 0.1);
+        assert!(flow.input(Input::SendSlippy, 0.2).is_empty());
+
+        // Finished compact capsule (`Saved` / `Routed` without open list) sends to Slippy.
+        flow.input(
+            Input::Written {
+                bundle: "shown.scrawl".into(),
+                routing: true,
+            },
+            0.3,
+        );
+        assert_eq!(
+            flow.input(Input::SendSlippy, 0.4),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+        flow.input(Input::Routed(suggested()), 0.5);
+        assert_eq!(
+            flow.input(Input::SendSlippy, 0.6),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+
+        // OpenCode search list open: Slippy is hidden and `SendSlippy` does not fire.
+        flow.input(Input::OpenList, 0.7);
+        assert!(flow.slippy_bundle().is_none());
+        assert!(flow.input(Input::SendSlippy, 0.8).is_empty());
+
+        // Closing the search list makes the finished capsule offer Slippy again.
+        flow.input(Input::Escape, 0.9);
+        assert_eq!(
+            flow.input(Input::SendSlippy, 1.0),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+
+        // Arrow-key suggestions list open: `SendSlippy` does not fire either.
+        let mut arrows = written(false, true);
+        arrows.set_arrow_suggestions(true);
+        arrows.input(Input::Routed(suggested()), 0.1);
+        assert!(arrows.slippy_bundle().is_none());
+        assert!(arrows.input(Input::SendSlippy, 0.2).is_empty());
+
+        // Post-send `Always…` popover open: `SendSlippy` does not fire until closed.
+        let mut sent = written(false, true);
+        sent.input(
+            Input::RuleMatch(Some(RuleMatch::App {
+                name: "Arc".into(),
+                bundle_id: "company.thebrowser.Browser".into(),
+            })),
+            0.1,
+        );
+        sent.input(Input::Routed(suggested()), 0.2);
+        sent.click(super::super::super::surface::Id::QuickSend, 0.3);
+        assert_eq!(
+            sent.input(Input::SendSlippy, 0.4),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+        sent.click(super::super::super::surface::Id::Always, 0.5);
+        assert!(sent.slippy_bundle().is_none());
+        assert!(sent.input(Input::SendSlippy, 0.6).is_empty());
+
+        // Dismissed capsule never fires.
+        flow.input(Input::Dismiss, 1.1);
+        assert!(flow.input(Input::SendSlippy, 1.2).is_empty());
+    }
 }

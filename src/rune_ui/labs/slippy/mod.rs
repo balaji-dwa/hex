@@ -1,12 +1,14 @@
 pub(crate) mod capsule;
 mod dictation_pill;
 mod pane;
+mod shortcut;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dictation_pill::{install, offer_dictation};
 pub(in crate::rune_ui) use pane::{Data, open_link, poll, view};
+pub(crate) use shortcut::{Key, key};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 

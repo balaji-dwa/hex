@@ -5,6 +5,9 @@ impl Flow {
     pub(super) fn step(&mut self, input: Input, now: f64) -> Vec<Action> {
         let mut actions = Vec::new();
         self.undo.expire(now);
+        if input == Input::SendSlippy {
+            return self.send_slippy(now);
+        }
         if input == Input::NothingHeard {
             self.silent = true;
             return actions;

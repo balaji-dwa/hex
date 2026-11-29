@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -19,9 +20,12 @@ const RESULT_TIME: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(100);
 
 static OVERLAY: OnceLock<OverlayHandle<Pill>> = OnceLock::new();
+/// Non-zero sequence number while the dictation pill is visible in
+/// `Phase::Offer` and ready to take `⌥S`.
+static OFFER_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
-struct Pill {
+pub(super) struct Pill {
     phase: Phase,
     deadline: Option<Instant>,
     paused: Option<Duration>,
@@ -74,20 +78,59 @@ pub(crate) fn offer_dictation(words: &str) {
     let offered_at = Instant::now();
     overlay.update(move |state, tx| {
         if slippy::active()
-            && offered_at.elapsed() < OFFER_TIME
-            && !matches!(state.phase, Phase::Sending(_))
+            && let Some(remaining) = state.offer(words, offered_at, Instant::now())
         {
-            state.phase = Phase::Offer(words);
-            state.deadline = Some(offered_at + OFFER_TIME);
-            state.paused = None;
+            OFFER_SEQ.store(super::shortcut::next_offer_seq(), Ordering::Release);
             overlay.show();
-            tx.wake_after(OFFER_TIME.saturating_sub(offered_at.elapsed()));
+            tx.wake_after(remaining);
         }
     });
 }
 
+pub(super) fn offer_seq() -> u64 {
+    OFFER_SEQ.load(Ordering::Acquire)
+}
+
+/// Triggers Send to Slippy on the dictation pill if it is currently visible
+/// and offering one. Safe to call from the event-tap thread.
+pub(super) fn trigger_send() -> bool {
+    if !slippy::active() || OFFER_SEQ.swap(0, Ordering::AcqRel) == 0 {
+        return false;
+    }
+    let Some(overlay) = OVERLAY.get() else {
+        return false;
+    };
+    overlay.update(|state, tx| {
+        if slippy::active() && state.is_offering() {
+            state.send(tx);
+        }
+    });
+    true
+}
+
 impl Pill {
-    fn hide(&mut self) {
+    pub(super) fn is_offering(&self) -> bool {
+        matches!(self.phase, Phase::Offer(_))
+    }
+
+    pub(super) fn offer(
+        &mut self,
+        words: String,
+        offered_at: Instant,
+        now: Instant,
+    ) -> Option<Duration> {
+        let elapsed = now.saturating_duration_since(offered_at);
+        if elapsed >= OFFER_TIME || matches!(self.phase, Phase::Sending(_)) {
+            return None;
+        }
+        self.phase = Phase::Offer(words);
+        self.deadline = Some(offered_at + OFFER_TIME);
+        self.paused = None;
+        Some(OFFER_TIME.saturating_sub(elapsed))
+    }
+
+    pub(super) fn hide(&mut self) {
+        OFFER_SEQ.store(0, Ordering::Release);
         *self = Self::default();
         if let Some(overlay) = OVERLAY.get() {
             overlay.hide();
@@ -108,22 +151,35 @@ impl Pill {
         }
     }
 
-    fn send(&mut self, tx: &mut Tx) {
-        if let Phase::Offer(words) = std::mem::take(&mut self.phase) {
-            let response = slippy::handle().and_then(|handle| handle.dictation(words));
-            self.deadline = None;
-            self.paused = None;
-            match response {
-                Ok(receiver) => {
-                    self.phase = Phase::Sending(receiver);
-                    tx.wake_after(TICK);
-                }
-                Err(error) => self.finished(Err(error), tx),
+    pub(super) fn send_with(
+        &mut self,
+        tx: &mut Tx,
+        start: impl FnOnce(String) -> Result<Receiver<Result<Task, Error>>, Error>,
+    ) -> bool {
+        let Phase::Offer(words) = std::mem::take(&mut self.phase) else {
+            return false;
+        };
+        self.deadline = None;
+        self.paused = None;
+        match start(words) {
+            Ok(receiver) => {
+                self.phase = Phase::Sending(receiver);
+                tx.wake_after(TICK);
             }
+            Err(error) => self.finished(Err(error), tx),
         }
+        true
     }
 
-    fn finished(&mut self, result: Result<Task, Error>, tx: &mut Tx) {
+    fn send(&mut self, tx: &mut Tx) {
+        OFFER_SEQ.store(0, Ordering::Release);
+        self.send_with(tx, |words| {
+            slippy::handle().and_then(|handle| handle.dictation(words))
+        });
+    }
+
+    pub(super) fn finished(&mut self, result: Result<Task, Error>, tx: &mut Tx) {
+        OFFER_SEQ.store(0, Ordering::Release);
         self.phase = Phase::Result(result);
         self.deadline = Some(Instant::now() + RESULT_TIME);
         tx.wake_after(RESULT_TIME);
