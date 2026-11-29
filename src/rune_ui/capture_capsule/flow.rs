@@ -1593,6 +1593,32 @@ mod tests {
     }
 
     #[test]
+    fn clicking_slippy_extends_the_finished_capsule_hold() {
+        use super::super::surface::Id;
+        let mut flow = Flow::new();
+        flow.input(
+            Input::Written {
+                bundle: "shown.scrawl".into(),
+                routing: false,
+            },
+            0.0,
+        );
+        let near_end = tuning::get().done_hold_s - 0.5;
+        assert_eq!(
+            flow.click(Id::Slippy, near_end),
+            [Action::SendSlippy("shown.scrawl".into())]
+        );
+        assert!(
+            !flow.tick(tuning::get().done_hold_s + 0.1),
+            "clicking Slippy near the end of the hold must keep the capsule visible for feedback"
+        );
+        assert!(matches!(
+            flow.pres(tuning::get().done_hold_s + 0.1),
+            Pres::Done(_)
+        ));
+    }
+
+    #[test]
     fn the_capsule_takes_only_the_keys_its_state_needs() {
         use crate::capture_host::CapsuleKeys;
         let mut flow = Flow::new();

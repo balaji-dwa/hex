@@ -195,6 +195,53 @@ fn an_offline_refresh_keeps_the_saved_member_and_recovers() {
 }
 
 #[test]
+fn transient_http_errors_during_whoami_and_refresh_keep_the_saved_member() {
+    let fixture = TempDir::new();
+    let server = Mock::start();
+    let client = Client::new(fixture.0.join("session.json"), &server.origin, None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let (open, page) = browser();
+    let signed_in = client.sign_in(&cancel, open).unwrap();
+    assert_eq!(page.recv_timeout(Duration::from_secs(5)).unwrap().0, 200);
+    let saved = fs::read(&client.store).unwrap();
+
+    for status in [
+        "503 Service Unavailable",
+        "502 Bad Gateway",
+        "429 Too Many Requests",
+    ] {
+        server.state.lock().unwrap().whoami_status = Some(status);
+        assert_eq!(
+            client.refresh_if_needed(&cancel),
+            Ok(RefreshOutcome::Retry(signed_in.clone())),
+            "whoami {status} should retry without revoking the session"
+        );
+        assert!(fs::read(&client.store).unwrap() == saved);
+    }
+    server.state.lock().unwrap().whoami_status = None;
+
+    server.state.lock().unwrap().reject_access = true;
+    for status in [
+        "503 Service Unavailable",
+        "502 Bad Gateway",
+        "429 Too Many Requests",
+        "408 Request Timeout",
+    ] {
+        server.state.lock().unwrap().refresh_status = Some(status);
+        assert_eq!(
+            client.refresh_if_needed(&cancel),
+            Ok(RefreshOutcome::Retry(signed_in.clone())),
+            "token refresh {status} should retry without revoking the session"
+        );
+        assert!(fs::read(&client.store).unwrap() == saved);
+    }
+
+    server.state.lock().unwrap().refresh_status = None;
+    assert_verified(client.refresh_if_needed(&cancel).unwrap());
+    assert_eq!(server.state.lock().unwrap().refreshes, 1);
+}
+
+#[test]
 fn whoami_identity_mismatch_requires_reauth_unless_the_check_was_cancelled() {
     let fixture = TempDir::new();
     let server = Mock::start();
@@ -474,6 +521,8 @@ struct MockState {
     wrong_state: bool,
     wrong_member: bool,
     close_whoami: bool,
+    whoami_status: Option<&'static str>,
+    refresh_status: Option<&'static str>,
     cancel_on_whoami: Option<Arc<AtomicBool>>,
     registrations: usize,
     resource_discoveries: usize,
@@ -503,6 +552,8 @@ impl Mock {
             wrong_state: false,
             wrong_member: false,
             close_whoami: false,
+            whoami_status: None,
+            refresh_status: None,
             cancel_on_whoami: None,
             registrations: 0,
             resource_discoveries: 0,
@@ -595,6 +646,9 @@ impl MockState {
                 };
                 if self.close_whoami {
                     return;
+                }
+                if let Some(status) = self.whoami_status {
+                    return respond(stream, status, &[], &json!({"error": "transient"}));
                 }
                 if let Some(cancel) = self.cancel_on_whoami.take() {
                     cancel.store(true, Ordering::Release);
@@ -754,6 +808,9 @@ impl MockState {
                         format!("refresh-{}", self.refreshes)
                     };
                     assert!(form["refresh_token"] == expected);
+                    if let Some(status) = self.refresh_status {
+                        return respond(stream, status, &[], &json!({"error": "transient"}));
+                    }
                     if self.revoke_refresh {
                         return respond(
                             stream,
