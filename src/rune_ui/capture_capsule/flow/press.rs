@@ -2,18 +2,24 @@
 use super::*;
 
 impl Flow {
-    /// The written capture the finished capsule shows, for Slippy.
+    /// The written capture the finished capsule shows, for Slippy: only while
+    /// finished and no OpenCode list/search or `Always…` popover is open.
     pub(crate) fn slippy_bundle(&self) -> Option<&std::path::PathBuf> {
         let (bundle, _) = self.written.as_ref()?;
-        matches!(
-            self.phase,
-            Phase::Saved { .. }
-                | Phase::Routed(_)
-                | Phase::Sent(_)
-                | Phase::Queued { .. }
-                | Phase::Kept { .. }
-        )
-        .then_some(bundle)
+        match &self.phase {
+            Phase::Saved { .. } | Phase::Queued { .. } | Phase::Kept { .. } => Some(bundle),
+            Phase::Routed(routed) if routed.open.is_none() => Some(bundle),
+            Phase::Sent(sent) if sent.always.is_none() => Some(bundle),
+            _ => None,
+        }
+    }
+
+    pub(super) fn send_slippy(&mut self, now: f64) -> Vec<Action> {
+        let Some(bundle) = self.slippy_bundle().cloned() else {
+            return Vec::new();
+        };
+        self.fold_hold(now);
+        vec![Action::SendSlippy(bundle)]
     }
 
     /// Keeps a finished capsule visible briefly while an async action settles.
@@ -138,13 +144,7 @@ impl Flow {
                 self.phase = Phase::Dismissed;
                 vec![Action::Paste(bundle)]
             }
-            (_, Id::Slippy) => {
-                let Some(bundle) = self.slippy_bundle().cloned() else {
-                    return Vec::new();
-                };
-                self.fold_hold(now);
-                vec![Action::SendSlippy(bundle)]
-            }
+            (_, Id::Slippy) => self.send_slippy(now),
             (_, Id::Inspect) => {
                 self.phase = Phase::Dismissed;
                 vec![Action::Inspect]

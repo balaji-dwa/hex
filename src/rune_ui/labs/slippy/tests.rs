@@ -451,3 +451,353 @@ fn the_preview_decodes_the_full_image_only_while_open() {
     assert!(!rt.state.lab_store.slippy.sync_images(None));
     assert!(rt.state.lab_store.slippy.full.is_none());
 }
+
+#[test]
+fn option_s_triggers_slippy_for_the_finished_annotation_capsule() {
+    use super::shortcut::{DEFAULT_S_KEY_CODE, Key, Taken, Target, is_option_s, select_target};
+    use crate::app_settings::{
+        COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, HotkeyBinding, HotkeyKey,
+        HotkeyModifiers, LEFT_OPTION_MASK, OPTION_KEY_MASK, RIGHT_OPTION_MASK, RuntimeHotkeys,
+        SHIFT_KEY_MASK,
+    };
+    use crate::rune_ui::capture_capsule::flow::{AlwaysConfig, Pres};
+
+    let hotkeys = RuntimeHotkeys {
+        capture: Some(HotkeyBinding::capture_default().runtime()),
+        ..RuntimeHotkeys::default()
+    };
+    let press = |code, flags| Key {
+        code,
+        down: true,
+        repeat: false,
+        flags,
+    };
+    let repeat = |code, flags| Key {
+        code,
+        down: true,
+        repeat: true,
+        flags,
+    };
+    let release = |code, flags| Key {
+        code,
+        down: false,
+        repeat: false,
+        flags,
+    };
+
+    // Only Option+S matches (either side, tolerant of Caps Lock / SecondaryFn),
+    // never Shift (`⌥⇧S`), Command (`⌘⌥S`), Control (`⌃⌥S`), bare `S`, or another key.
+    assert!(is_option_s(
+        DEFAULT_S_KEY_CODE,
+        OPTION_KEY_MASK | LEFT_OPTION_MASK,
+        DEFAULT_S_KEY_CODE,
+        hotkeys
+    ));
+    assert!(is_option_s(
+        DEFAULT_S_KEY_CODE,
+        OPTION_KEY_MASK | RIGHT_OPTION_MASK | FUNCTION_KEY_MASK,
+        DEFAULT_S_KEY_CODE,
+        hotkeys
+    ));
+    for (code, flags) in [
+        (DEFAULT_S_KEY_CODE, 0),
+        (DEFAULT_S_KEY_CODE, SHIFT_KEY_MASK),
+        (DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | SHIFT_KEY_MASK),
+        (DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | COMMAND_KEY_MASK),
+        (DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | CONTROL_KEY_MASK),
+        (
+            DEFAULT_S_KEY_CODE,
+            OPTION_KEY_MASK | SHIFT_KEY_MASK | COMMAND_KEY_MASK,
+        ),
+        (0, OPTION_KEY_MASK),
+    ] {
+        assert!(
+            !is_option_s(code, flags, DEFAULT_S_KEY_CODE, hotkeys),
+            "code={code} flags={flags:#x}"
+        );
+    }
+
+    // If a user explicitly bound `⌥S` as a Hex hotkey, that binding keeps it.
+    let mut custom = hotkeys;
+    custom.paste_last = Some(
+        HotkeyBinding {
+            modifiers: HotkeyModifiers::option(),
+            key: Some(HotkeyKey {
+                code: DEFAULT_S_KEY_CODE,
+                label: "S".into(),
+            }),
+        }
+        .runtime(),
+    );
+    assert!(!is_option_s(
+        DEFAULT_S_KEY_CODE,
+        OPTION_KEY_MASK,
+        DEFAULT_S_KEY_CODE,
+        custom
+    ));
+
+    // Capsule eligibility: only finished, signed in, decorated, no list/popover, not yet sending/sent.
+    let bundle = Path::new("/tmp/take.hexannotation");
+    let other = Path::new("/tmp/other.hexannotation");
+    let mut done = Done::plain(Lead::Check, "Annotation");
+    capsule::test_apply(&mut done, true, Some(bundle));
+    let pres = Pres::Done(done.clone());
+    assert!(capsule::test_can_send(&pres, true, Some(bundle), None));
+    assert!(!capsule::test_can_send(&pres, false, Some(bundle), None));
+    assert!(!capsule::test_can_send(&pres, true, None, None));
+    assert!(!capsule::test_can_send(
+        &Pres::Hidden,
+        true,
+        Some(bundle),
+        None
+    ));
+    assert!(!capsule::test_can_send(
+        &Pres::Processing,
+        true,
+        Some(bundle),
+        None
+    ));
+    assert!(!capsule::test_can_send(
+        &pres,
+        true,
+        Some(bundle),
+        Some((bundle, true, None))
+    ));
+    assert!(!capsule::test_can_send(
+        &pres,
+        true,
+        Some(bundle),
+        Some((bundle, false, Some(true)))
+    ));
+    // A failed send can retry, and a new bundle can send after an earlier one succeeded.
+    assert!(capsule::test_can_send(
+        &pres,
+        true,
+        Some(bundle),
+        Some((bundle, false, Some(false)))
+    ));
+    assert!(capsule::test_can_send(
+        &pres,
+        true,
+        Some(bundle),
+        Some((other, false, Some(true)))
+    ));
+
+    // Never offered over the OpenCode list/search or the Always… rule popover.
+    let mut with_list = done.clone();
+    with_list.open = Some((rune::TextEdit::default(), empty_list()));
+    assert!(!capsule::test_can_send(
+        &Pres::Done(with_list),
+        true,
+        Some(bundle),
+        None
+    ));
+    let mut with_popover = done;
+    with_popover.always_popover = Some(AlwaysConfig::new(
+        crate::capture_host::RuleMatch::App {
+            name: "Arc".into(),
+            bundle_id: "company.thebrowser.Browser".into(),
+        },
+        "ses_1".into(),
+        "SEER".into(),
+        None,
+    ));
+    assert!(!capsule::test_can_send(
+        &Pres::Done(with_popover),
+        true,
+        Some(bundle),
+        None
+    ));
+
+    // Tap state machine: triggers on `⌥S`, swallows repeats & release, never swallows when unoffered.
+    let mut taken = Taken::default();
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            None
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            true,
+            Some(Target::Capsule)
+        ),
+        (false, None),
+        "suspended shortcuts never fire"
+    );
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | SHIFT_KEY_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            Some(Target::Capsule)
+        ),
+        (false, None),
+        "⌥⇧S passes through to Annotate"
+    );
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | LEFT_OPTION_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            select_target(true, 1, 0)
+        ),
+        (true, Some(Target::Capsule))
+    );
+    // Holding the key swallows auto-repeats even after the offer clears, without refiring.
+    assert_eq!(
+        taken.decide(
+            repeat(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK | LEFT_OPTION_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            None
+        ),
+        (true, None)
+    );
+    // Release is swallowed even if Option was released before S.
+    assert_eq!(
+        taken.decide(
+            release(DEFAULT_S_KEY_CODE, 0),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            None
+        ),
+        (true, None)
+    );
+    // Next plain S passes through untouched.
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, 0),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            Some(Target::Capsule)
+        ),
+        (false, None)
+    );
+    // If a release was ever dropped, a fresh non-repeat press clears the stale bit.
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, OPTION_KEY_MASK),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            Some(Target::Capsule)
+        ),
+        (true, Some(Target::Capsule))
+    );
+    assert_eq!(
+        taken.decide(
+            press(DEFAULT_S_KEY_CODE, 0),
+            DEFAULT_S_KEY_CODE,
+            hotkeys,
+            false,
+            None
+        ),
+        (false, None)
+    );
+}
+
+#[test]
+fn option_s_triggers_slippy_for_the_finished_dictation_pill() {
+    use std::time::{Duration, Instant};
+
+    use super::dictation_pill::Pill;
+    use super::shortcut::{DEFAULT_S_KEY_CODE, Key, Taken, Target, select_target};
+    use crate::app_settings::{OPTION_KEY_MASK, RuntimeHotkeys};
+
+    let hotkeys = RuntimeHotkeys::default();
+    let press_opt_s = Key {
+        code: DEFAULT_S_KEY_CODE,
+        down: true,
+        repeat: false,
+        flags: OPTION_KEY_MASK,
+    };
+    let release_s = Key {
+        code: DEFAULT_S_KEY_CODE,
+        down: false,
+        repeat: false,
+        flags: 0,
+    };
+
+    let mut pill = Pill::default();
+    let mut tx = rune::Tx::default();
+    let mut taken = Taken::default();
+    let now = Instant::now();
+
+    // Hidden pill: not offered, `⌥S` passes through untouched.
+    assert!(!pill.is_offering());
+    assert_eq!(select_target(true, 0, 0), None);
+    assert_eq!(
+        taken.decide(press_opt_s, DEFAULT_S_KEY_CODE, hotkeys, false, None),
+        (false, None)
+    );
+    assert!(!pill.send_with(&mut tx, |_| unreachable!()));
+
+    // Expired offer never activates.
+    assert!(
+        pill.offer("stale".into(), now, now + Duration::from_secs(5))
+            .is_none()
+    );
+    assert!(!pill.is_offering());
+
+    // Active offer: `⌥S` targets the dictation pill and sends its transcript once.
+    assert!(pill.offer("Ship this note".into(), now, now).is_some());
+    assert!(pill.is_offering());
+    let target = select_target(true, 0, 1);
+    assert_eq!(target, Some(Target::DictationPill));
+    assert_eq!(
+        taken.decide(press_opt_s, DEFAULT_S_KEY_CODE, hotkeys, false, target),
+        (true, Some(Target::DictationPill))
+    );
+    let mut sent_words = Vec::new();
+    let (_sender, receiver) = std::sync::mpsc::channel();
+    assert!(pill.send_with(&mut tx, |words| {
+        sent_words.push(words);
+        Ok(receiver)
+    }));
+    assert_eq!(sent_words, ["Ship this note"]);
+    assert_eq!(
+        taken.decide(release_s, DEFAULT_S_KEY_CODE, hotkeys, false, None),
+        (true, None)
+    );
+
+    // While sending: no longer offering, `⌥S` does not fire, and a new offer waits.
+    assert!(!pill.is_offering());
+    assert!(pill.offer("another".into(), now, now).is_none());
+    assert!(!pill.send_with(&mut tx, |_| unreachable!()));
+    assert_eq!(
+        taken.decide(press_opt_s, DEFAULT_S_KEY_CODE, hotkeys, false, None),
+        (false, None)
+    );
+
+    // Already sent (`Phase::Result(Ok)`): not offering, `⌥S` does not fire.
+    pill.finished(Ok(task(FRESH, "done")), &mut tx);
+    assert!(!pill.is_offering());
+    assert!(!pill.send_with(&mut tx, |_| unreachable!()));
+    assert_eq!(
+        taken.decide(press_opt_s, DEFAULT_S_KEY_CODE, hotkeys, false, None),
+        (false, None)
+    );
+
+    // Dismissed (`Phase::Hidden`): not offering.
+    pill.hide();
+    assert!(!pill.is_offering());
+
+    // If both surfaces are somehow offering, the most recently offered surface wins,
+    // and signing out disables both.
+    assert_eq!(select_target(true, 1, 2), Some(Target::DictationPill));
+    assert_eq!(select_target(true, 3, 2), Some(Target::Capsule));
+    assert_eq!(select_target(false, 3, 2), None);
+}

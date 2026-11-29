@@ -775,6 +775,7 @@ unsafe extern "C" fn event_callback(
         };
     #[cfg(not(hex_capture))]
     let list_swallows = false;
+    let list_swallows = list_swallows || slippy_tap(event_type, event);
     #[cfg(hex_capture)]
     let capture_key = if crate::capture_host::wants_input() {
         match report_capture_input(event_type, event) {
@@ -932,6 +933,31 @@ enum ListSwallow {
 #[cfg(hex_capture)]
 fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
     capture_on && open && !suspended
+}
+
+/// Hands Slippy's `⌥S` shortcut to whichever finished surface (annotation
+/// capsule or dictation pill) is visible and offering Slippy right now.
+/// Swallows the key from the frontmost app while letting the listener see it,
+/// so holding `⌥` for `⌥S` stays a chord rather than starting a dictation.
+fn slippy_tap(event_type: u32, event: EventRef) -> bool {
+    if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
+        return false;
+    }
+    // SAFETY: CoreGraphics supplied a valid keyboard event.
+    let (code, repeat, flags) = unsafe {
+        (
+            CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) as u16,
+            CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) != 0,
+            CGEventGetFlags(event),
+        )
+    };
+    let flags = crate::app_settings::normalized_modifier_flags(flags, physical_keys::snapshot());
+    crate::rune_ui::labs::slippy::key(crate::rune_ui::labs::slippy::Key {
+        code,
+        down: event_type == EVENT_KEY_DOWN,
+        repeat,
+        flags,
+    })
 }
 
 /// Hands Labs › Screenshots its keys (`screenshots::key`): its shortcut,

@@ -560,6 +560,10 @@ impl CapsuleState {
     }
 
     fn apply(&mut self, input: Input, now: f64) {
+        #[cfg(target_os = "macos")]
+        if input == Input::SendSlippy && !crate::rune_ui::labs::slippy::offered() {
+            return;
+        }
         if matches!(
             input,
             Input::Stage(scrawl_capture::capture::Stage::Recording)
@@ -637,7 +641,13 @@ impl CapsuleState {
         #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
         let mut pres = self.with_thumb(self.flow.pres(now));
         #[cfg(target_os = "macos")]
-        crate::rune_ui::labs::slippy::capsule::decorate(&mut pres, self.flow.slippy_bundle());
+        {
+            let bundle = self.flow.slippy_bundle();
+            crate::rune_ui::labs::slippy::capsule::decorate(&mut pres, bundle);
+            if self.overlay.is_some() {
+                crate::rune_ui::labs::slippy::capsule::sync_offer(&pres, bundle);
+            }
+        }
         if !matches!(pres, Pres::Recording { .. } | Pres::Selecting { .. }) {
             self.recording_since = None;
         }
@@ -942,7 +952,15 @@ impl CaptureCapsule {
         let overlay = app.overlay(spec, state);
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));
-        Self { overlay }
+        let capsule = Self { overlay };
+        #[cfg(target_os = "macos")]
+        {
+            let target = capsule.clone();
+            crate::rune_ui::labs::slippy::capsule::attach(move || {
+                target.input(Input::SendSlippy);
+            });
+        }
+        capsule
     }
 
     /// Shows `picker` while the capsule picks a window, an area, or the

@@ -5483,3 +5483,59 @@ fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     );
     assert!(!hotkey.is_recording());
 }
+
+/// Pressing `⌥S` for Slippy stays chord evidence for bare-Option dictation
+/// (both at the HID tap and when swallowed after the listener), so holding `⌥`
+/// to press `⌥S` never starts a dictation and never conflicts with `⌥⇧S`.
+#[test]
+fn option_s_discards_bare_option_dictation_without_conflicting_with_capture_hotkey() {
+    let hotkeys = RuntimeHotkeys {
+        capture: Some(HotkeyBinding::capture_default().runtime()),
+        ..RuntimeHotkeys::default()
+    };
+    assert!(
+        is_chord_evidence(1, OPTION_KEY_MASK, hotkeys),
+        "⌥S remains chord evidence for bare-Option dictation"
+    );
+    assert!(
+        !is_chord_evidence(1, OPTION_KEY_MASK | SHIFT_KEY_MASK, hotkeys),
+        "⌥⇧S stays Annotate's capture hotkey"
+    );
+
+    let now = capture_time();
+    let mut dictation = DictationHotkey::new(now, false, RuntimeHotkeys::default().dictation);
+    assert_eq!(
+        dictation.process(InputEvent::Flags(OPTION_KEY_MASK), now),
+        Some(HotkeyAction::Start)
+    );
+    assert_eq!(
+        dictation.process(
+            InputEvent::Key {
+                code: 1,
+                down: true,
+                flags: OPTION_KEY_MASK,
+            },
+            now + Duration::from_millis(50),
+        ),
+        Some(HotkeyAction::Discard(DiscardCause::Key))
+    );
+    assert_eq!(
+        dictation.process(
+            InputEvent::Key {
+                code: 1,
+                down: false,
+                flags: OPTION_KEY_MASK,
+            },
+            now + Duration::from_millis(90),
+        ),
+        None
+    );
+    assert_eq!(
+        dictation.process(
+            InputEvent::Flags(NO_FLAGS),
+            now + Duration::from_millis(120)
+        ),
+        None
+    );
+    assert!(!dictation.is_recording());
+}

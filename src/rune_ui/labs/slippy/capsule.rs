@@ -3,8 +3,9 @@
 //! enters Undo or an `Always…` rule.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{SENT, result};
 use crate::rune_ui::capture_capsule::flow::{Done, Pres};
@@ -16,6 +17,11 @@ const FAILED: &str = "Couldn't send";
 
 /// The latest capsule send, keyed by its annotation bundle.
 static SEND: Mutex<Option<(PathBuf, Send)>> = Mutex::new(None);
+/// Non-zero sequence number while the live capture capsule is visible and
+/// offering an unsent Slippy action for `⌥S`.
+static OFFER_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Queues `Input::SendSlippy` onto the live capture capsule overlay.
+static TRIGGER: OnceLock<Arc<dyn Fn() + std::marker::Send + Sync>> = OnceLock::new();
 
 enum Send {
     Pending(Receiver<Result<Task, Error>>),
@@ -69,6 +75,7 @@ pub(crate) fn send(bundle: PathBuf) {
     let send = match slippy::send_annotation_bundle(bundle.clone()) {
         Ok(receiver) => {
             tracing::info!(target: "hex::slippy", "Slippy capsule send queued");
+            OFFER_SEQ.store(0, Ordering::Release);
             Send::Pending(receiver)
         }
         Err(error) => {
@@ -77,6 +84,68 @@ pub(crate) fn send(bundle: PathBuf) {
         }
     };
     *state = Some((bundle, send));
+}
+
+/// Registers the live capture capsule callback triggered by `⌥S`.
+pub(crate) fn attach(trigger: impl Fn() + std::marker::Send + Sync + 'static) {
+    let _ = TRIGGER.set(Arc::new(trigger));
+}
+
+pub(super) fn offer_seq() -> u64 {
+    OFFER_SEQ.load(Ordering::Acquire)
+}
+
+/// Publishes whether the live capture capsule is currently visible and
+/// offering an unsent Slippy action.
+pub(crate) fn sync_offer(pres: &Pres, bundle: Option<&PathBuf>) {
+    let state = SEND.lock().unwrap_or_else(|error| error.into_inner());
+    let offered = can_send(
+        pres,
+        super::offered(),
+        bundle.map(PathBuf::as_path),
+        state.as_ref(),
+    );
+    if offered {
+        if OFFER_SEQ.load(Ordering::Acquire) == 0 {
+            let seq = super::shortcut::next_offer_seq();
+            let _ = OFFER_SEQ.compare_exchange(0, seq, Ordering::AcqRel, Ordering::Acquire);
+        }
+    } else {
+        OFFER_SEQ.store(0, Ordering::Release);
+    }
+}
+
+fn can_send(
+    pres: &Pres,
+    active: bool,
+    bundle: Option<&Path>,
+    state: Option<&(PathBuf, Send)>,
+) -> bool {
+    let Pres::Done(done) = pres else {
+        return false;
+    };
+    let Some(bundle) = bundle else {
+        return false;
+    };
+    if !active || done.slippy.is_none() || done.open.is_some() || done.always_popover.is_some() {
+        return false;
+    }
+    !state.is_some_and(|(sent, send)| {
+        sent.as_path() == bundle && !matches!(send, Send::Finished(Err(_)))
+    })
+}
+
+/// Triggers Send to Slippy on the live capture capsule if it is currently
+/// offering one. Safe to call from the event-tap thread.
+pub(super) fn trigger_send() -> bool {
+    if !super::offered() || OFFER_SEQ.swap(0, Ordering::AcqRel) == 0 {
+        return false;
+    }
+    let Some(trigger) = TRIGGER.get() else {
+        return false;
+    };
+    trigger();
+    true
 }
 
 /// Whether a send is in flight; a finished one updates its label.
@@ -114,4 +183,24 @@ pub(super) fn test_label(pending: bool, finished: Option<bool>) -> &'static str 
         (false, None) => None,
     };
     label(send.as_ref())
+}
+
+#[cfg(test)]
+pub(super) fn test_can_send(
+    pres: &Pres,
+    active: bool,
+    bundle: Option<&Path>,
+    sent: Option<(&Path, bool, Option<bool>)>,
+) -> bool {
+    let (_sender, receiver) = std::sync::mpsc::channel();
+    let state = sent.and_then(|(path, pending, finished)| {
+        let send = match (pending, finished) {
+            (true, _) => Some(Send::Pending(receiver)),
+            (false, Some(true)) => Some(Send::Finished(Ok(()))),
+            (false, Some(false)) => Some(Send::Finished(Err(Error::Unavailable))),
+            (false, None) => None,
+        }?;
+        Some((path.to_path_buf(), send))
+    });
+    can_send(pres, active, bundle, state.as_ref())
 }
