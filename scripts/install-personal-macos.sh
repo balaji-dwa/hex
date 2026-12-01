@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a committed local app; keep the previous local bundle for rollback.
+# Build a committed local app; snapshot settings/config and replace the local bundle cleanly.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
@@ -44,9 +44,16 @@ trap 'rm -rf "$temporary" "$staging"' EXIT
 ditto "$bundle" "$staging/Hex.app"
 codesign --verify --deep --strict "$staging/Hex.app"
 # A refused quit (for example, an active recording) aborts installation.
+# Fall back to the installed bundle's CLI if the control protocol version changed.
+control_bin=""
 if "$binary" status --json > "$temporary/status.json" 2>/dev/null; then
+  control_bin="$binary"
+elif [[ -x "$destination/Contents/MacOS/hex" ]] && "$destination/Contents/MacOS/hex" status --json > "$temporary/status.json" 2>/dev/null; then
+  control_bin="$destination/Contents/MacOS/hex"
+fi
+if [[ -n "$control_bin" ]]; then
   pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$temporary/status.json")
-  "$binary" quit
+  "$control_bin" quit
   for ((attempt=0; attempt<30; attempt++)); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 1
@@ -55,23 +62,22 @@ if "$binary" status --json > "$temporary/status.json" 2>/dev/null; then
     echo 'Hex has not stopped; leaving all installed apps intact.' >&2; exit 1
   fi
 fi
-# Snapshot data while Hex is stopped, before a newer build can migrate it.
+# Snapshot settings and config while Hex is stopped, without piling up old .app bundles.
 backup="$HOME/Library/Application Support/Hex Local Backups/$(date +%Y%m%d-%H%M%S)-$commit"
 mkdir -p "$backup"
-if [[ -d "$HOME/Library/Application Support/hex" ]]; then
-  ditto "$HOME/Library/Application Support/hex" "$backup/data"
+if [[ -f "$HOME/Library/Application Support/hex/settings.json" ]]; then
+  cp -p "$HOME/Library/Application Support/hex/settings.json" "$backup/settings.json"
 fi
 if [[ -d "$HOME/.config/hex" ]]; then
   ditto "$HOME/.config/hex" "$backup/config"
 fi
 if [[ -e "$destination" ]]; then
-  mv "$destination" "$backup/Hex Local.app"
+  mv "$destination" "$staging/previous.app"
 fi
 if ! mv "$staging/Hex.app" "$destination"; then
-  [[ ! -e "$backup/Hex Local.app" ]] || mv "$backup/Hex Local.app" "$destination"
+  [[ ! -e "$staging/previous.app" ]] || mv "$staging/previous.app" "$destination"
   exit 1
 fi
 '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister' -f "$destination"
 open -na "$destination"
-printf 'Installed: %s\nData backup: %s\n' "$destination" "$backup"
-echo 'Older Hex bundles can be moved to Trash after verifying this copy in Settings.'
+printf 'Installed: %s\nSettings backup: %s\n' "$destination" "$backup"
