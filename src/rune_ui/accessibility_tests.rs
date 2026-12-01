@@ -98,6 +98,53 @@ fn name(node: &Value) -> &str {
     node["name"].as_str().unwrap_or_default().trim()
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_active_meeting_offers_an_accessible_team_sign_in() {
+    let mut rt = runtime("meetings-recording");
+    assert!(rt.find("meeting-sign-in").is_none());
+    rt.state.lab_store.team_auth.meeting_sign_in_fixture = true;
+    rt.invalidate();
+    settle(&mut rt);
+    let sign_in = node(&rt, "meeting-sign-in");
+    assert_eq!(sign_in["role"], "button");
+    assert_eq!(name(&sign_in), "Sign in");
+    assert!(!rt.state.settings.labs.team_auth);
+    assert!(rt.accessibility_action("meeting-sign-in", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.team_auth);
+
+    assert!(matches!(
+        rt.state.lab_store.team_auth.state,
+        crate::team_auth::AuthState::SigningIn { .. }
+    ));
+    assert!(rt.find("meeting-sign-in").is_none());
+
+    rt.state.lab_store.team_auth.state = crate::team_auth::AuthState::NeedsReauth {
+        last_email: None,
+        reason: String::new(),
+    };
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(name(&node(&rt, "meeting-sign-in")), "Sign in");
+
+    rt.state
+        .meetings
+        .meetings
+        .iter_mut()
+        .find(|meeting| meeting.id == "preview-live")
+        .unwrap()
+        .imported = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("meeting-sign-in").is_none());
+
+    rt.state.meetings.select("preview-notes".into());
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("meeting-sign-in").is_none());
+}
+
 /// Roles a person operates, so assistive technology must say what they do.
 const CONTROLS: &[&str] = &[
     "button",

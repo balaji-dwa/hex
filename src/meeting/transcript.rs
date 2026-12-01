@@ -3298,6 +3298,7 @@ mod tests {
         manifest.calendar = Some(crate::meeting::MeetingCalendar {
             title: "Q4 launch sync".into(),
             attendees: vec!["Ana Ruiz".into(), "Ben Ito".into()],
+            ..Default::default()
         });
         let markdown = super::super::markdown::render_document(&manifest, &[]);
         assert!(markdown.contains("- **App:** Zoom\n- **Attendees:** Ana Ruiz, Ben Ito\n"));

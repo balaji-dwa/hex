@@ -132,6 +132,22 @@ impl Client {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn origin(&self) -> &str {
+        self.origin.as_str()
+    }
+
+    /// A locally usable, previously verified session. No refresh or request
+    /// runs on the recorder's thread.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn stored_member_sub(&self) -> Option<String> {
+        let session = self.load().ok()??;
+        (session.access_expires_at_ms.is_none_or(|at| at > now_ms())
+            && !session.access_token.is_empty()
+            && !session.member_sub.is_empty())
+        .then_some(session.member_sub)
+    }
+
     pub(crate) fn sign_in(
         &self,
         cancelled: &AtomicBool,

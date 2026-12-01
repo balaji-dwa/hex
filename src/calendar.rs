@@ -100,6 +100,8 @@ pub struct CalendarInfo {
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEvent {
     pub id: String,
+    #[serde(default)]
+    pub external_id: Option<String>,
     pub calendar: String,
     pub title: String,
     pub start_ms: f64,
@@ -214,11 +216,13 @@ pub struct CallLink {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalendarMeeting {
     pub id: String,
+    pub external_id: Option<String>,
     pub title: String,
     pub start_ms: i64,
     pub end_ms: i64,
     pub attendees: Vec<String>,
     pub link: Option<CallLink>,
+    pub room_key: Option<String>,
 }
 
 impl CalendarMeeting {
@@ -240,6 +244,7 @@ impl CalendarMeeting {
     pub fn from_event(event: &CalendarEvent) -> Self {
         Self {
             id: event.id.clone(),
+            external_id: event.external_id.clone().filter(|id| !id.trim().is_empty()),
             title: event.title.trim().to_string(),
             start_ms: event.start_ms as i64,
             end_ms: event.end_ms as i64,
@@ -250,6 +255,7 @@ impl CalendarMeeting {
                 .filter(|name| !name.is_empty())
                 .collect(),
             link: call_link(event),
+            room_key: event_links(event).find_map(|url| room_key(&url)),
         }
     }
 }
@@ -289,10 +295,39 @@ pub fn upcoming(meetings: &[CalendarMeeting], now_ms: i64) -> Vec<CalendarMeetin
 
 /// The first video call link in the event's URL, location, or notes.
 pub fn call_link(event: &CalendarEvent) -> Option<CallLink> {
+    event_links(event).find_map(|url| classify(&url))
+}
+
+fn event_links(event: &CalendarEvent) -> impl Iterator<Item = Url> + '_ {
     [&event.url, &event.location, &event.notes]
         .into_iter()
         .flatten()
-        .find_map(|text| links(text).find_map(|url| classify(&url)))
+        .flat_map(|text| links(text))
+}
+
+fn room_key(url: &Url) -> Option<String> {
+    let host = url.host_str()?;
+    let path = url.path().to_ascii_lowercase();
+    if host_is(host, "zoom.us") {
+        let (route, digits) = path.trim_matches('/').split_once('/')?;
+        return (matches!(route, "j" | "w" | "s")
+            && !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| format!("zoom:{digits}"));
+    }
+    if host == "meet.google.com" {
+        let code = path.trim_matches('/');
+        let (first, rest) = code.split_once('-')?;
+        let (middle, last) = rest.split_once('-')?;
+        return ([first.len(), middle.len(), last.len()] == [3, 4, 3]
+            && [first, middle, last]
+                .into_iter()
+                .flat_map(str::bytes)
+                .all(|byte| byte.is_ascii_lowercase()))
+        .then(|| format!("meet:{code}"));
+    }
+    (host == "teams.microsoft.com" && !path.trim_matches('/').is_empty())
+        .then(|| format!("teams:{}", path.trim_end_matches('/')))
 }
 
 /// The http(s) URLs in free text, in order.
@@ -791,11 +826,50 @@ mod tests {
     fn meeting(id: &str, start_minute: i64) -> CalendarMeeting {
         CalendarMeeting {
             id: id.into(),
+            external_id: None,
             title: id.into(),
             start_ms: start_minute * MINUTE,
             end_ms: (start_minute + 30) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            room_key: None,
+        }
+    }
+
+    #[test]
+    fn calendar_room_keys_ignore_passcodes_and_unknown_calls() {
+        for (url, expected) in [
+            (
+                "https://zoom.us/j/123456789?pwd=example",
+                Some("zoom:123456789"),
+            ),
+            (
+                "https://example.zoom.us/w/123456789#fragment",
+                Some("zoom:123456789"),
+            ),
+            (
+                "https://zoom.us/s/123456789?pwd=other",
+                Some("zoom:123456789"),
+            ),
+            (
+                "https://meet.google.com/ABC-DEFG-HIJ?authuser=2",
+                Some("meet:abc-defg-hij"),
+            ),
+            (
+                "https://teams.microsoft.com/l/meetup-join/AbC?context=private",
+                Some("teams:/l/meetup-join/abc"),
+            ),
+            ("https://zoom.us/my/example", None),
+            ("https://meet.google.com/team-room", None),
+            ("https://zoom.us.example.test/j/123456789", None),
+            ("https://example.test/meeting", None),
+        ] {
+            let mut event = event("Sync");
+            event.external_id = Some("opaque-event-id".into());
+            event.url = Some(url.into());
+            let meeting = CalendarMeeting::from_event(&event);
+            assert_eq!(meeting.room_key.as_deref(), expected, "{url}");
+            assert_eq!(meeting.external_id.as_deref(), Some("opaque-event-id"));
         }
     }
 

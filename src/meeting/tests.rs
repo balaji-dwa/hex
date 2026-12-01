@@ -6,6 +6,25 @@ use super::retention::{
 use super::*;
 use hound::WavReader;
 
+#[test]
+fn manifests_with_old_calendar_context_still_load() {
+    let track = TrackManifest::default();
+    let legacy = serde_json::json!({
+        "schema_version": 1,
+        "id": "999-1",
+        "title": "Calendar event",
+        "status": "complete",
+        "created_at_ms": 999,
+        "system": track,
+        "microphone": track,
+        "calendar": {"title": "Calendar event", "attendees": ["Someone"]},
+    });
+    let manifest: MeetingManifest = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(!manifest.imported);
+    let serialized = serde_json::to_value(manifest).unwrap();
+    assert_eq!(serialized["calendar"], legacy["calendar"]);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn decodes_float_and_aligned_24_bit_integer_samples() {

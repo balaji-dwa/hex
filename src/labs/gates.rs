@@ -12,6 +12,11 @@ pub(crate) fn team_auth(settings: &AppSettings) -> bool {
     feature.on(settings) && feature.on_this_os() && feature.shipped() && feature.managed().is_none()
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn team_auth_for_recording() -> bool {
+    feature_on(Feature::TeamAuth)
+}
+
 /// Live text: provisional words beside the HUD (read as each dictation starts).
 pub fn live_text() -> bool {
     feature_on(Feature::LiveText)

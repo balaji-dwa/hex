@@ -1217,6 +1217,7 @@ mod tests {
         let calendar = crate::meeting::MeetingCalendar {
             title: "Q4 launch sync".into(),
             attendees: vec!["Ana Ruiz".into(), " ".into(), "Ben Ito".into()],
+            ..Default::default()
         };
         let mut prompts = Vec::new();
         summarize_with_calendar(
@@ -1243,6 +1244,7 @@ mod tests {
         let calendar = crate::meeting::MeetingCalendar {
             title: "Q4 launch sync".into(),
             attendees: vec!["Ana Ruiz".into()],
+            ..Default::default()
         };
         let terms = vec!["Kubernetes".to_string(), "Ana Ruiz".to_string()];
         let mut prompts = Vec::new();

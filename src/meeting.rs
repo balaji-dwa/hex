@@ -152,6 +152,14 @@ pub struct MeetingCalendar {
     pub title: String,
     #[serde(default)]
     pub attendees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_start_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_end_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_key: Option<String>,
 }
 
 /// What the recorder reports to its owner while it runs.
@@ -569,6 +577,8 @@ pub fn record(
             start.application.clone(),
         );
         manifest.status = MeetingStatus::Recording;
+        #[cfg(target_os = "macos")]
+        crate::slippy::meetings::enroll(&manifest);
         if let Err(error) = write_manifest(&meeting_dir, &manifest) {
             drop(system_capture);
             drop(microphone_capture);
@@ -699,7 +709,7 @@ pub fn record(
             }
         }
         keep_rename(&meeting_dir, &mut manifest);
-        write_manifest(&meeting_dir, &manifest)?;
+        finish::publish_complete(&meeting_dir, &manifest)?;
         println!("Saved meeting {}", meeting_dir.display());
         Ok(manifest)
     })();
@@ -1089,7 +1099,12 @@ fn list_all() -> Result<Vec<MeetingManifest>> {
                         | MeetingStatus::Transcribing
                         | MeetingStatus::Failed => {}
                     }
-                    if let Err(error) = write_manifest(&directory, &manifest) {
+                    let saved = if recovered == MeetingStatus::Complete {
+                        finish::publish_complete(&directory, &manifest)
+                    } else {
+                        write_manifest(&directory, &manifest)
+                    };
+                    if let Err(error) = saved {
                         tracing::warn!(%error, meeting = manifest.id, "could not persist recovered meeting status");
                     }
                 }
@@ -1397,7 +1412,7 @@ fn recover_final_publication(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
+pub(crate) fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
     let path = directory.join("manifest.json");
     let data = fs::read(&path).wrap_err_with(|| format!("could not read {}", path.display()))?;
     serde_json::from_slice(&data).wrap_err("could not decode meeting manifest")

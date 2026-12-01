@@ -27,6 +27,7 @@ private struct BridgeCalendar: Codable {
 
 private struct BridgeEvent: Codable {
     let id: String
+    let externalId: String?
     let calendar: String
     let title: String
     let startMs: Double
@@ -182,6 +183,7 @@ public func hexCalendarEvents(_ fromMs: Double, _ toMs: Double, _ limit: Int32) 
                     .map { $0.name ?? $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: "") }
                 return BridgeEvent(
                     id: event.eventIdentifier ?? event.calendarItemIdentifier,
+                    externalId: event.calendarItemExternalIdentifier,
                     calendar: event.calendar?.calendarIdentifier ?? "",
                     title: event.title ?? "",
                     startMs: event.startDate.timeIntervalSince1970 * 1000,

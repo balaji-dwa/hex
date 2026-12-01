@@ -252,11 +252,13 @@ mod tests {
     fn meeting(title: &str, start_minute: i64, minutes: i64) -> CalendarMeeting {
         CalendarMeeting {
             id: title.into(),
+            external_id: None,
             title: title.into(),
             start_ms: start_minute * MINUTE,
             end_ms: (start_minute + minutes) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            room_key: None,
         }
     }
 
