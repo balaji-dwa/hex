@@ -79,8 +79,8 @@ After syncing `dev` and publishing (or whenever `/Applications/Hex Local.app` is
 clean `dev` `HEAD`), update the local personal macOS app on this Mac:
 
 ```sh
-set -a; source ~/.config/hex/team-release.env; set +a
-HEX_TEAM_ID="$HEX_TEAM_ID" scripts/install-personal-macos.sh
+HEX_TEAM_ID="$(bash -c 'source ~/.config/hex/team-release.env && printf %s "$HEX_TEAM_ID"')" \
+  scripts/install-personal-macos.sh
 ```
 
 What to verify after install:
