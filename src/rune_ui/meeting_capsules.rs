@@ -1454,6 +1454,7 @@ mod tests {
         let start_ms = crate::calendar::wall_clock_ms() + 59_000;
         CalendarMeeting {
             id: "design-sync".into(),
+            external_id: None,
             title: "Design sync".into(),
             start_ms,
             end_ms: start_ms + 30 * 60_000,
@@ -1462,6 +1463,7 @@ mod tests {
                 provider: crate::calendar::CallProvider::Zoom,
                 url: "https://anomaly.zoom.us/j/123456789".into(),
             }),
+            room_key: None,
         }
     }
 

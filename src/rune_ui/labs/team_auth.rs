@@ -21,6 +21,8 @@ const RETRY_DELAY_MS: u64 = 15_000;
 
 pub(in crate::rune_ui) struct Card {
     pub(in crate::rune_ui) state: AuthState,
+    #[cfg(all(target_os = "macos", test))]
+    pub(in crate::rune_ui) meeting_sign_in_fixture: bool,
     error: Option<AuthError>,
     checked: bool,
     next_refresh: Option<u64>,
@@ -31,6 +33,8 @@ impl Default for Card {
     fn default() -> Self {
         Self {
             state: AuthState::SignedOut,
+            #[cfg(all(target_os = "macos", test))]
+            meeting_sign_in_fixture: false,
             error: None,
             checked: false,
             next_refresh: None,
@@ -103,7 +107,7 @@ impl Card {
         self.checked && self.job.is_none() && !matches!(self.state, AuthState::SignedIn { .. })
     }
 
-    fn start(&mut self, action: Action) -> bool {
+    fn start(&mut self, action: Action, live: bool) -> bool {
         if self.job.is_some() {
             return false;
         }
@@ -113,7 +117,9 @@ impl Card {
         let started = std::thread::Builder::new()
             .name("hex-team-auth".into())
             .spawn(move || {
-                let _ = sender.send(action.run(&worker_cancel));
+                if live {
+                    let _ = sender.send(action.run(&worker_cancel));
+                }
             });
         self.error = None;
         if started.is_err() {
@@ -135,7 +141,11 @@ impl Card {
                 self.state = AuthState::SignedOut;
                 self.next_refresh = None;
                 #[cfg(target_os = "macos")]
-                crate::slippy::sign_out();
+                {
+                    crate::slippy::sign_out();
+                    crate::slippy::meetings::pause_enrollment(true);
+                    crate::slippy::meetings::stop();
+                }
             }
             Action::Check => {}
         }
@@ -210,7 +220,7 @@ impl Card {
         if self.check_due(enabled) {
             self.checked = true;
             self.next_refresh = None;
-            changed |= self.start(Action::Check);
+            changed |= self.start(Action::Check, true);
             tx.wake_after(Duration::from_millis(100));
         }
         if enabled && let Some(at) = self.next_refresh {
@@ -226,7 +236,41 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     // Slippy follows the session: started, stopped, or its account changed.
     #[cfg(target_os = "macos")]
     let changed = super::slippy::poll(ui, tx) | changed;
+    #[cfg(target_os = "macos")]
+    let changed = poll_meeting_uploads(ui, enabled) | changed;
     changed
+}
+
+#[cfg(target_os = "macos")]
+fn poll_meeting_uploads(ui: &mut Ui, enabled: bool) -> bool {
+    use crate::slippy::meetings;
+
+    if !ui.live() {
+        return false;
+    }
+    let card = &mut ui.lab_store.team_auth;
+    let member = match &card.state {
+        AuthState::SignedIn { member_sub, .. } if enabled => Some(member_sub.clone()),
+        _ => None,
+    };
+    if let Some(waker) = ui.modes.waker.clone()
+        && let Some(error) = meetings::reconcile(member.as_deref(), waker)
+        && let Some(member) = member
+    {
+        card.needs_reauth(&member, error);
+        meetings::pause_enrollment(true);
+        crate::slippy::sign_out();
+        crate::rune_ui::leave_hidden_pane(ui);
+        return true;
+    }
+    match card.state {
+        AuthState::SignedIn { .. } if enabled => meetings::pause_enrollment(false),
+        AuthState::NeedsReauth { .. } | AuthState::SigningIn { .. } => {
+            meetings::pause_enrollment(true);
+        }
+        _ => {}
+    }
+    false
 }
 
 /// Turning the lab off cancels any work in progress; the saved session stays.
@@ -234,12 +278,50 @@ pub(in crate::rune_ui) fn settings_changed(ui: &mut Ui) {
     if !crate::labs::team_auth(&ui.settings) {
         ui.lab_store.team_auth.disable();
         #[cfg(target_os = "macos")]
-        crate::slippy::sign_out();
+        {
+            crate::slippy::sign_out();
+            crate::slippy::meetings::pause_enrollment(true);
+            crate::slippy::meetings::stop();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::rune_ui) fn meeting_sign_in_available(ui: &Ui) -> bool {
+    let feature = crate::labs::Feature::TeamAuth;
+    let card = &ui.lab_store.team_auth;
+    let live = ui.live();
+    #[cfg(test)]
+    let live = live || card.meeting_sign_in_fixture;
+    live && ui.platform.caps.os == crate::rune_ui::platform::Os::Macos
+        && feature.shipped()
+        && feature.managed().is_none()
+        && card.job.is_none()
+        && matches!(
+            card.state,
+            AuthState::SignedOut | AuthState::NeedsReauth { .. }
+        )
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::rune_ui) fn sign_in_from_meeting(ui: &mut Ui, tx: &mut Tx) {
+    if meeting_sign_in_available(ui)
+        && (ui.settings.labs.team_auth || ui.update(|settings| settings.labs.team_auth = true))
+    {
+        start(ui, tx, Action::SignIn);
     }
 }
 
 fn start(ui: &mut Ui, tx: &mut Tx, action: Action) {
-    if ui.live() && crate::labs::team_auth(&ui.settings) && ui.lab_store.team_auth.start(action) {
+    let live = ui.live();
+    let can_start = live;
+    #[cfg(all(target_os = "macos", test))]
+    let can_start = can_start
+        || (ui.lab_store.team_auth.meeting_sign_in_fixture && matches!(action, Action::SignIn));
+    if can_start
+        && crate::labs::team_auth(&ui.settings)
+        && ui.lab_store.team_auth.start(action, live)
+    {
         ui.lab_store.team_auth.checked = true;
         tx.wake_after(Duration::from_millis(100));
     }
@@ -347,6 +429,7 @@ mod tests {
         assert!(!card.check_due(true));
     }
 
+    #[cfg(target_os = "macos")]
     fn signed_in() -> AuthState {
         AuthState::SignedIn {
             email: "nick@dwa1.com".into(),
@@ -368,6 +451,7 @@ mod tests {
         assert!(card.poll(true, &mut Tx::default()));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn retry_keeps_the_slippy_member_and_backs_off_even_with_an_expired_token() {
         use crate::rune_ui::{Service, Ui};
@@ -397,6 +481,7 @@ mod tests {
         assert!(card.next_refresh.is_some());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_rejected_member_stops_slippy_and_a_stale_check_cannot_restore_it() {
         let mut card = Card {

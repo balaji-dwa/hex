@@ -20,15 +20,15 @@ use super::sync::{self, Worker};
 use crate::team_auth::{AuthError, Client as AuthClient, test_client};
 
 const TS: &str = "991795815721.000001";
-const MEMBER: &str = "member-sub";
+pub(super) const MEMBER: &str = "member-sub";
 
 #[derive(Clone, Debug)]
-struct Request {
-    method: String,
-    path: String,
+pub(super) struct Request {
+    pub(super) method: String,
+    pub(super) path: String,
     query: HashMap<String, String>,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+    pub(super) headers: HashMap<String, String>,
+    pub(super) body: Vec<u8>,
 }
 
 impl Request {
@@ -41,7 +41,7 @@ type Reply = (u16, Vec<(&'static str, String)>, Value);
 type Handler = Box<dyn FnMut(&Request) -> Reply + Send>;
 
 /// A one-connection-at-a-time HTTP server that records every request.
-struct Mock {
+pub(super) struct Mock {
     origin: String,
     requests: Arc<Mutex<Vec<Request>>>,
     stop: Arc<AtomicBool>,
@@ -49,7 +49,7 @@ struct Mock {
 }
 
 impl Mock {
-    fn start(handler: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+    pub(super) fn start(handler: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -81,11 +81,11 @@ impl Mock {
         }
     }
 
-    fn requests(&self) -> Vec<Request> {
+    pub(super) fn requests(&self) -> Vec<Request> {
         self.requests.lock().unwrap().clone()
     }
 
-    fn client(&self, dir: &Path) -> AuthClient {
+    pub(super) fn client(&self, dir: &Path) -> AuthClient {
         test_client(dir.join("session.json"), &self.origin, MEMBER, "access-0")
     }
 }
@@ -187,10 +187,10 @@ fn ok(body: Value) -> Reply {
     (200, Vec::new(), body)
 }
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).unwrap();
         let name: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

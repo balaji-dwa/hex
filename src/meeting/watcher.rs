@@ -2342,11 +2342,13 @@ mod tests {
     fn meeting(id: &str, start_minute: i64, minutes: i64) -> CalendarMeeting {
         CalendarMeeting {
             id: id.into(),
+            external_id: None,
             title: id.into(),
             start_ms: start_minute * MINUTE,
             end_ms: (start_minute + minutes) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            room_key: None,
         }
     }
 
@@ -2399,11 +2401,13 @@ mod tests {
         let now = crate::calendar::wall_clock_ms();
         CalendarMeeting {
             id: id.into(),
+            external_id: None,
             title: id.into(),
             start_ms: now - 5 * MINUTE,
             end_ms: now + 25 * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            room_key: None,
         }
     }
 
@@ -2422,8 +2426,9 @@ mod tests {
 
     #[test]
     fn a_manual_recording_takes_the_one_active_meetings_title_and_attendees() {
+        let event = happening_now("design sync");
         let reminders = Reminders {
-            meetings: vec![happening_now("design sync")],
+            meetings: vec![event.clone()],
             ..Reminders::default()
         };
         // Reminders need not be on: the meetings were read for matching.
@@ -2436,6 +2441,9 @@ mod tests {
             Some(crate::meeting::MeetingCalendar {
                 title: "design sync".into(),
                 attendees: vec!["Ana Ruiz".into()],
+                scheduled_start_ms: Some(event.start_ms as u64),
+                scheduled_end_ms: Some(event.end_ms as u64),
+                ..Default::default()
             })
         );
     }

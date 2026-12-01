@@ -34,6 +34,12 @@ pub(super) fn calendar_context(meeting: &CalendarMeeting) -> MeetingCalendar {
     MeetingCalendar {
         title: meeting.display_title(),
         attendees: meeting.attendees.clone(),
+        external_id: meeting.external_id.clone(),
+        scheduled_start_ms: u64::try_from(meeting.start_ms).ok().filter(|ms| *ms > 0),
+        scheduled_end_ms: u64::try_from(meeting.end_ms)
+            .ok()
+            .filter(|_| meeting.start_ms > 0 && meeting.end_ms >= meeting.start_ms),
+        room_key: meeting.room_key.clone(),
     }
 }
 

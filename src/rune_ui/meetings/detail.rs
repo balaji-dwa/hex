@@ -156,6 +156,30 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
         .pt(4.0)
         .pb(16.0)
         .child(title);
+    #[cfg(target_os = "macos")]
+    if active && !meeting.imported && crate::rune_ui::labs::team_auth::meeting_sign_in_available(ui)
+    {
+        body = body.child(
+            row()
+                .key("meeting-team-sign-in")
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(tr("Sign in to share future meetings with your team."))
+                        .font(DESCRIPTION)
+                        .color(p.muted())
+                        .wrap(),
+                )
+                .child(button(
+                    p,
+                    "meeting-sign-in",
+                    tr("Sign in"),
+                    ButtonKind::Secondary,
+                    crate::rune_ui::labs::team_auth::sign_in_from_meeting,
+                )),
+        );
+    }
     for (key, title, error) in errors.into_iter().flatten() {
         body = body.child(error_panel(p, key, title, error, Tone::Danger));
     }

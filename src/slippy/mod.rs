@@ -2,6 +2,7 @@ mod bundle;
 mod cache;
 mod client;
 mod image;
+pub(crate) mod meetings;
 pub(crate) mod notify;
 mod sync;
 

@@ -46,7 +46,6 @@ pub(super) fn discard_if_empty_in(
     let trashed = super::delete::delete_in(root, &manifest.id, move_to_trash)?;
     tracing::info!(
         meeting = trashed.id,
-        title = trashed.title,
         markdown = trashed.markdown,
         "discarded a meeting with no speech; moved it to the Trash"
     );
@@ -67,8 +66,16 @@ pub(crate) fn keep_or_discard(manifest: &MeetingManifest) -> bool {
     }
     if manifest.status == MeetingStatus::Complete {
         super::finished_events::publish(&manifest.id);
+        #[cfg(target_os = "macos")]
+        crate::slippy::meetings::wake();
     }
     true
+}
+
+pub(super) fn publish_complete(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    crate::slippy::meetings::freeze(directory, manifest);
+    write_manifest(directory, manifest)
 }
 
 /// Transcribes a meeting whose audio is complete, with the folder's lock
@@ -84,7 +91,7 @@ pub(crate) fn finish_transcription(
         Ok(()) => {
             manifest.status = MeetingStatus::Complete;
             manifest.error = None;
-            write_manifest(directory, &manifest)?;
+            publish_complete(directory, &manifest)?;
             Ok(manifest)
         }
         Err(error) if crate::desktop::process_exit::quitting() => {
