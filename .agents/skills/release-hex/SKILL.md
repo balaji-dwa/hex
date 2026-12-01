@@ -73,7 +73,27 @@ What this script does automatically:
 - Verifies live `GET /hex/desktop/dev.json` and `HEAD /download` redirect.
 - Archives each published manifest under `~/.local/share/hex-team-releases/history/<version>.json`.
 
-## 4. Dry run (local check without publishing)
+## 4. Update the local personal app (`/Applications/Hex Local.app`)
+
+After syncing `dev` and publishing (or whenever `/Applications/Hex Local.app` is behind
+clean `dev` `HEAD`), update the local personal macOS app on this Mac:
+
+```sh
+set -a; source ~/.config/hex/team-release.env; set +a
+HEX_TEAM_ID="$HEX_TEAM_ID" scripts/install-personal-macos.sh
+```
+
+What to verify after install:
+- Check whether `/Applications/Hex Local.app` already matches `git rev-parse --short=12 HEAD`
+  before rebuilding an identical commit.
+- Confirm the live API PID runs `/Applications/Hex Local.app/Contents/MacOS/hex` with the
+  newly installed binary's hash and commit, and repeat after a normal quit and relaunch.
+- Confirm `"/Applications/Hex Local.app/Contents/MacOS/hex" status --json` reports healthy
+  running state and readable settings/history.
+- If an active recording refuses quit, leave the running app intact and report that cleanly
+  rather than force-killing it.
+
+## 5. Dry run (local check without publishing)
 
 ```sh
 scripts/team-release/release.sh --dry-run --skip-notarize --allow-dirty
@@ -81,7 +101,7 @@ scripts/team-release/release.sh --dry-run --skip-notarize --allow-dirty
 
 (`--skip-notarize` is rejected unless `--dry-run` is set so unnotarized builds can never be published.)
 
-## 5. Roll back a bad release
+## 6. Roll back a bad release
 
 Hex's updater follows whatever release is current in `dev.json` without comparing versions.
 To roll every teammate back to a previous release in seconds:
@@ -93,7 +113,7 @@ scripts/team-release/release.sh --rollback ~/.local/share/hex-team-releases/hist
 This verifies the previous `Hex.zip` and `Hex.dmg` are still present on the release host,
 bumps `sequence`, and repoints `dev.json` and `/download` back to that release.
 
-## 6. First-time teammate install
+## 7. First-time teammate install
 
 Send teammates the single permanent download URL: `<HEX_RELEASE_ORIGIN>/download`.
 They open `Hex.dmg`, drag `Slippy Hex.app` into `/Applications`, and launch it.
