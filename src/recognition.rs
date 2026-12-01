@@ -42,14 +42,7 @@ use events::handle_dictation_event;
 use guards::paste_picker_paused;
 use guards::{Release, WarmRelease, capture_boundary, capture_refusal, paste_last_refusal};
 
-/// Requested by the Option-key Planner overlay when a user clicks a step or
-/// Pin while an Option-triggered dictation is recording, so releasing Option
-/// never transcribes or pastes into the active app.
-static CANCEL_SHORTCUT_DICTATION: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn cancel_shortcut_dictation() {
-    CANCEL_SHORTCUT_DICTATION.store(true, Ordering::Release);
-}
+pub(crate) use capture_actions::cancel_shortcut_dictation;
 use hotkeys::{Hotkeys, Shortcut};
 use output::{finish_dictation, finish_dictation_with, interrupted_dictation};
 
@@ -114,6 +107,9 @@ pub enum RecognitionControl {
     },
     /// What is recording, for `hex status`.
     CaptureStatus { reply: SyncSender<CaptureSnapshot> },
+    /// Transitions an actively held hold-to-talk dictation into hands-free
+    /// locked mode (Labs › Liquid Glass HUD, macOS).
+    LockActive,
     /// `hex capture` (the `capture` experiment; see `capture_host`).
     #[cfg(hex_capture)]
     ScrawlCapture {
@@ -299,6 +295,10 @@ pub fn listen(
 
     #[cfg(hex_capture)]
     let mut capture_was_recording = false;
+    let mut was_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
+    if was_holding {
+        indicator.send(DictationIndicatorEvent::Holding(true));
+    }
 
     while !shutdown.load(Ordering::Relaxed) {
         release = warm_release.reconcile(&input, release);
@@ -345,24 +345,15 @@ pub fn listen(
                 false,
             )?;
         }
-        if CANCEL_SHORTCUT_DICTATION.swap(false, std::sync::atomic::Ordering::AcqRel)
-            && hotkeys.cancel_active_capture()
-        {
-            handle_hotkey_action(
-                HotkeyAction::Cancel,
-                false,
-                None,
-                input.captured_through(),
-                &input,
-                &dictation_worker,
-                &mut context,
-                &input.device_name(),
-                &mut events,
-                indicator,
-                &mut release,
-                false,
-            )?;
-        }
+        capture_actions::drain_planner_cancel(
+            &mut hotkeys,
+            &input,
+            &dictation_worker,
+            &mut context,
+            &mut events,
+            indicator,
+            &mut release,
+        )?;
         if let Some(controls) = &controls {
             while let Ok(control) = controls.try_recv() {
                 match control {
@@ -415,6 +406,16 @@ pub fn listen(
                             pending_jobs: dictation_worker.pending_count(),
                             microphone_unavailable: input.is_recovering(),
                         });
+                    }
+                    RecognitionControl::LockActive => {
+                        if crate::labs::liquid_glass_hud() && hotkeys.lock_active() {
+                            context.intend();
+                            capture_actions::make_control_capture_intentional(
+                                &input,
+                                release.capture,
+                            )?;
+                            tracing::info!("locked active hold-to-talk dictation from HUD");
+                        }
                     }
                     RecognitionControl::Capture {
                         action,
@@ -1046,6 +1047,11 @@ pub fn listen(
         // ends the press first.
         if !hotkey_capture_suspended && input_monitor.pending_events().oldest().is_none() {
             hotkeys.break_chords(CaptureInstant::now());
+        }
+        let now_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
+        if now_holding != was_holding {
+            was_holding = now_holding;
+            indicator.send(DictationIndicatorEvent::Holding(now_holding));
         }
         #[cfg(hex_capture)]
         if let Some(picker) = paste_lab.picker()

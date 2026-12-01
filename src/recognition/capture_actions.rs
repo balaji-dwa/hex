@@ -1,6 +1,44 @@
 //! Shortcut and control transitions for dictation. Capture boundaries belong to the audio owner.
 use super::*;
 
+/// Requested by the Option-key Planner overlay when a user clicks a step or
+/// Pin while an Option-triggered dictation is recording, so releasing Option
+/// never transcribes or pastes into the active app.
+static CANCEL_SHORTCUT_DICTATION: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn cancel_shortcut_dictation() {
+    CANCEL_SHORTCUT_DICTATION.store(true, Ordering::Release);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drain_planner_cancel(
+    hotkeys: &mut Hotkeys,
+    input: &DictationAudio,
+    worker: &DictationWorker,
+    context: &mut ContextWatch,
+    events: &mut EventLog,
+    indicator: DictationSink<'_>,
+    release: &mut Release,
+) -> Result<()> {
+    if CANCEL_SHORTCUT_DICTATION.swap(false, Ordering::AcqRel) && hotkeys.cancel_active_capture() {
+        handle_hotkey_action(
+            HotkeyAction::Cancel,
+            false,
+            None,
+            input.captured_through(),
+            input,
+            worker,
+            context,
+            &input.device_name(),
+            events,
+            indicator,
+            release,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
 /// Brings the HUD and the Caps Lock light up with the press, then starts the
 /// capture. `start` waits until the microphone delivers audio through the
 /// press, which is its input latency plus up to a buffer (about 30 to 60 ms
