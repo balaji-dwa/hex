@@ -836,6 +836,13 @@ fn needs_leading_space(previous: char, text: &str) -> bool {
     if first.is_whitespace() || is_closing(first) {
         return false;
     }
+    if let Some(space) = crate::transcription::cjk_spacing::cjk_join_space(
+        previous,
+        first,
+        crate::app_settings::cjk_spacing(),
+    ) {
+        return space;
+    }
     previous.is_alphanumeric()
         || matches!(
             previous,
@@ -864,6 +871,18 @@ mod tests {
         let mut continuation = Continuation::default();
         continuation.record(revision, true, inserted.into());
         continuation
+    }
+
+    #[test]
+    fn smart_spacing_handles_cjk_and_keeps_english_unchanged() {
+        assert!(needs_leading_space('a', "world"));
+        assert!(needs_leading_space('.', "Next"));
+        assert!(!needs_leading_space('a', ", world"));
+        assert!(!needs_leading_space('看', "这个问题"));
+        assert!(!needs_leading_space('。', "Next"));
+        assert!(!needs_leading_space('，', "然后"));
+        assert!(needs_leading_space('看', "PR"));
+        assert!(needs_leading_space('R', "一下"));
     }
 
     #[test]

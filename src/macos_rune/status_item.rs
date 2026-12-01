@@ -15,14 +15,16 @@ use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{menu_label as label, tr, tr_fill};
 use crate::desktop::tray_menu::model_menu_entries;
-use crate::dictation::vocabulary::VocabularyEntry;
 use crate::transcription::models::{MODELS, TranscriptionModelId};
 use crate::transcription::preparation::PreparationStatus;
 
+mod dictate;
 mod upcoming;
+mod vocabulary_menu;
 
 use upcoming::refresh_upcoming;
 pub use upcoming::update_calendar_menu;
+use vocabulary_menu::refresh_vocabulary;
 
 const IDLE_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-idle@2x.png");
 const RECORDING_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-recording@2x.png");
@@ -37,6 +39,8 @@ pub enum StatusItemAction {
     AddVocabularyTerm,
     /// Labs › Vocabulary menu: the Vocabulary sheet alone.
     OpenVocabulary,
+    /// Labs › Dictate from menu bar: start a dictation, or stop the one recording.
+    ToggleDictation,
     SelectModel(TranscriptionModelId),
     CancelModelPreparation,
     PasteLast,
@@ -171,6 +175,7 @@ objc2::define_class!(
             refresh_upcoming();
             update_pause();
             refresh_annotate();
+            dictate::refresh();
         }
 
         /// Restore Last Capture is dimmed while no closed card can come
@@ -182,6 +187,7 @@ objc2::define_class!(
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             match item.action() {
                 Some(action) if action == sel!(restoreCapture:) => restore_capture_enabled(),
+                Some(action) if action == sel!(toggleDictation:) => dictate::enabled(),
                 Some(action) if action == sel!(copyLastDictationAudio:) => {
                     copy_last_dictation_audio_enabled()
                 }
@@ -232,6 +238,11 @@ objc2::define_class!(
                     .actions
                     .try_send(StatusItemAction::JoinCalendarMeeting(meeting));
             }
+        }
+
+        #[unsafe(method(toggleDictation:))]
+        fn toggle_dictation(&self, _sender: &AnyObject) {
+            let _ = self.ivars().actions.try_send(StatusItemAction::ToggleDictation);
         }
 
         #[unsafe(method(startMeeting:))]
@@ -327,6 +338,8 @@ enum Row {
     CopySection,
     RecordMeeting,
     MeetingSeparator,
+    /// Labs › Dictate from menu bar: hidden until the menu opens with it on.
+    Dictate,
     /// Labs › Pause from menu bar: hidden until the menu opens with it on.
     PauseHex,
     /// Annotate (or Stop Annotating while recording), shown while Annotate is
@@ -357,7 +370,7 @@ enum Row {
 /// How many upcoming meetings the menu lists at most.
 const UPCOMING_ROWS: usize = crate::calendar_menu::MAX_ROWS;
 
-const ROWS: [Row; 28] = [
+const ROWS: [Row; 29] = [
     Row::UpcomingHeader,
     Row::UpcomingSlot,
     Row::UpcomingSlot,
@@ -372,6 +385,7 @@ const ROWS: [Row; 28] = [
     Row::CopySection,
     Row::RecordMeeting,
     Row::MeetingSeparator,
+    Row::Dictate,
     Row::PauseHex,
     Row::Annotate,
     Row::PasteLast,
@@ -403,6 +417,7 @@ impl Row {
             Row::MuteMeeting => mute_title(),
             Row::CopySection => label("Copy Section", tr("Copy section")),
             Row::RecordMeeting => label("Record Meeting", tr("Record meeting")),
+            Row::Dictate => dictate::title(false),
             Row::PauseHex => pause_title(false),
             Row::Annotate => annotate_title(false),
             #[cfg(hex_capture)]
@@ -437,6 +452,7 @@ impl Row {
             Row::UpcomingSlot
                 | Row::MeetingStatus
                 | Row::MuteMeeting
+                | Row::Dictate
                 | Row::PauseHex
                 | Row::Annotate
                 | Row::Update
@@ -450,6 +466,7 @@ impl Row {
             Row::StopMeeting => sel!(stopMeeting:),
             Row::MuteMeeting => sel!(muteMeeting:),
             Row::RecordMeeting => sel!(startMeeting:),
+            Row::Dictate => sel!(toggleDictation:),
             Row::PauseHex => sel!(togglePause:),
             Row::Annotate => sel!(toggleAnnotate:),
             Row::PasteLast => sel!(pasteLast:),
@@ -496,6 +513,7 @@ impl Row {
                 | Row::CopySection
                 | Row::RecordMeeting
                 | Row::MeetingSeparator
+                | Row::Dictate
                 | Row::PauseHex
                 | Row::Annotate
                 | Row::CopyLastDictationAudio
@@ -593,6 +611,9 @@ struct StatusItemController {
     meeting_section_labels: RefCell<Vec<String>>,
     meeting_separator: Retained<NSMenuItem>,
     meeting_button: RefCell<(String, bool)>,
+    /// Labs › Dictate from menu bar's row and the title on it now.
+    dictate: Retained<NSMenuItem>,
+    dictate_title: RefCell<String>,
     annotate: Retained<NSMenuItem>,
     annotate_state: RefCell<(String, Option<KeyEquivalent>)>,
     paste_last: Retained<NSMenuItem>,
@@ -787,6 +808,8 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             meeting_section_labels: RefCell::new(Vec::new()),
             meeting_separator: row(Row::MeetingSeparator),
             meeting_button: RefCell::new((String::new(), false)),
+            dictate: row(Row::Dictate),
+            dictate_title: RefCell::new(dictate::title(false)),
             annotate: row(Row::Annotate),
             annotate_state: RefCell::new((annotate_title(false), None)),
             paste_last: row(Row::PasteLast),
@@ -918,7 +941,7 @@ pub fn update_transcription(settings: &AppSettings, status: &PreparationStatus) 
     });
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 struct MeetingMenu {
     status: Option<String>,
     button_title: String,
@@ -936,13 +959,8 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
     use crate::meeting::watcher::MeetingMenuState;
     match state {
         MeetingMenuState::Idle => MeetingMenu {
-            status: None,
-            button_title: String::new(),
-            recording: false,
             can_start: enabled,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
+            ..Default::default()
         },
         // A stop asked while the recorder starts keeps Record disabled and
         // says so, exactly as the tray's Stopping item does.
@@ -968,9 +986,9 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
             ..
         } => MeetingMenu {
             status: Some(tr("Stopping…").into()),
-            button_title: format!(
-                " {}",
-                crate::meeting::format_duration(started.elapsed().as_millis() as u64)
+            button_title: button_timer(
+                &crate::meeting::format_duration(started.elapsed().as_millis() as u64),
+                crate::labs::hide_meeting_menu_bar_timer(),
             ),
             recording: true,
             can_start: false,
@@ -1001,7 +1019,7 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
             let mute = crate::labs::meeting_microphone_mute().then(mute_title);
             MeetingMenu {
                 status: Some(status),
-                button_title: format!(" {elapsed}"),
+                button_title: button_timer(&elapsed, crate::labs::hide_meeting_menu_bar_timer()),
                 recording: true,
                 can_start: false,
                 can_stop: true,
@@ -1020,13 +1038,16 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
         }
         MeetingMenuState::Transcribing => MeetingMenu {
             status: Some(tr("Transcribing meeting…").into()),
-            button_title: String::new(),
-            recording: false,
-            can_start: false,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
+            ..Default::default()
         },
+    }
+}
+
+fn button_timer(elapsed: &str, hide: bool) -> String {
+    if hide {
+        String::new()
+    } else {
+        format!(" {elapsed}")
     }
 }
 
@@ -1108,85 +1129,6 @@ const RECENT_DICTATIONS: usize = 5;
 /// cut like a meeting title.
 fn recent_title(text: &str) -> String {
     menu_title(&text.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// How many saved terms the Vocabulary submenu lists.
-const VOCABULARY_TERMS: usize = 5;
-
-/// What the Vocabulary submenu lists from the saved terms: the newest five,
-/// newest first, one menu line each.
-#[derive(Debug, Default, Eq, PartialEq)]
-struct VocabularyList {
-    terms: Vec<String>,
-}
-
-fn vocabulary_list(entries: &[VocabularyEntry]) -> VocabularyList {
-    VocabularyList {
-        terms: entries
-            .iter()
-            .rev()
-            .take(VOCABULARY_TERMS)
-            .map(|entry| recent_title(&entry.term))
-            .collect(),
-    }
-}
-
-fn add_vocabulary_term() -> String {
-    label("Add Term…", tr("Add term"))
-}
-
-fn open_vocabulary() -> String {
-    label("Open Vocabulary…", tr("Open vocabulary"))
-}
-
-/// Rebuilds the Vocabulary submenu as the menu opens: Add term…, the last
-/// saved terms newest first, and Open vocabulary…, with no separator while
-/// the list is empty. The saved list is read only while Labs › Vocabulary
-/// menu is on; the row stays hidden while it is off.
-fn refresh_vocabulary() {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let shown = crate::labs::vocabulary_menu();
-    let list = if shown {
-        vocabulary_list(&crate::dictation::vocabulary::entries())
-    } else {
-        VocabularyList::default()
-    };
-    STATUS_ITEM.with(|controller| {
-        let controller = controller.borrow();
-        let Some(controller) = controller.as_ref() else {
-            return;
-        };
-        controller.vocabulary.setHidden(!shown);
-        if !shown {
-            return;
-        }
-        let menu = &controller.vocabulary_menu;
-        menu.removeAllItems();
-        add_item(
-            menu,
-            &controller.target,
-            &add_vocabulary_term(),
-            sel!(addVocabularyTerm:),
-            mtm,
-        );
-        if !list.terms.is_empty() {
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
-            for term in &list.terms {
-                let item = plain_item(term, mtm);
-                item.setEnabled(false);
-                menu.addItem(&item);
-            }
-        }
-        add_item(
-            menu,
-            &controller.target,
-            &open_vocabulary(),
-            sel!(openVocabulary:),
-            mtm,
-        );
-    });
 }
 
 /// Rebuilds Copy Recent Dictation as the menu opens. History is read only
@@ -1480,7 +1422,9 @@ pub fn update_meeting(state: &crate::meeting::watcher::MeetingMenuState, enabled
 
 #[cfg(test)]
 mod tests {
+    use super::vocabulary_menu::{add_vocabulary_term, open_vocabulary, vocabulary_list};
     use super::*;
+    use crate::dictation::vocabulary::VocabularyEntry;
 
     #[test]
     fn meeting_menu_offers_one_action_per_state() {
@@ -1568,6 +1512,12 @@ mod tests {
     }
 
     #[test]
+    fn button_timer_hides_elapsed_time_when_the_lab_is_on() {
+        assert_eq!(button_timer("12:34", false), " 12:34");
+        assert_eq!(button_timer("12:34", true), "");
+    }
+
+    #[test]
     fn the_menu_reads_upcoming_then_meetings_then_actions_then_the_app() {
         let titles = ROWS
             .iter()
@@ -1590,6 +1540,7 @@ mod tests {
                 "Copy Section".into(),
                 "Record Meeting".into(),
                 "—".into(),
+                "Start Dictation".into(),
                 "Pause Hex".into(),
                 "Annotate".into(),
                 "Paste Last Dictation".into(),
@@ -1738,6 +1689,16 @@ mod tests {
         assert_eq!(Row::PauseHex.title().as_deref(), Some("Pause Hex"));
         assert!(Row::PauseHex.action().is_some());
         assert!(Row::PauseHex.starts_hidden());
+    }
+
+    #[test]
+    fn the_dictation_row_reads_start_or_stop() {
+        assert_eq!(super::dictate::title(false), "Start Dictation");
+        assert_eq!(super::dictate::title(true), "Stop Dictation");
+        assert_eq!(Row::Dictate.title().as_deref(), Some("Start Dictation"));
+        assert!(Row::Dictate.action().is_some());
+        assert!(Row::Dictate.starts_hidden());
+        assert!(Row::Dictate.titled_by_state());
     }
 
     #[test]

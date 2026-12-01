@@ -31,6 +31,7 @@ impl Feature {
             Self::FillerWords => "Remove filler words",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
+            Self::PromptRewrite => "Rewrite as a prompt",
             Self::CleanupTagger => "Clean up what I say",
             Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
@@ -109,6 +110,9 @@ impl Feature {
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::MeetingSpeakerNames => "Speaker names",
+            Self::ScreenshotAutoClose => "Auto-close screenshot cards",
+            Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
+            Self::DictationMenu => "Dictate from menu bar",
         }
     }
 
@@ -173,6 +177,9 @@ impl Feature {
             }
             Self::NeutralVoice => {
                 "Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show"
+            }
+            Self::PromptRewrite => {
+                "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
             }
             Self::CleanupTagger => {
                 "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
@@ -408,6 +415,15 @@ impl Feature {
             }
             Self::MeetingSpeakerNames => {
                 "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
+            }
+            Self::ScreenshotAutoClose => {
+                "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
+            }
+            Self::HideMeetingMenuBarTimer => {
+                "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
+            }
+            Self::DictationMenu => {
+                "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex"
             }
         }
     }

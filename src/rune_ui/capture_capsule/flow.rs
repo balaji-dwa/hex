@@ -18,6 +18,7 @@ mod press;
 mod routes;
 mod step;
 mod words;
+pub(crate) use done::AlwaysConfig;
 use done::*;
 use routes::{sections, sent_to, short};
 pub(crate) use words::annotation;
@@ -253,8 +254,9 @@ pub(crate) enum Input {
     Failed(Failure, Option<String>),
     /// An iPhone was cabled (true) or unplugged.
     Phone(bool),
-    /// Annotate started (true) or stopped drawing: the pen lights.
     Drawing(bool),
+    /// Screenshots video clip (hides Annotate's pen and source switcher).
+    Clip(bool),
     /// The recording got its first click, scroll, or stroke: the chips
     /// fold, once they have been seen.
     Worked,
@@ -491,71 +493,6 @@ impl SplitChip {
     }
 }
 
-/// State of the inline post-send `Always…` rule configurator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AlwaysConfig {
-    pub(crate) rule_match: RuleMatch,
-    /// For website matches with a subpath: true = subpath, false = whole site.
-    pub(crate) use_subpath: bool,
-    pub(crate) session_id: String,
-    pub(crate) session_name: String,
-    /// `(target_folder, display_name)` when the target session's project folder is known.
-    pub(crate) project_dir: Option<(String, String)>,
-    /// True = specific session (`ses_…`), false = project folder's newest session.
-    pub(crate) to_session: bool,
-}
-
-impl AlwaysConfig {
-    pub(crate) fn new(
-        rule_match: RuleMatch,
-        session_id: String,
-        session_name: String,
-        directory: Option<&str>,
-    ) -> Self {
-        let use_subpath = match &rule_match {
-            RuleMatch::Site {
-                default_subpath, ..
-            } => *default_subpath,
-            _ => false,
-        };
-        let project_dir = directory
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| {
-                let path = std::path::Path::new(dir);
-                let target = shorten_home(path);
-                let display = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| target.clone());
-                (target, display)
-            });
-        Self {
-            rule_match,
-            use_subpath,
-            session_id,
-            session_name,
-            project_dir,
-            to_session: true,
-        }
-    }
-
-    /// The `(RuleKind, key, target)` that clicking `Save rule` persists.
-    pub(crate) fn save_spec(&self) -> (scrawl_capture::RuleKind, String, String) {
-        let (kind, key) = self.rule_match.rule_key(self.use_subpath);
-        let target = if self.to_session {
-            self.session_id.clone()
-        } else {
-            self.project_dir
-                .as_ref()
-                .map(|(path, _)| path.clone())
-                .unwrap_or_else(|| self.session_id.clone())
-        };
-        (kind, key, target)
-    }
-}
-
 /// The finished capsule: its lead, a quiet word on why, the Undo chip,
 /// the split destination chip, the `Always…` button/popover, the Send to… chip,
 /// and (open) the field with its list.
@@ -672,10 +609,10 @@ impl Pres {
 /// The recording capsule's pen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pen {
-    /// The pen icon; a click turns drawing on.
+    /// Off, On, or Hidden (Screenshots clip).
     Off,
-    /// Drawing: the pen lit; a click turns it off.
     On,
+    Hidden,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -970,6 +907,8 @@ pub(crate) struct Flow {
     arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
+    /// The active recording is a Screenshots video clip.
+    clip: bool,
     /// A capture that just finished with no screen asked for the
     /// permission helper: it opens once that capture's capsule folds, and
     /// returns to what asked.
@@ -1004,6 +943,7 @@ impl Flow {
             shortcut_pastes: false,
             arrow_suggestions: false,
             drawing: false,
+            clip: false,
             helper_next: None,
             rule_match: None,
         }
@@ -1420,7 +1360,11 @@ impl Flow {
                 discard_until,
             } => {
                 let discarding = discard_until.is_some_and(|t| self.hovered || now < t);
-                let pen = if self.drawing { Pen::On } else { Pen::Off };
+                let pen = match (self.clip, self.drawing) {
+                    (true, _) => Pen::Hidden,
+                    (false, true) => Pen::On,
+                    (false, false) => Pen::Off,
+                };
                 Pres::Recording {
                     chips: !discarding && chips_until.is_some_and(|t| self.hovered || now < t),
                     phone: self.phone,

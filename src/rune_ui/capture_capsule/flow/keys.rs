@@ -202,12 +202,12 @@ mod tests {
             );
         };
         let no_routing = |_: &mut Flow| {};
-        type Answer = fn(&mut Flow);
-        let cases: [(Answer, bool); 4] = [
-            (no_routing, false),
-            (clipboard_only, true),
-            (with_recent, true),
-            (unreachable, true),
+        type Step = dyn Fn(&mut Flow);
+        let cases: [(&Step, bool); 4] = [
+            (&no_routing, false),
+            (&clipboard_only, true),
+            (&with_recent, true),
+            (&unreachable, true),
         ];
         for (answer, routing) in cases {
             let mut flow = written(true, routing);

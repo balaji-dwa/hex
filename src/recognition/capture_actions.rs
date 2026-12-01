@@ -56,11 +56,12 @@ pub(super) fn handle_hotkey_action(
             // no page is read until the capture is held past its threshold.
             context.begin();
             // The tone confirms the press at once; a chord or short tap
-            // retracts it. A released microphone (or bare-Option Hold mode
-            // with Planner enabled) confirms only once the hold is intentional.
-            if release.deferred_tone {
-                feedback::prepare();
-            } else {
+            // retracts it. A released microphone confirms only once it
+            // delivers audio, and its output opens only then: opening a slow
+            // (Bluetooth) output while the microphone starts held back the
+            // microphone's first audio (#3127). Bare-Option Hold mode with
+            // Planner enabled also defers until the hold is intentional.
+            if !release.deferred_tone {
                 feedback::play_provisional_start();
             }
             worker.prepare_paste();

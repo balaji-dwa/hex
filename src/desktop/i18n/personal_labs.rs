@@ -172,6 +172,48 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't reach Slippy. Try again.", "Nem sikerült elérni a Slippyt. Próbálja újra."),
 ];
 
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Team sign-in", "Ekip oturumu"),
+    ("Sign in with your team Google account to sync Hex context later", "Hex bağlamını daha sonra eşitlemek için ekibinizin Google hesabıyla oturum açın"),
+    ("Sign in with Google", "Google ile oturum aç"),
+    ("Finish sign-in in your browser…", "Oturum açmayı tarayıcınızda tamamlayın…"),
+    ("Signed in as {}", "{} olarak oturum açıldı"),
+    ("Sign out", "Oturumu kapat"),
+    ("Checking team session…", "Ekip oturumu denetleniyor…"),
+    ("Sign-in canceled.", "Oturum açma iptal edildi."),
+    ("Team sign-in is configured incorrectly.", "Ekip oturumu yanlış yapılandırılmış."),
+    ("Couldn't reach team sign-in. Try again.", "Ekip oturumuna ulaşılamadı. Tekrar deneyin."),
+    ("Couldn't verify the browser response. Try again.", "Tarayıcı yanıtı doğrulanamadı. Tekrar deneyin."),
+    ("Couldn't open your browser.", "Tarayıcınız açılamadı."),
+    ("Sign-in timed out. Try again.", "Oturum açma zaman aşımına uğradı. Tekrar deneyin."),
+    ("Sign-in was declined.", "Oturum açma reddedildi."),
+    ("Couldn't verify your team account. Try again.", "Ekip hesabınız doğrulanamadı. Tekrar deneyin."),
+    ("Your team session expired. Sign in again.", "Ekip oturumunuzun süresi doldu. Tekrar oturum açın."),
+    ("Couldn't access the saved team session.", "Kayıtlı ekip oturumuna erişilemedi."),
+    ("Planner", "Planlayıcı"),
+    ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Her sabah Doğu saatiyle 06:00'da günün odağını planlayın ve hedefleri haftalık gözden geçirin. Oturum açılışında başlatmayı açar; Bugünün Adımları'nı menü çubuğundan veya Option ile açın."),
+    ("Today's steps", "Bugünün adımları"),
+    ("Slippy", "Slippy"),
+    ("Send to Slippy", "Slippy'ye gönder"),
+    ("Sent to Slippy", "Slippy'ye gönderildi"),
+    ("Sending to Slippy…", "Slippy'ye gönderiliyor…"),
+    ("Sends this transcript to Slippy", "Bu dökümü Slippy'ye gönderir"),
+    ("Sends this image and transcript to Slippy", "Bu görüntüyü ve dökümü Slippy'ye gönderir"),
+    ("Unread", "Okunmamış"),
+    ("Running", "Çalışıyor"),
+    ("Waiting", "Bekliyor"),
+    ("Loading…", "Yükleniyor…"),
+    ("No Slippy tasks yet", "Henüz Slippy görevi yok"),
+    ("Select a Slippy task", "Bir Slippy görevi seçin"),
+    ("Follow up with Slippy…", "Slippy'ye yanıt ver…"),
+    ("Enter between 1 and 12,000 characters.", "1 ile 12.000 karakter arasında girin."),
+    ("Couldn't prepare the image for Slippy.", "Görüntü Slippy için hazırlanamadı."),
+    ("Slippy task not found.", "Slippy görevi bulunamadı."),
+    ("Too many open Slippy tasks.", "Çok fazla açık Slippy görevi var."),
+    ("Couldn't reach Slippy. Try again.", "Slippy'ye ulaşılamadı. Tekrar deneyin."),
+];
+
 /// Slippy's rows. Columns: Polish, Chinese (Simplified), Japanese, German,
 /// Spanish, Ukrainian.
 #[rustfmt::skip]
