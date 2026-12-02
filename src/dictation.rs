@@ -21,6 +21,7 @@ pub(crate) mod correction_terms;
 pub(crate) mod correction_watch;
 #[cfg(target_os = "macos")]
 pub(crate) mod diagnostics;
+pub(crate) mod english_casing;
 #[cfg(target_os = "macos")]
 mod environment;
 pub(crate) mod filler_words;
@@ -378,7 +379,6 @@ impl DictationClip {
     /// Whether every sample through the release is exactly zero. A real
     /// microphone always carries some noise, so this is a stream still
     /// running but delivering digital silence (#1122), not a quiet room.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn is_digital_silence(&self) -> bool {
         let released = self.released();
         !released.is_empty() && released.iter().all(|&sample| sample == 0.0)
@@ -1228,8 +1228,13 @@ impl DictationCapture {
     /// prevention) before the capture finishes, and runs `then` once a muted
     /// output is audible again. A recording that never became intentional
     /// cannot start the environment afterwards.
+    /// Takes the active recording's environment session, if one started, so a
+    /// Bluetooth finish can drain the tail and close the microphone before
+    /// resuming paused media.
     #[cfg(target_os = "macos")]
-    pub fn end_recording_environment_then(&mut self, then: impl FnOnce() + Send + Sync + 'static) {
+    pub(crate) fn take_recording_environment(
+        &mut self,
+    ) -> Option<crate::audio::recording_environment::RecordingEnvironmentSession> {
         let environment = self.recording.as_mut().map(|recording| {
             std::mem::replace(
                 &mut recording.environment,
@@ -1237,8 +1242,16 @@ impl DictationCapture {
             )
         });
         match environment {
-            Some(RecordingEnvironmentState::Active { _session: session }) => session.end_then(then),
-            _ => then(),
+            Some(RecordingEnvironmentState::Active { _session: session }) => Some(session),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn end_recording_environment_then(&mut self, then: impl FnOnce() + Send + Sync + 'static) {
+        match self.take_recording_environment() {
+            Some(session) => session.end_then(then),
+            None => then(),
         }
     }
 

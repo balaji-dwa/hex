@@ -864,6 +864,19 @@
       "title": "Modes editor"
     },
     {
+      "added": "2026-12-01",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "skip-short-rewrites",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Short dictations paste without the OpenCode rewrite, under a word count you set per mode",
+      "title": "Paste short dictations fast"
+    },
+    {
       "added": "2026-11-13",
       "group": "models",
       "groupTitle": "Models",
@@ -1051,7 +1064,8 @@
       "groupTitle": "Meetings",
       "id": "speaker-names",
       "oses": [
-        "macos"
+        "macos",
+        "windows"
       ],
       "summary": "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
       "title": "Speaker names"
@@ -1086,7 +1100,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+      "summary": "Give the dictation HUD and Hex's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
       "title": "Liquid Glass HUD"
     }
   ]

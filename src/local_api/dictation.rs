@@ -6,7 +6,7 @@
 //! `"partials": true` also streams the text so far (`/partials`) where the
 //! listener streams the recording (`dictationPartials`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Mutex;
@@ -18,13 +18,14 @@ use serde::Deserialize;
 
 use super::{
     DEVELOPER_CONTROL_TIMEOUT, DictationAction, HttpContext, HttpResponse,
-    MAX_DICTATION_SOURCE_BYTES, body_read_response, generate_token, read_body_bounded,
+    MAX_DICTATION_SOURCE_BYTES, Streaming, body_read_response, generate_token, read_body_bounded,
     write_response, write_sse, write_sse_headers, write_stream_headers,
 };
-use crate::dictation::service::{DictationControl, DictationLevel};
+use crate::dictation::service::{DictationAudioChunk, DictationControl, DictationLevel};
 use crate::transcription::engine::Partial;
 
 const DICTATION_CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
+const OBSERVATION_BUFFER: usize = 8;
 
 /// Where the app's capture loop takes `/dictations` controls: the macOS
 /// recognition loop's own control queue, or the Linux or Windows listener's.
@@ -71,6 +72,7 @@ impl<T> Default for Subscriptions<T> {
 
 struct Subscription<T> {
     owner_token: String,
+    buffered: VecDeque<T>,
     receiver: Receiver<T>,
 }
 
@@ -84,18 +86,30 @@ impl<T> Subscriptions<T> {
             id,
             Subscription {
                 owner_token,
+                buffered: VecDeque::new(),
                 receiver,
             },
         );
     }
 
-    /// Drops the channels of dictations that ended unobserved.
+    /// Drops the channels of dictations that ended unobserved, buffering any
+    /// observations already queued on still-live dictations so a concurrent
+    /// start never loses them.
     fn prune(&self) {
         self.lock().retain(|_, subscription| {
-            !matches!(
-                subscription.receiver.try_recv(),
-                Err(TryRecvError::Disconnected)
-            )
+            for _ in 0..=OBSERVATION_BUFFER {
+                match subscription.receiver.try_recv() {
+                    Ok(item) => {
+                        if subscription.buffered.len() == OBSERVATION_BUFFER {
+                            subscription.buffered.pop_front();
+                        }
+                        subscription.buffered.push_back(item);
+                    }
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            }
+            true
         });
     }
 
@@ -104,14 +118,14 @@ impl<T> Subscriptions<T> {
     }
 
     /// The channel of dictation `id`, for its owner alone.
-    fn take(&self, id: u64, owner_token: &str) -> Option<Receiver<T>> {
+    fn take(&self, id: u64, owner_token: &str) -> Option<(VecDeque<T>, Receiver<T>)> {
         let mut subscriptions = self.lock();
         subscriptions
             .get(&id)
             .is_some_and(|subscription| subscription.owner_token == owner_token)
             .then(|| subscriptions.remove(&id))
             .flatten()
-            .map(|subscription| subscription.receiver)
+            .map(|subscription| (subscription.buffered, subscription.receiver))
     }
 }
 
@@ -156,8 +170,11 @@ pub(in crate::local_api) fn start(
             return HttpResponse::code(500, "token-generation-failed");
         }
     };
-    let (level_sender, levels) = mpsc::sync_channel(8);
-    let (partial_sender, partials) = request.partials.then(|| mpsc::sync_channel(8)).unzip();
+    let (level_sender, levels) = mpsc::sync_channel(OBSERVATION_BUFFER);
+    let (partial_sender, partials) = request
+        .partials
+        .then(|| mpsc::sync_channel(OBSERVATION_BUFFER))
+        .unzip();
     let started = match call_recognition(
         controls,
         DEVELOPER_CONTROL_TIMEOUT,
@@ -213,42 +230,53 @@ fn call_recognition<T, M: From<DictationControl>>(
     }
 }
 
+/// Answers a `/dictations/{id}` request, or admits a levels, partials or
+/// audio stream and returns its streaming for its own thread.
 pub(in crate::local_api) fn handle(
     stream: &mut TcpStream,
     id: u64,
     owner_token: String,
     action: DictationAction,
     context: &HttpContext,
-) {
+) -> Option<Streaming> {
     let Some(controls) = &context.dictations.control else {
         let _ = write_response(
             stream,
             HttpResponse::code(404, "service-capture-unavailable"),
         );
-        return;
+        return None;
     };
     let response = match action {
-        DictationAction::Levels => {
-            let levels = context.dictations.levels.take(id, &owner_token);
-            return stream_observations(
-                stream,
-                levels,
-                context,
-                |level| serde_json::json!({ "rmsDb": level.rms_db, "peakDb": level.peak_db }),
-            );
-        }
-        DictationAction::Partials => {
-            let partials = context.dictations.partials.take(id, &owner_token);
-            return stream_observations(
-                stream,
-                partials,
-                context,
-                |partial| serde_json::json!({ "stable": partial.stable, "tentative": partial.tentative }),
-            );
-        }
-        DictationAction::Audio => {
-            return stream_dictation_audio(stream, id, owner_token, controls, context);
-        }
+        DictationAction::Levels => match context.dictations.levels.take(id, &owner_token) {
+            Some(levels) => {
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_observations(stream, levels, context, level_event);
+                    },
+                ));
+            }
+            None => HttpResponse::code(404, "dictation-not-found"),
+        },
+        DictationAction::Partials => match context.dictations.partials.take(id, &owner_token) {
+            Some(partials) => {
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_observations(stream, partials, context, partial_event);
+                    },
+                ));
+            }
+            None => HttpResponse::code(404, "dictation-not-found"),
+        },
+        DictationAction::Audio => match attach_dictation_audio(id, owner_token, controls) {
+            Ok(chunks) => {
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_dictation_audio(stream, chunks, context);
+                    },
+                ));
+            }
+            Err(response) => response,
+        },
         DictationAction::Finish => dictation_finish(id, owner_token, controls),
         DictationAction::Cancel => dictation_cancel(id, owner_token, controls, context),
         DictationAction::Heartbeat => dictation_heartbeat(id, owner_token, controls),
@@ -256,6 +284,7 @@ pub(in crate::local_api) fn handle(
     if let Err(error) = write_response(stream, response) {
         tracing::debug!(%error, "dictation client disconnected");
     }
+    None
 }
 
 fn dictation_finish(id: u64, owner_token: String, controls: &Control) -> HttpResponse {
@@ -321,20 +350,31 @@ fn dictation_heartbeat(id: u64, owner_token: String, controls: &Control) -> Http
     }
 }
 
+fn level_event(level: DictationLevel) -> serde_json::Value {
+    serde_json::json!({ "rmsDb": level.rms_db, "peakDb": level.peak_db })
+}
+
+fn partial_event(partial: Partial) -> serde_json::Value {
+    serde_json::json!({ "stable": partial.stable, "tentative": partial.tentative })
+}
+
 /// Streams one dictation's levels or partials as server-sent events until
 /// the dictation ends.
 fn stream_observations<T>(
     stream: &mut TcpStream,
-    observations: Option<Receiver<T>>,
+    (buffered, observations): (VecDeque<T>, Receiver<T>),
     context: &HttpContext,
     event: impl Fn(T) -> serde_json::Value,
 ) {
-    let Some(observations) = observations else {
-        let _ = write_response(stream, HttpResponse::code(404, "dictation-not-found"));
-        return;
-    };
     if write_sse_headers(stream).is_err() {
         return;
+    }
+    for observation in buffered {
+        if context.shutdown.load(Ordering::Acquire)
+            || write_sse(stream, &event(observation)).is_err()
+        {
+            return;
+        }
     }
     while !context.shutdown.load(Ordering::Acquire) {
         match observations.recv_timeout(Duration::from_millis(100)) {
@@ -349,15 +389,15 @@ fn stream_observations<T>(
     }
 }
 
-fn stream_dictation_audio(
-    stream: &mut TcpStream,
+/// Subscribes to one dictation's recording; the capture loop's refusal is
+/// the response.
+fn attach_dictation_audio(
     id: u64,
     owner_token: String,
     controls: &Control,
-    context: &HttpContext,
-) {
+) -> std::result::Result<Receiver<DictationAudioChunk>, HttpResponse> {
     let (audio, chunks) = mpsc::sync_channel(4);
-    if let Err(response) = call_recognition(
+    call_recognition(
         controls,
         DEVELOPER_CONTROL_TIMEOUT,
         HttpResponse::code(503, "service-capture-unavailable"),
@@ -367,10 +407,15 @@ fn stream_dictation_audio(
             audio,
             reply,
         },
-    ) {
-        let _ = write_response(stream, response);
-        return;
-    }
+    )?;
+    Ok(chunks)
+}
+
+fn stream_dictation_audio(
+    stream: &mut TcpStream,
+    chunks: Receiver<DictationAudioChunk>,
+    context: &HttpContext,
+) {
     if write_stream_headers(stream, "application/octet-stream").is_err() {
         return;
     }

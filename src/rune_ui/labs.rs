@@ -10,6 +10,7 @@ mod clipboard_phrase;
 mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
+mod nav;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(super) mod screenshots;
 mod signature;
@@ -26,22 +27,17 @@ use std::borrow::Cow;
 
 use rune::{El, Icon, TextEdit, Tx, row, text};
 
+pub(super) use self::nav::{LABS_ICON, nav};
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
     BOOK, CALENDAR, CAMERA, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL,
     TIMER, WAVE,
 };
-use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
+use super::sidebar::VOICE_FILTER_ICON;
 use super::{Pane, Ui};
 use crate::desktop::i18n::{tr, tr_fill, tr_named};
 use crate::labs::{Feature, Group};
-
-pub(super) static LABS_ICON: Icon = Icon {
-    name: "hex-labs",
-    view: 16.0,
-    body: r#"<path d="M6.25 2.5h3.5M6.75 2.5v4L3.2 12.3a.8.8 0 0 0 .7 1.2h8.2a.8.8 0 0 0 .7-1.2L9.25 6.5v-4M4.8 10h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
 
 /// The main sidebar's panes, in order: General, Output, the Modes editor
 /// while its lab is on, History, Meetings, Annotate, and Voice Filter while
@@ -68,81 +64,6 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
 /// Every pane the sidebar can open, in its order, for Command-1 through 9.
 pub(super) fn order(ui: &Ui) -> Vec<Pane> {
     main_panes(ui)
-}
-
-/// A sidebar item that isn't a pane (Labs). Its slot
-/// takes presses in the gaps around it too; assistive technology sees the
-/// item alone, selected while `on`. A focusable item joins the navigation
-/// list's arrows.
-fn nav_row(
-    p: Paint,
-    key: &'static str,
-    icon: &'static Icon,
-    label: &'static str,
-    on: bool,
-    focusable: bool,
-    press: impl Fn(&mut Ui, &mut Tx) + 'static,
-) -> El {
-    let c = &p.k.c;
-    let press = std::rc::Rc::new(press);
-    let in_slot = press.clone();
-    let mut item = row()
-        .key(key)
-        .role("listitem")
-        .label(label)
-        .focus_selected(on)
-        .h(NAV_ROW_HEIGHT)
-        .px(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(p.k.radius.sm)
-        .hover(c.hover)
-        .press(c.pressed)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| press(ui, tx))
-        .child(
-            rune::icon(icon, 16.0)
-                .key("icon")
-                .color(if on { c.icon_base } else { c.icon_muted })
-                .a11y_hidden(),
-        )
-        .child(
-            text(label)
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(if on { c.text_base } else { c.text_muted })
-                .a11y_hidden(),
-        );
-    if focusable {
-        item = item.focusable(true);
-    }
-    if on {
-        item = item.fill(c.layer_02);
-    }
-    row()
-        .key(format!("{key}-slot"))
-        .role("none")
-        .pt(NAV_ROW_GAP / 2.0)
-        .pb(NAV_ROW_GAP / 2.0)
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
-        .child(item.grow(1.0))
-}
-
-/// The Labs item: opens the Labs page.
-pub(super) fn nav(ui: &Ui, p: Paint) -> El {
-    let on = ui.labs_open;
-    nav_row(
-        p,
-        "nav-labs",
-        &LABS_ICON,
-        tr("Labs"),
-        on,
-        true,
-        |ui: &mut Ui, tx: &mut Tx| {
-            if !ui.labs_open {
-                open(ui, tx);
-            }
-        },
-    )
 }
 
 /// One lab: a Labs feature, or Annotate in capture builds.
@@ -713,9 +634,15 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
-            // macOS's Accessibility client reads the call app's window.
+            rows.push(row(Feature::MeetingRadar, None));
+        }
+        // macOS's Accessibility client and Windows's UI Automation reader
+        // read the call app's window.
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             rows.push(row(Feature::MeetingSpeakerNames, None));
-            // macOS's status item shows the elapsed time beside the mark.
+        }
+        // macOS's status item shows the elapsed time beside the mark.
+        if cfg!(target_os = "macos") {
             rows.push(row(Feature::HideMeetingMenuBarTimer, None));
         }
         // macOS's status item lists them, from the meeting controller's own
@@ -813,9 +740,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::HudHeight, Some(&PANEL)));
             // macOS's HUD reads the pointer from NSEvent as it places itself.
             rows.push(row(Feature::IndicatorFollowsMouse, Some(&WAVE)));
-            // macOS's HUD draws Subtle Liquid Glass, wakes from the middle
-            // out, and reveals Lock -> Submit on hover while recording.
+            // macOS's HUD and floating surfaces draw the glass shell, and
+            // the HUD reveals Lock -> Submit on hover while recording.
             rows.push(row(Feature::LiquidGlassHud, Some(&SPARKLES)));
+            // macOS's AppKit URL opener and CoreGraphics pixel scroll wheel
+            // drive silent navigation with a companion HUD echo.
+            rows.push(row(Feature::VoiceRemote, Some(&WAVE)));
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
@@ -932,6 +862,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::OutputFixes, Some(&BOOK)));
     // The Modes editor's card carries its pane.
     rows.push(row(Feature::ModesEditor, Some(Pane::Modes.icon())));
+    rows.push(row(Feature::SkipShortRewrites, Some(&TIMER)));
     rows.push(row(Feature::VoicePrompt, None));
     // macOS's Accessibility reads the text element's caret and nearby text.
     if caps.os == super::platform::Os::Macos {
@@ -1185,6 +1116,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::HoldThroughKeys => "lab-hold-through-keys",
         Feature::ModesEditor => "lab-modes-editor",
         Feature::Planner => "lab-planner",
+        Feature::SkipShortRewrites => "lab-skip-short-rewrites",
         Feature::DropTranscribe => "lab-drop-transcribe",
         Feature::VocabularyFiles => "lab-vocabulary-files",
         Feature::VocabularyMenu => "lab-vocabulary-menu",
@@ -1200,6 +1132,8 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::HideMeetingMenuBarTimer => "lab-hide-meeting-menu-bar-timer",
         Feature::DictationMenu => "lab-dictation-menu",
         Feature::LiquidGlassHud => "lab-liquid-glass-hud",
+        Feature::VoiceRemote => "lab-voice-remote",
+        Feature::MeetingRadar => "lab-meeting-radar",
     }
 }
 

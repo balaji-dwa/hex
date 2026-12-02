@@ -16,7 +16,10 @@
 //! app Hex can read to take the microphone, so a recording started before
 //! the huddle is joined is still read.
 //!
-//! macOS only, as the [`adapter`](super::adapter) is.
+//! macOS reads the call app through Accessibility, caching tile handles
+//! for quick looks between full ones; Windows reads it through UI
+//! Automation, one bounded look on a helper thread each half second, so a
+//! stalled app costs a look and never holds up the recording.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,8 +33,15 @@ use super::evidence::{self, Evidence};
 use super::floor::POLL_MS;
 use super::model;
 use super::reader::{self, CaptureClock, PollState, Wait};
-use super::registry::{CallApp, adapter_for, tile_predicate};
+#[cfg(target_os = "macos")]
+use super::registry::tile_predicate;
+#[cfg(target_os = "windows")]
+use super::registry::uia_anchor;
+use super::registry::{CallApp, adapter_for};
 use crate::accessibility::tree::{Budgets, Snapshot};
+#[cfg(target_os = "windows")]
+use crate::accessibility::uia::AppWindows;
+#[cfg(target_os = "macos")]
 use crate::accessibility::watch::AppWindows;
 use crate::meeting::NO_AUDIO_YET;
 
@@ -44,6 +54,7 @@ const LOOK: Budgets = Budgets {
 };
 
 /// Poll interval when tile handles are cached directly (100 ms leaf reads).
+#[cfg(target_os = "macos")]
 const LIVE_LEAF_POLL_MS: u64 = 100;
 /// How often a recording that named no call app looks for one.
 const CALL_APP_WAIT_MS: u64 = 5_000;
@@ -71,7 +82,23 @@ impl SpeakerReader {
         capture: Instant,
         first_audio: Arc<AtomicU64>,
     ) -> Option<Self> {
-        if !crate::labs::meeting_speaker_names() {
+        Self::start_when(
+            directory,
+            application,
+            capture,
+            first_audio,
+            crate::labs::meeting_speaker_names,
+        )
+    }
+
+    fn start_when(
+        directory: &Path,
+        application: Option<&str>,
+        capture: Instant,
+        first_audio: Arc<AtomicU64>,
+        lab_on: fn() -> bool,
+    ) -> Option<Self> {
+        if !lab_on() {
             return None;
         }
         let call = match application {
@@ -82,7 +109,7 @@ impl SpeakerReader {
             capture,
             first_audio,
             stopped,
-            reading: crate::labs::meeting_speaker_names,
+            reading: lab_on,
         };
         let directory = directory.to_path_buf();
         Self::spawn(clock, move |mut clock| {
@@ -91,13 +118,26 @@ impl SpeakerReader {
                 return;
             };
             let _ = model::installed_or_kick_background();
-            let tiles = tile_predicate(CallApp::Bundle(bundle_id));
-            let pace_ms = if tiles.is_some() {
-                LIVE_LEAF_POLL_MS
-            } else {
-                POLL_MS
+            #[cfg(target_os = "macos")]
+            let (pace_ms, mut windows) = {
+                let tiles = tile_predicate(CallApp::Bundle(bundle_id));
+                let pace_ms = if tiles.is_some() {
+                    LIVE_LEAF_POLL_MS
+                } else {
+                    POLL_MS
+                };
+                (
+                    pace_ms,
+                    AppWindows::of_web_app(bundle_id, LOOK).caching_tiles(tiles),
+                )
             };
-            let mut windows = AppWindows::of_web_app(bundle_id, LOOK).caching_tiles(tiles);
+            #[cfg(target_os = "windows")]
+            let (pace_ms, mut windows) = {
+                let Some(anchor) = uia_anchor(CallApp::Bundle(bundle_id)) else {
+                    return;
+                };
+                (POLL_MS, AppWindows::of_web_app(bundle_id, anchor, LOOK))
+            };
             read_every(
                 pace_ms,
                 &directory,

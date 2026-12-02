@@ -493,6 +493,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal, then constraints, done when, and open questions (macOS)",
     ),
     key(
+        "labs.skip_short_rewrites",
+        Kind::Bool,
+        "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",
+    ),
+    key(
         "labs.cleanup_tagger",
         Kind::Bool,
         "Labs: remove ums, repeated words, false starts, and spoken self-corrections from English dictations with a small model on this Mac that only removes words; turning it on downloads the 26 MB model at the next dictation (macOS)",
@@ -678,7 +683,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.liquid_glass_hud",
         Kind::Bool,
-        "Labs: give the dictation HUD a subtle Liquid Glass surround, a center-out wake when recording starts, and a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",
+        "Labs: give the dictation HUD and Hex's other floating panels one smoked Liquid Glass shell with a hairline edge, show the HUD at once when recording starts, and add a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",
     ),
     key(
         "labs.skip_pauses",
@@ -779,6 +784,16 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_microphone_mute",
         Kind::Bool,
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
+    ),
+    key(
+        "labs.meeting_radar",
+        Kind::Bool,
+        "Labs: mute call playback to your ears while Hex keeps recording and transcribing, and alert on watched names or topics in remote speech (macOS, developer builds)",
+    ),
+    key(
+        "labs.meeting_radar_terms",
+        Kind::Json,
+        "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
     ),
     key(
         "labs.meeting_speaker_names",
@@ -887,6 +902,12 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: the menu bar offers Start Dictation, or Stop Dictation while one records, which \
          does what the dictation shortcut and `hex dictation toggle` do (macOS)",
+    ),
+    key(
+        "labs.voice_remote",
+        Kind::Bool,
+        "Labs: short standalone spoken commands scroll and switch OpenCode sessions silently \
+         with a brief HUD echo instead of pasting (macOS, developer builds)",
     ),
     key(
         "labs.voice_prompt",
@@ -1221,6 +1242,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.live_chapters", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
+    ("labs.meeting_radar", "meetings"),
     ("labs.meeting_speaker_names", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
     ("labs.meeting_indicator_display", "meetings"),

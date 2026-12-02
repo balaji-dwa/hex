@@ -87,10 +87,21 @@ final class FullKeyboardView: UIView {
         didSet {
             guard hapticStrength != oldValue else { return }
             keyTicks = UIImpactFeedbackGenerator(style: Self.keyTickStyle(hapticStrength))
-            if allowsHaptics() { keyTicks.prepare() }
+            if allowsHaptics(), !usesCoreHapticsKeyTicks { keyTicks.prepare() }
         }
     }
     private var keyTicks = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(.light))
+    /// Settings › Labs › Steadier key haptics (off by default): drives key ticks directly
+    /// through `CHHapticEngine` instead of `keyTicks`.
+    private var usesCoreHapticsKeyTicks = false
+    private var coreHapticsTicks: CoreHapticsKeyTickDriver?
+
+    private func activeCoreHapticsTicks() -> CoreHapticsKeyTickDriver {
+        if let existing = coreHapticsTicks { return existing }
+        let created = CoreHapticsKeyTickDriver()
+        coreHapticsTicks = created
+        return created
+    }
 
     /// Apple's key haptic is a crisp tick, so every strength is a rigid impact (the sharpest
     /// style) but Strong, a fuller medium one. Light, the default, is 0.5 of a rigid tap and
@@ -107,6 +118,12 @@ final class FullKeyboardView: UIView {
         }
     }
     private let selectionHaptics = UISelectionFeedbackGenerator()
+    private(set) lazy var trackpadHaptics: TrackpadHapticFeedback = {
+        let feedback = TrackpadHapticFeedback(driver: UIKitTrackpadHapticDriver(selectionGenerator: selectionHaptics))
+        feedback.allowsHaptics = { [weak self] in self?.allowsHaptics() ?? false }
+        feedback.boundaryHapticsEnabled = { [weak self] in self?.engine.trackpadSelectionState.hapticsEnabled ?? false }
+        return feedback
+    }()
     let clipboard = KeyboardClipboardTracker()
     /// What the strip's Paste chip offers now.
     var stripOffer: KeyboardClipboardOffer?
@@ -244,6 +261,8 @@ final class FullKeyboardView: UIView {
         plane.onKeyDown = { [weak self] _ in self?.keyFeedback() }
         plane.onAccentMenuOpened = { [weak self] in self?.selectionFeedback() }
         engine.onSelectionStep = { [weak self] in self?.selectionFeedback() }
+        engine.trackpadSelectionState.onHaptic = { [weak self] event in self?.trackpadHaptics.handle(event) }
+        engine.trackpadSelectionState.onMovementKeepWarm = { [weak self] time in self?.trackpadHaptics.keepWarmDuringMovement(at: time) }
         engine.onChange = { [weak self] in self?.engineChanged() }
         engine.onEdit = { [weak self] in
             guard let self else { return }
@@ -285,6 +304,8 @@ final class FullKeyboardView: UIView {
         engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
         engine.showsKeyPopups = FullKeyboardSettings().keyPopups
         engine.trackpadSelectionState.enabled = FullKeyboardSettings().twoThumbSelection
+        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
+        usesCoreHapticsKeyTicks = FullKeyboardSettings().coreHapticsKeyTicks
         engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
         engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents
         syncEmojiShortcodes()
@@ -581,6 +602,7 @@ final class FullKeyboardView: UIView {
         syncEmojiShortcodes()
         let selectionEnabled = FullKeyboardSettings().twoThumbSelection
         engine.trackpadSelectionState.enabled = selectionEnabled
+        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
         // Turned off mid-selection: end it now rather than let a thumb keep picking.
         if !selectionEnabled, engine.isSelectionActive {
             plane.cancelAllTouches()
@@ -596,6 +618,16 @@ final class FullKeyboardView: UIView {
             applyAppearance()
         }
         hapticStrength = FullKeyboardSettings().hapticStrength
+        let coreTicks = FullKeyboardSettings().coreHapticsKeyTicks
+        if coreTicks != usesCoreHapticsKeyTicks {
+            usesCoreHapticsKeyTicks = coreTicks
+            if !coreTicks {
+                coreHapticsTicks?.tearDown()
+                coreHapticsTicks = nil
+            } else if allowsHaptics() {
+                activeCoreHapticsTicks().prepare()
+            }
+        }
         syncHexPlacement()
         syncNumberRow()
         syncJoinsUnfoldedKeyboard()
@@ -708,13 +740,18 @@ final class FullKeyboardView: UIView {
         refreshLanguageSignals()
         syncSettings()
         plane.cancelAllTouches()
+        trackpadHaptics.tearDown()
         engine.configureForField()
         refreshReturnKey()
         applyAppearance()
         refreshStrip()
         dismissStyleMenu()
         if allowsHaptics() {
-            keyTicks.prepare()
+            if usesCoreHapticsKeyTicks {
+                activeCoreHapticsTicks().prepare()
+            } else {
+                keyTicks.prepare()
+            }
             selectionHaptics.prepare()
         }
     }
@@ -727,6 +764,11 @@ final class FullKeyboardView: UIView {
     /// Frees non-essential UI and Metal drawables when the extension approaches its memory ceiling.
     func handleMemoryWarning() {
         dismissStyleMenu()
+        if !engine.isTrackpadActive {
+            trackpadHaptics.tearDown()
+        }
+        coreHapticsTicks?.tearDown()
+        coreHapticsTicks = nil
         if emojiPanel == nil {
             emojiLibrary = nil
             EmojiLibrary.evictCached()
@@ -783,6 +825,7 @@ final class FullKeyboardView: UIView {
         stripView.appleBar = layout.metrics.appleBar
         stripView.dividerBesideHex = layout.metrics.appleBar && layout.key(.hex).map { $0.row < 0 } == true
         stripView.hexOnLeading = layout.hexOnLeading
+        stripView.hintBand = layout.stripHintBand.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
         stripView.barMidX = layout.stripBarFrame.midX - layout.stripFrame.minX
         // The bar from the keyboard's top to the strip's bottom, up to the Hex key beside it.
         var bar = CGRect(x: layout.stripBarFrame.minX, y: 0, width: layout.stripBarFrame.width, height: layout.stripBarFrame.maxY)
@@ -817,6 +860,7 @@ final class FullKeyboardView: UIView {
             panel.metrics = layout.metrics
             panel.sideKeyWidth = layout.modifierWidth
             panel.hexOnLeading = layout.hexOnLeading
+            panel.column = layout.isSplit ? layout.liveColumn : nil
         }
         if let menu = styleMenu, let hex = layout.key(.hex) {
             menu.frame = bounds
@@ -1036,6 +1080,9 @@ final class FullKeyboardView: UIView {
     }
 
     private func engineChanged() {
+        if !engine.isTrackpadActive {
+            trackpadHaptics.tearDown()
+        }
         // A new selection replaces any Dictate still waiting on its words.
         if engine.isSelectionActive { engine.clearPendingSelectionDictation() }
         plane.setNeedsDisplay()
@@ -1095,12 +1142,22 @@ final class FullKeyboardView: UIView {
     /// a keyboard may play. Tests count it.
     var playInputClick: () -> Void = { UIDevice.current.playInputClick() }
 
+    /// Releases Core Haptics resources when the keyboard hides or tears down.
+    func tearDownKeyHaptics() {
+        coreHapticsTicks?.tearDown()
+        coreHapticsTicks = nil
+    }
+
     /// A key went down (or delete repeated): its click, and its tick while haptics are allowed.
     func keyFeedback() {
         playInputClick()
         if allowsHaptics() {
-            keyTicks.impactOccurred(intensity: Self.keyTickIntensity(hapticStrength))
-            keyTicks.prepare()
+            if usesCoreHapticsKeyTicks {
+                activeCoreHapticsTicks().tick(strength: hapticStrength)
+            } else {
+                keyTicks.impactOccurred(intensity: Self.keyTickIntensity(hapticStrength))
+                keyTicks.prepare()
+            }
         }
     }
 

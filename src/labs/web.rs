@@ -127,6 +127,8 @@ mod tests {
         assert!(Feature::YoloMode.on_the_web());
         for feature in [
             Feature::VoiceFilter,
+            Feature::VoiceRemote,
+            Feature::MeetingRadar,
             Feature::Screenshots,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,

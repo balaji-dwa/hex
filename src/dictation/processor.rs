@@ -14,6 +14,7 @@ use crate::dictation::vocabulary::VocabularyEntry;
 
 mod generation;
 mod processed;
+mod short_rewrite;
 mod voice_prompt;
 
 pub use self::processed::{Processed, ProcessingObservation};
@@ -71,6 +72,9 @@ struct DictationLabs {
     /// Labs › Dictation style's choice while on; None leaves the text as
     /// the corrections and rewrite wrote it.
     dictation_style: Option<DictationStyle>,
+    /// Labs › Paste short dictations fast: a mode's word cutoff
+    /// applies.
+    skip_short_rewrites: bool,
 }
 
 impl DictationLabs {
@@ -83,6 +87,7 @@ impl DictationLabs {
             cleanup_tagger: crate::labs::cleanup_tagger(),
             cleanup_tagger_v2: crate::labs::cleanup_tagger_v2(),
             dictation_style: crate::labs::dictation_style(),
+            skip_short_rewrites: crate::labs::skip_short_rewrites(),
         }
     }
 }
@@ -107,6 +112,9 @@ pub struct Profile {
     /// Restructure this mode's dictations into a prompt for a coding agent
     /// on this Mac (Labs › Rewrite as a prompt, macOS).
     prompt_rewrite: bool,
+    /// Dictations under this many words skip the rewrite while Labs › Paste
+    /// short dictations fast is on; 0 never skips.
+    skip_under_words: u32,
 }
 
 impl Profile {
@@ -123,6 +131,7 @@ impl Profile {
             speech: None,
             neutral_voice: false,
             prompt_rewrite: false,
+            skip_under_words: 0,
         }
     }
 
@@ -251,6 +260,7 @@ impl Profile {
                 profile = profile.variant(variant);
             }
         }
+        profile.skip_under_words = settings.skip_under_words;
         profile.deadline(Duration::from_secs(settings.deadline_seconds.max(1)))
     }
 }
@@ -617,7 +627,7 @@ impl Profiles {
         // Intelligence pass or the mode's rewrite. Verbatim, numbers alone,
         // and typed text stay as they are.
         let (corrected, tagged) = if source == Source::Dictation {
-            crate::dictation::cleanup::stage(
+            let (cleaned, tagged) = crate::dictation::cleanup::stage(
                 crate::dictation::cleanup::Model::chosen(
                     labs.cleanup_tagger,
                     labs.cleanup_tagger_v2,
@@ -631,6 +641,17 @@ impl Profiles {
                     vocabulary: &profile.vocabulary,
                     screen_terms: &context.screen_terms,
                 },
+            );
+            (
+                crate::dictation::english_casing::apply_if(
+                    &cleaned,
+                    language,
+                    style,
+                    numbers_only,
+                    &profile.vocabulary,
+                    &context.screen_terms,
+                ),
+                tagged,
             )
         } else {
             (corrected, None)
@@ -669,7 +690,24 @@ impl Profiles {
                 "dictation post-processing skipped: the OpenCode rewrite is off for this mode"
             );
         }
-        if !profile.ai_enabled || numbers_only {
+        // Labs › Paste short dictations fast: under the mode's cutoff a
+        // dictation's corrected text pastes now, as a mode without a rewrite.
+        // Typed text always reaches the rewrite.
+        let short = profile.ai_enabled
+            && !numbers_only
+            && short_rewrite::chosen(
+                labs.skip_short_rewrites,
+                profile.skip_under_words,
+                &corrected,
+                source,
+            );
+        if short {
+            tracing::info!(
+                profile = profile.name,
+                "dictation post-processing skipped: shorter than the mode's cutoff"
+            );
+        }
+        if !profile.ai_enabled || numbers_only || short {
             // A mode with no OpenCode rewrite leaves the corrections alone
             // for one on-device pass; a mode that rewrites keeps its model.
             let (text, observation) = if profile.ai_enabled || source != Source::Dictation {
@@ -1877,6 +1915,7 @@ mod tests {
         let transcript = "We ship Friday. rewrite this make it formal";
         let cancelled = AtomicBool::new(false);
 
+        let dictated_expected = "We ship Friday. Rewrite this make it formal";
         // Labs › Rewrite by voice off: no phrase is even resolved.
         let processed = profiles.process_cancellable_with(
             transcript,
@@ -1886,7 +1925,7 @@ mod tests {
             Source::Dictation,
             None,
         );
-        assert_eq!(processed.text, transcript);
+        assert_eq!(processed.text, dictated_expected);
         assert!(!processed.nothing);
 
         // An organization's DisableOpenCodeProcessing lock closes the gate,
@@ -1903,7 +1942,7 @@ mod tests {
             Source::Dictation,
             locked_phrase.as_deref(),
         );
-        assert_eq!(processed.text, transcript);
+        assert_eq!(processed.text, dictated_expected);
 
         // Typed text never splits on the phrase.
         let processed = profiles.process_cancellable_with(
@@ -1981,6 +2020,7 @@ mod tests {
             cleanup_tagger: false,
             cleanup_tagger_v2: false,
             dictation_style: None,
+            skip_short_rewrites: false,
         };
         let speech = "um first new line done comma thanks";
         let dictated = prepare_transcript(speech, "en", Source::Dictation, labs);
@@ -2447,6 +2487,58 @@ mod tests {
         );
         assert_eq!(processed.text, "one two three four five");
         assert!(processed.observation.is_none());
+    }
+
+    /// Labs › Paste short dictations fast: under the mode's cutoff
+    /// the corrected text pastes with no OpenCode request (#3206).
+    #[test]
+    fn a_dictation_under_the_cutoff_skips_the_rewrite() {
+        let mode = crate::app_settings::DictationMode {
+            name: "Terminal".into(),
+            post_processing: PostProcessingSettings {
+                enabled: true,
+                skip_under_words: 10,
+                ..PostProcessingSettings::default()
+            },
+            ..Default::default()
+        };
+        let profiles = Profiles::new(Profile::from_mode(&mode));
+        let labs = DictationLabs {
+            skip_short_rewrites: true,
+            ..DictationLabs::default()
+        };
+        let processed = profiles.process_cancellable_inner(
+            "Sounds good, ship it.",
+            "en",
+            &context("Zed", None),
+            &AtomicBool::new(false),
+            Source::Dictation,
+            None,
+            false,
+            labs,
+        );
+        assert_eq!(processed.text, "Sounds good, ship it.");
+        assert!(processed.observation.is_none(), "no rewrite ran");
+
+        // Typed text under the cutoff still asks for the rewrite (cancelled
+        // here, so no request leaves): Labs › Transform typed text exists to
+        // rewrite a selection.
+        let typed = profiles.process_cancellable_inner(
+            "Sounds good, ship it.",
+            "en",
+            &context("Zed", None),
+            &AtomicBool::new(true),
+            Source::TypedText,
+            None,
+            false,
+            labs,
+        );
+        assert!(
+            typed
+                .observation
+                .is_some_and(|seen| seen.fallback.is_some()),
+            "typed text reached the rewrite"
+        );
     }
 
     #[test]
@@ -3191,5 +3283,90 @@ mod tests {
             generate("Reply with exactly: test", None, Duration::from_secs(30)).unwrap(),
             "test"
         );
+    }
+
+    #[test]
+    fn english_casing_postpass_runs_with_cleanup_v2_both_off_and_on() {
+        let profiles = Profiles::new(Profile::new("Global", ""));
+        let ctx = context("Zed", None);
+        let cancelled = AtomicBool::new(false);
+        let said = "yeah i don't know. and the canvas UI could be nicer And sort of clean";
+        let expected = "yeah I don't know. And the canvas UI could be nicer and sort of clean";
+
+        // Cleanup v2 OFF.
+        let off = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(off.text, expected);
+        assert!(off.observation.is_none());
+
+        // Cleanup v2 ON.
+        crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um"])));
+        let v2_on = DictationLabs {
+            cleanup_tagger_v2: true,
+            ..DictationLabs::default()
+        };
+        let on = profiles.process_cancellable_inner(
+            "um, yeah i don't know. and the canvas UI could be nicer And sort of clean",
+            "en-US",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            v2_on,
+        );
+        assert_eq!(
+            on.text,
+            "Yeah I don't know. And the canvas UI could be nicer and sort of clean"
+        );
+        crate::dictation::cleanup::stand_in_v2(None);
+
+        // Non-English, Verbatim, and TypedText respect their contracts.
+        let italian = profiles.process_cancellable_inner(
+            "dimmi i nomi. e poi And vai",
+            "it",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(italian.text, "dimmi i nomi. e poi And vai");
+
+        let verbatim = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs {
+                dictation_style: Some(DictationStyle::Verbatim),
+                ..DictationLabs::default()
+            },
+        );
+        assert_eq!(verbatim.text, said);
+
+        let typed = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::TypedText,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(typed.text, said);
     }
 }

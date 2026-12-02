@@ -178,6 +178,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
     val keyboardTools = remember(revision) { typing.keyboardTools }
+    val toolsBetweenWords = remember(revision) { typing.toolsBetweenWords }
     val clipboardHistory = remember(revision) { typing.clipboardHistory }
     val offerCopied = remember(revision) { typing.offerCopied }
     val smartQuotes = remember(revision) { typing.smartQuotes }
@@ -191,6 +192,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val compactGerman = remember(revision) { typing.compactGerman }
     val learnWords = remember(revision) { typing.learnWords }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
+    val fastTaps = remember(revision) { typing.fastTaps }
+    val letterSpaces = remember(revision) { typing.letterSpaces }
     // Labs › Keyboard › Adaptive touch: how far it has learned (labelled taps on one key plane, and whether any reads your
     // own centres), and whether the phone keeps averages, which Reset touch learning removes even with the lab off.
     val touchStatus = remember(revision, adaptiveTouch) {
@@ -439,6 +442,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         Card {
                             listOf(R.string.learn_fixes to R.string.settings_privacy_lab_fixes,
                                 R.string.adaptive_touch to R.string.settings_privacy_lab_touch,
+                                R.string.fast_taps to R.string.settings_privacy_lab_fast_taps,
                                 R.string.pick_model to R.string.settings_privacy_lab_model,
                                 R.string.clipboard_history to R.string.settings_privacy_lab_clipboard,
                                 R.string.imported_words to R.string.settings_privacy_lab_words,
@@ -546,7 +550,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                                 lines = 2, mod = Modifier.weight(1f))
                                             Action(stringResource(R.string.learn_fixes_cancel)) { forgetting = false }
                                             Action(stringResource(R.string.learn_fixes_delete_action)) {
-                                                fixStore.clear(); AdaptiveTouchStore.clear(context); forgetting = false
+                                                fixStore.clear(); AdaptiveTouchStore.clear(context); typing.forgetFastTapsGain()
+                                                forgetting = false
                                             }
                                         }
                                     } else {
@@ -611,6 +616,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.keyboard_tools), stringResource(R.string.keyboard_tools_detail),
                                     keyboardTools) { typing.keyboardTools = it }
                                 Rule()
+                                // Labs › Keyboard › Keyboard tools between words: needs Keyboard tools; off, the strip is as before.
+                                Toggle(stringResource(R.string.tools_between_words), stringResource(R.string.tools_between_words_detail),
+                                    toolsBetweenWords, noteLines = Int.MAX_VALUE) { typing.toolsBetweenWords = it }
+                                Rule()
                                 Toggle(stringResource(R.string.smart_quotes), stringResource(R.string.smart_quotes_detail),
                                     smartQuotes) { typing.smartQuotes = it }
                                 Rule()
@@ -649,6 +658,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
+                                Rule()
+                                // Labs › Keyboard › Looser fast taps: off, every tap is read with the same spread, nothing is tuned,
+                                // and what it tuned is forgotten.
+                                Toggle(stringResource(R.string.fast_taps), stringResource(R.string.fast_taps_detail),
+                                    fastTaps, noteLines = Int.MAX_VALUE) { typing.fastTaps = it; if (!it) typing.forgetFastTapsGain() }
+                                Rule()
+                                Toggle(stringResource(R.string.letter_spaces), stringResource(R.string.letter_spaces_detail),
+                                    letterSpaces) { typing.letterSpaces = it }
                                 Rule()
                                 // Labs › Keyboard › Adaptive touch: off, the keys read the drawn centres and learn nothing;
                                 // what was learned stays on the phone until Reset touch learning or Delete what Hex learned.

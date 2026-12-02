@@ -8,6 +8,7 @@ crates/capture/src/render.rs 1764
 crates/router/src/routing/jev.rs 2211
 crates/router/src/routing/router.rs 2345
 ios/HEXShared/DotScope.swift 1750
+ios/HEXShared/FullKeyboard/KeyboardLayout.swift 1512
 src/capture_host.rs 2271
 src/meeting/query.rs 2365
 src/meeting/transcript.rs 1795

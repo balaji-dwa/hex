@@ -5,8 +5,9 @@
 //! the two gives how long the mark takes to come on after someone starts
 //! talking and how long it lingers after they stop, and it shows whether
 //! the reader is reading the call at all. If the user's tile lights while
-//! the microphone is silent, or never lights while the user talks, nothing
-//! the reader saw is used.
+//! the microphone is silent and never while the user talks, nothing the
+//! reader saw is used; if the user's tile never lights at all, the user may
+//! be muted in the call app and naming stays on the assumed timing.
 
 use super::evidence::Interval;
 use super::floor::POLL_MS;
@@ -74,10 +75,23 @@ const LONGEST_TAIL_MS: u64 = 4_000;
 /// How close the end of speech may be to the mark coming on and still be
 /// what set it off: one look.
 const LOOK_MS: u64 = POLL_MS;
-/// The user talking this long, this many times, with the tile never
-/// lighting, is a reader that cannot see the tile.
+/// The user talking this long, this many times, while a tile that lit for
+/// turns elsewhere never lights for them, is a reader watching the wrong
+/// tile.
 const UNSEEN_TURN_MS: u64 = 2_000;
 const UNSEEN_TURNS: usize = 8;
+/// Live settle horizon covering the 10 s rolling microphone chunk ceiling plus
+/// speaking-mark onset lag so an in-flight local turn never trips `Unhealthy`
+/// before its microphone ASR chunk flushes.
+pub(super) const LIVE_SETTLE_HORIZON_MS: u64 = 12_000;
+
+/// Calibration verdict paired with `(explained_ms, lit_ms)` across settled
+/// turns once enough turns exist, enabling stateful live hysteresis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CalibrationReading {
+    pub(super) calibration: Calibration,
+    pub(super) settled_ratio: Option<(u64, u64)>,
+}
 
 /// Judges a call from when the user's tile was marked
 /// ([`local_floor`](super::floor::local_floor)) and when the user's
@@ -90,28 +104,81 @@ const UNSEEN_TURNS: usize = 8;
 /// flickers never outweigh minutes of speech the tile followed, while
 /// someone else's tile, lit through the user's silences, stays unhealthy.
 pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Calibration {
-    let spoke_near = |lit: &Interval| {
-        microphone_speech.iter().any(|speech| {
-            speech.start_ms() <= lit.end_ms() && speech.end_ms() + LONGEST_LAG_MS >= lit.start_ms()
-        })
+    calibrate_settled(local_floor, microphone_speech, None).calibration
+}
+
+/// Horizon-aware calibration used during live rolling refreshes. Any local
+/// tile interval ending after `settled_ms` that does not yet have a flushed
+/// microphone match is held out of the unexplained denominator until settled.
+pub(super) fn calibrate_settled(
+    local_floor: &[Interval],
+    microphone_speech: &[Interval],
+    settled_ms: Option<u64>,
+) -> CalibrationReading {
+    let mut sorted_buf;
+    let mic: &[Interval] = if microphone_speech
+        .windows(2)
+        .all(|w| w[0].start_ms() <= w[1].start_ms())
+    {
+        microphone_speech
+    } else {
+        sorted_buf = microphone_speech.to_vec();
+        sorted_buf.sort_by_key(|iv| (iv.start_ms(), iv.end_ms()));
+        &sorted_buf
     };
-    // A tile that has never lit near the user's speech, while the user
-    // talked at length, cannot see the user: whether it never lit at all,
-    // or lit again and again, however briefly, only in the user's silences.
-    let unseen = microphone_speech
+    let mut max_end = Vec::with_capacity(mic.len());
+    let mut running_end = 0_u64;
+    for iv in mic {
+        running_end = running_end.max(iv.end_ms());
+        max_end.push(running_end);
+    }
+    let overlapping = |max_start: u64, min_end_plus: u64, plus: u64| {
+        let upper = mic.partition_point(|s| s.start_ms() <= max_start);
+        let mut idx = upper;
+        let mut out_first = upper;
+        while idx > 0 && max_end[idx - 1].saturating_add(plus) >= min_end_plus {
+            idx -= 1;
+            out_first = idx;
+        }
+        &mic[out_first..upper]
+    };
+    let spoke_near = |lit: &Interval| {
+        overlapping(lit.end_ms(), lit.start_ms(), LONGEST_LAG_MS)
+            .iter()
+            .any(|s| s.end_ms().saturating_add(LONGEST_LAG_MS) >= lit.start_ms())
+    };
+    let is_settled_lit =
+        |lit: &&Interval| settled_ms.is_none_or(|cutoff| lit.end_ms() <= cutoff || spoke_near(lit));
+    let settled_floor: Vec<&Interval> = local_floor.iter().filter(is_settled_lit).collect();
+
+    let unseen = mic
         .iter()
         .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
+        .filter(|speech| settled_ms.is_none_or(|cutoff| speech.end_ms() <= cutoff))
         .count();
-    let lit_elsewhere = local_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
-    if !local_floor.iter().any(spoke_near) && (unseen >= UNSEEN_TURNS || lit_elsewhere) {
-        return Calibration::Unhealthy;
-    }
-    let turns = local_floor
-        .iter()
+    let lit_elsewhere = settled_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
+    let turns = settled_floor
+        .into_iter()
         .filter(|lit| lit.end_ms() - lit.start_ms() >= SHORTEST_TURN_MS)
         .collect::<Vec<_>>();
+    // An empty local floor means the user may simply be muted in the call app
+    // while speaking into their microphone elsewhere (such as dictating or
+    // talking in the room). Only a tile that actually lights, for turns or
+    // repeatedly in silence, without ever following the user's speech shows
+    // the reader is watching the wrong tile or out of sync.
+    if !local_floor.iter().any(spoke_near)
+        && ((!turns.is_empty() && unseen >= UNSEEN_TURNS) || lit_elsewhere)
+    {
+        return CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio: None,
+        };
+    }
     if turns.len() < ENOUGH_TURNS {
-        return Calibration::Unproven;
+        return CalibrationReading {
+            calibration: Calibration::Unproven,
+            settled_ratio: None,
+        };
     }
 
     let (mut lit_ms, mut explained_ms, mut explained) = (0, 0, 0);
@@ -126,20 +193,19 @@ pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Ca
         explained += 1;
         explained_ms += length;
         // The speech under way when the mark came on set it off.
-        let started = microphone_speech
+        let started = overlapping(lit.start_ms(), lit.start_ms(), LOOK_MS)
             .iter()
-            .filter(|speech| {
-                speech.start_ms() <= lit.start_ms() && speech.end_ms() + LOOK_MS >= lit.start_ms()
-            })
+            .filter(|speech| speech.end_ms() + LOOK_MS >= lit.start_ms())
             .map(|speech| lit.start_ms() - speech.start_ms())
             .min();
         lags.extend(started.filter(|lag| *lag <= LONGEST_LAG_MS));
         // The last speech to end under the mark is what it outlasted,
         // unless the user was still talking when it went.
-        let still_talking = microphone_speech
+        let near_end = overlapping(lit.end_ms(), lit.start_ms(), 0);
+        let still_talking = near_end
             .iter()
             .any(|speech| speech.contains(lit.end_ms()) && speech.end_ms() > lit.end_ms());
-        let stopped = microphone_speech
+        let stopped = near_end
             .iter()
             .filter(|speech| lit.contains(speech.end_ms()))
             .map(|speech| lit.end_ms() - speech.end_ms())
@@ -147,19 +213,29 @@ pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Ca
         tails.extend(stopped.filter(|tail| !still_talking && *tail <= LONGEST_TAIL_MS));
     }
 
+    let settled_ratio = Some((explained_ms, lit_ms));
     if explained_ms * 5 < lit_ms * 4 {
-        return Calibration::Unhealthy;
+        return CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio,
+        };
     }
     if explained < ENOUGH_MATCHES {
-        return Calibration::Unproven;
+        return CalibrationReading {
+            calibration: Calibration::Unproven,
+            settled_ratio,
+        };
     }
     let assumed = Timing::default();
-    Calibration::Healthy(Timing {
-        // The middle lag: a turn begun over someone else lights late.
-        onset_lag_ms: ranked(&mut lags, 1, 2).unwrap_or(assumed.onset_lag_ms),
-        // A long tail: one cut short by the next speaker reads short.
-        release_tail_ms: ranked(&mut tails, 4, 5).unwrap_or(assumed.release_tail_ms),
-    })
+    CalibrationReading {
+        calibration: Calibration::Healthy(Timing {
+            // The middle lag: a turn begun over someone else lights late.
+            onset_lag_ms: ranked(&mut lags, 1, 2).unwrap_or(assumed.onset_lag_ms),
+            // A long tail: one cut short by the next speaker reads short.
+            release_tail_ms: ranked(&mut tails, 4, 5).unwrap_or(assumed.release_tail_ms),
+        }),
+        settled_ratio,
+    }
 }
 
 /// The sample `numerator / denominator` of the way up, once there are
@@ -277,15 +353,26 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_that_never_lights_while_the_user_talks_is_unhealthy() {
-        assert_eq!(calibrate(&[], &turns(8)), Calibration::Unhealthy);
-        assert_eq!(calibrate(&[], &turns(7)), Calibration::Unproven);
+    fn an_empty_local_tile_stays_unproven_when_the_user_is_muted() {
+        for count in [0, 7, 8, 40] {
+            let calibration = calibrate(&[], &turns(count));
+            assert_eq!(calibration, Calibration::Unproven, "count={count}");
+            assert_eq!(calibration.timing(), Some(Timing::default()));
+        }
         // Short remarks may never take the floor, so they prove nothing.
         let remarks = (0..20)
             .map(|turn| Interval::new(turn * 5_000, turn * 5_000 + 900))
             .collect::<Vec<_>>();
         assert_eq!(calibrate(&[], &remarks), Calibration::Unproven);
-        assert_eq!(calibrate(&[], &[]), Calibration::Unproven);
+        // Once a tile actually lights during user silence and never for the
+        // user's own turns, it is judged unhealthy.
+        let silent_turn = [Interval::new(6_500, 8_500)];
+        assert_eq!(calibrate(&silent_turn, &turns(8)), Calibration::Unhealthy);
+        let silent_flickers = flickers(&[6_500, 16_500, 26_500, 36_500, 46_500], 500);
+        assert_eq!(
+            calibrate(&silent_flickers, &turns(3)),
+            Calibration::Unhealthy
+        );
     }
 
     /// The call app lights the user's tile for `length` ms at `at` with
@@ -388,5 +475,33 @@ mod tests {
         let mut floor = tile(&spoken, 600, 1_400);
         floor.extend(flickers(&[140_000, 150_000, 160_000, 170_000], 2_000));
         assert_eq!(calibrate(&floor, &spoken), Calibration::Unproven);
+    }
+
+    #[test]
+    fn settled_horizon_holds_in_flight_local_turns_without_masking_settled_wrong_tiles() {
+        // Five short 2 s healthy turns (10 s explained), followed by an 8 s in-flight
+        // local turn (60_500..68_500) whose microphone chunk has not flushed yet.
+        // Without settled_ms: 10_000 / 18_000 = 55.6% < 80% -> Unhealthy!
+        // With settled_ms = 68_500 - LIVE_SETTLE_HORIZON_MS: stays Healthy!
+        let spoken = long_turns(0, 5, 10_000, 2_000);
+        let mut floor = tile(&spoken, 500, 0);
+        floor.push(Interval::new(60_500, 68_500));
+
+        assert_eq!(calibrate(&floor, &spoken), Calibration::Unhealthy);
+        let settled = calibrate_settled(
+            &floor,
+            &spoken,
+            Some(68_500_u64.saturating_sub(LIVE_SETTLE_HORIZON_MS)),
+        );
+        assert!(matches!(settled.calibration, Calibration::Healthy(_)));
+
+        // Once the horizon advances past the unexplained turn (now = 85_000 -> cutoff 73_000),
+        // a genuinely unexplained turn does count and trips Unhealthy.
+        let expired = calibrate_settled(
+            &floor,
+            &spoken,
+            Some(85_000_u64.saturating_sub(LIVE_SETTLE_HORIZON_MS)),
+        );
+        assert_eq!(expired.calibration, Calibration::Unhealthy);
     }
 }

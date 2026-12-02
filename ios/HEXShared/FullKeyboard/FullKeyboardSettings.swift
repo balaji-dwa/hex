@@ -54,6 +54,8 @@ struct FullKeyboardSettings {
     static let keyboardThemeLaunchArgument = "--keyboard-theme"
     static let swipeLaunchArgument = "--experiment-swipe"
     static let twoThumbSelectionLaunchArgument = "--experiment-two-thumb-selection"
+    static let trackpadHapticsLaunchArgument = "--experiment-trackpad-haptics"
+    static let coreHapticsKeyTicksLaunchArgument = "--experiment-core-haptics-key-ticks"
     /// Simulator scenes pass `--hex-key left` (or `right`) for Settings › Keyboard › Hex key.
     static let hexKeyLaunchArgument = "--hex-key"
     /// Simulator scenes pass `--keyboard dictation-bar` (or `full`) to pick the keyboard.
@@ -93,6 +95,8 @@ struct FullKeyboardSettings {
         static let swipeMoreLanguages = "experiments.swipeMoreLanguages"
         static let swipeDeleteLetterByLetter = "experiments.swipeDeleteLetterByLetter"
         static let twoThumbSelection = "experiments.twoThumbSelection"
+        static let trackpadHaptics = "experiments.trackpadHaptics"
+        static let coreHapticsKeyTicks = "experiments.coreHapticsKeyTicks"
         static let hideWordSuggestions = "experiments.hideWordSuggestions"
         static let hexKeyOnLeft = "settings.keyboardHexKeyLeft"
         static let numberRow = "settings.keyboardNumberRow"
@@ -285,6 +289,24 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.twoThumbSelection) }
     }
 
+    /// Settings › Labs › Trackpad haptics: selection ticks on word starts and line breaks while
+    /// moving the space bar's trackpad, and a crisp stop at the start or end of the text. Off by
+    /// default; the hold's own latch pop follows Haptics. Stored as
+    /// `experiments.trackpadHaptics`.
+    var trackpadHaptics: Bool {
+        get { defaults?.object(forKey: Key.trackpadHaptics) as? Bool ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.trackpadHaptics) }
+    }
+
+    /// Settings › Labs › Steadier key haptics: drives key-down ticks through `CHHapticEngine`
+    /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. Off by default;
+    /// follows Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
+    /// `experiments.coreHapticsKeyTicks`.
+    var coreHapticsKeyTicks: Bool {
+        get { defaults?.object(forKey: Key.coreHapticsKeyTicks) as? Bool ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.coreHapticsKeyTicks) }
+    }
+
     /// Settings › Labs › Hide word suggestions: the strip above the keys stops suggesting
     /// words (typing and next-word suggestions, swipe readings, the finished word's emoji, and
     /// the chip that keeps what you typed while a correction is still ahead), while the Hex key,
@@ -465,6 +487,12 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.twoThumbSelectionLaunchArgument) {
             twoThumbSelection = true
+        }
+        if arguments.contains(Self.trackpadHapticsLaunchArgument) {
+            trackpadHaptics = true
+        }
+        if arguments.contains(Self.coreHapticsKeyTicksLaunchArgument) {
+            coreHapticsKeyTicks = true
         }
         if let index = arguments.firstIndex(of: Self.hexKeyLaunchArgument), index + 1 < arguments.count {
             switch arguments[index + 1] {
