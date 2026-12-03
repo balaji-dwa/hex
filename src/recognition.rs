@@ -1211,6 +1211,17 @@ pub fn listen(
                         release.capture,
                     )?;
                 }
+                DictationAudioEvent::MaxDuration { .. } => {
+                    stop_phrase::finish_at_limit(
+                        &mut hotkeys,
+                        &input,
+                        &dictation_worker,
+                        &mut context,
+                        &mut events,
+                        indicator,
+                        release.capture,
+                    )?;
+                }
                 DictationAudioEvent::Interrupted {
                     was_recording,
                     kept,

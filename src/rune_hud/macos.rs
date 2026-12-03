@@ -86,10 +86,7 @@ fn content(island_spread: f32) -> hud_placement::Content {
     let (width, height) = WINDOW;
     hud_placement::Content {
         window: (f64::from(width), f64::from(height)),
-        plate: (
-            f64::from(width) - 24.0,
-            f64::from(crate::rune_hud::dot_scope::PLATE_HEIGHT),
-        ),
+        plate: (f64::from(width) - 24.0, f64::from(super::plate_height())),
         island_spread: f64::from(island_spread),
     }
 }
@@ -213,9 +210,12 @@ impl DictationIndicatorUi {
     }
 
     /// Whether the HUD wants the display's frames: the pump ticks every
-    /// frame only while it does.
+    /// frame only while it is both shown and animating.
     pub(crate) fn animating(&self) -> bool {
-        self.hud.animating.load(Ordering::Acquire)
+        super::wants_frame(
+            self.hud.animating.load(Ordering::Acquire),
+            self.hud.shown.load(Ordering::Acquire),
+        )
     }
 
     /// Keeps a showing HUD on the pointer's screen and the active Space, and
@@ -226,16 +226,19 @@ impl DictationIndicatorUi {
         if !shown {
             // Each show gets a fresh budget.
             self.rehome.hide();
-        } else if let Some(mtm) = MainThreadMarker::new() {
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
             self.rehome_on_active_space(mtm);
         }
         if !animating {
             return;
         }
-        let pointer = crate::labs::liquid_glass_hud().then(|| {
-            let p = NSEvent::mouseLocation();
-            (p.x, p.y)
-        });
+        let pointer =
+            (crate::labs::liquid_glass_hud() && !crate::labs::classic_indicator()).then(|| {
+                let p = NSEvent::mouseLocation();
+                (p.x, p.y)
+            });
         self.hud.overlay.update_if(move |hud, _| {
             hud.sync_placement();
             hud.sync_pointer_hover(pointer)
@@ -451,6 +454,11 @@ impl Hud {
         else {
             return;
         };
+        let classic = crate::labs::classic_indicator();
+        if self.was_classic != classic {
+            self.was_classic = classic;
+            self.clear_placement();
+        }
         let tuning = self.model.tuning();
         if tuning.pretend_notch {
             metrics = metrics.pretending_notch();
@@ -458,9 +466,9 @@ impl Hud {
         let (width, height) = WINDOW;
         let content = content(tuning.island_spread);
         // Labs' notch indicator takes any shown position on a notched screen;
-        // Hidden and flat screens leave HUD Lab's placement standing.
+        // Classic indicator draws its own slim bar below the notch instead.
         let ears = hud_placement::notch_placement(
-            crate::labs::notch_indicator(),
+            !classic && crate::labs::notch_indicator(),
             self.position,
             &metrics,
             content,

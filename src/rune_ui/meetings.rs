@@ -89,10 +89,43 @@ pub(super) struct Chapter {
 
 // Only the macOS host reports the states fixtures do not show.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub(super) enum Transcript {
-    Loaded(Vec<Turn>),
+    Loaded {
+        turns: std::sync::Arc<[Turn]>,
+        /// Lowercased turn texts joined by spaces, built once per loaded transcript.
+        search: std::sync::Arc<str>,
+    },
     Unavailable(String),
+}
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loaded { turns: left, .. }, Self::Loaded { turns: right, .. }) => {
+                std::sync::Arc::ptr_eq(left, right) || left == right
+            }
+            (Self::Unavailable(left), Self::Unavailable(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Transcript {
+    pub(super) fn loaded(turns: Vec<Turn>) -> Self {
+        let cap = turns.iter().map(|turn| turn.text.len() + 1).sum();
+        let mut search = String::with_capacity(cap);
+        for (index, turn) in turns.iter().enumerate() {
+            if index > 0 {
+                search.push(' ');
+            }
+            search.extend(turn.text.chars().flat_map(char::to_lowercase));
+        }
+        Self::Loaded {
+            turns: turns.into(),
+            search: search.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +154,7 @@ pub(super) struct Meeting {
     /// The microphone was digitally silent for part of this recording.
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
-    pub(super) chapters: Vec<Chapter>,
+    pub(super) chapters: std::sync::Arc<[Chapter]>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,
@@ -133,23 +166,27 @@ pub(super) struct Meeting {
 impl Meeting {
     fn turns(&self) -> &[Turn] {
         match &self.transcript {
-            Transcript::Loaded(turns) => turns,
+            Transcript::Loaded { turns, .. } => turns,
             Transcript::Unavailable(_) => &[],
         }
     }
 
-    fn searchable(&self) -> String {
-        let mut text = format!(
+    fn matches_query(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if let Transcript::Loaded { search, .. } = &self.transcript
+            && search.contains(query)
+        {
+            return true;
+        }
+        let header = format!(
             "{} {} {}",
             self.title,
             self.app.as_deref().unwrap_or_default(),
             self.summary.as_deref().unwrap_or_default()
         );
-        for turn in self.turns() {
-            text.push(' ');
-            text.push_str(&turn.text);
-        }
-        text.to_lowercase()
+        header.to_lowercase().contains(query)
     }
 }
 
@@ -259,7 +296,7 @@ impl MeetingsPane {
         let query = self.search.text.trim().to_lowercase();
         self.meetings
             .iter()
-            .filter(|meeting| query.is_empty() || meeting.searchable().contains(&query))
+            .filter(|meeting| meeting.matches_query(&query))
             .collect()
     }
 
@@ -520,7 +557,7 @@ fn recording_action(ui: &Ui, p: Paint) -> El {
         ),
     };
     // Importing is a second way in, never a competing main action.
-    if crate::labs::meeting_import() && active.is_none() && !pane.start_pending {
+    if ui.platform.caps.meeting_import && active.is_none() && !pane.start_pending {
         return row()
             .key("meeting-actions")
             .gap(8.0)
@@ -560,7 +597,7 @@ fn mute_control(p: Paint) -> Option<El> {
     })
 }
 
-/// The Labs › Import audio file dialog: one supported audio file.
+/// The Import audio file dialog: one supported audio file.
 fn choose_import(ui: &mut Ui) {
     if ui.meetings.import_chooser.is_some() {
         return;
@@ -630,8 +667,13 @@ fn row_meta(pane: &MeetingsPane, meeting: &Meeting, p: Paint) -> (String, Option
 /// The title shown in the list and detail header: drops the trailing
 /// ` — <clock>` from Hex's default title (`"Zoom call — 14:05"` or
 /// `"Meeting — 09:58"`) when it repeats `meeting.clock`, since both the row
-/// and the detail meta already show the time.
+/// and the detail meta already show the time. Hex saves its default and
+/// untitled-event titles in English, so a bare `"Meeting"` is shown in the
+/// interface language.
 fn shown_title(meeting: &Meeting) -> &str {
+    if meeting.title == "Meeting" {
+        return tr("Meeting");
+    }
     let Some(prefix) = meeting
         .title
         .strip_suffix(meeting.clock.as_str())
@@ -639,13 +681,18 @@ fn shown_title(meeting: &Meeting) -> &str {
     else {
         return &meeting.title;
     };
-    let is_default = match meeting.app.as_deref() {
-        Some(app) => prefix
-            .strip_suffix(" call")
-            .is_some_and(|head| head.eq_ignore_ascii_case(app)),
-        None => prefix == "Meeting",
-    };
-    if is_default { prefix } else { &meeting.title }
+    match meeting.app.as_deref() {
+        Some(app) if is_default_call(prefix, app) => prefix,
+        None if prefix == "Meeting" => tr("Meeting"),
+        _ => &meeting.title,
+    }
+}
+
+/// Whether `prefix` is Hex's default `"<app> call"` title for `app`.
+fn is_default_call(prefix: &str, app: &str) -> bool {
+    prefix
+        .strip_suffix(" call")
+        .is_some_and(|head| head.eq_ignore_ascii_case(app))
 }
 
 /// One concise muted line under a failed meeting row's status, falling back
@@ -1001,18 +1048,16 @@ fn copy_actions(
     ]
 }
 
-/// Whether the pane offers selection for this meeting: the lab is on, and
-/// the meeting is a finished transcript with turns and no summary running.
+/// Whether the pane offers selection for this meeting: Meetings is available,
+/// and the meeting is a finished transcript with turns and no summary running.
 fn selectable(ui: &Ui, meeting: &Meeting) -> bool {
     available(ui)
-        && crate::labs::Feature::TranscriptEdits.on(&ui.settings)
-        && crate::labs::Feature::TranscriptEdits.managed().is_none()
         && meeting.status == Status::Complete
         && !meeting.notes_running
         && !meeting.turns().is_empty()
 }
 
-/// Drops a selection the pane no longer offers, before it is drawn: the lab
+/// Drops a selection the pane no longer offers, before it is drawn: Meetings
 /// went off, the selected meeting left Complete, or its notes started
 /// running. Returns whether anything was dropped.
 pub(super) fn settle_selection(ui: &mut Ui) -> bool {
@@ -1113,6 +1158,14 @@ mod tests {
         let mut custom = pane.meeting("preview-notes").unwrap().clone();
         custom.title = "Standup — 11:12".into();
         assert_eq!(shown_title(&custom), "Standup — 11:12");
+        crate::desktop::i18n::apply(Some("hu"));
+        assert_eq!(
+            shown_title(pane.meeting("preview-failed").unwrap()),
+            "Megbeszélés"
+        );
+        custom.title = "Meeting".into();
+        assert_eq!(shown_title(&custom), "Megbeszélés");
+        crate::desktop::i18n::apply(Some("en"));
     }
 
     #[test]

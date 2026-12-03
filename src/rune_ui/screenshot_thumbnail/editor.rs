@@ -16,7 +16,7 @@ mod export;
 pub(super) mod image_layer;
 mod layers;
 #[cfg(target_os = "macos")]
-mod mac_drop;
+pub(super) mod mac_drop;
 pub(crate) mod marks;
 mod narration;
 mod view;
@@ -568,6 +568,9 @@ impl Editor {
             return;
         }
         let dialog = self.save_dialog();
+        if let Some(directory) = &dialog.directory {
+            let _ = std::fs::create_dir_all(directory);
+        }
         let overlay = self.overlay.clone();
         self.saving = Some(file_dialog::open_over_overlays(dialog, move || {
             if let Some(overlay) = &overlay {

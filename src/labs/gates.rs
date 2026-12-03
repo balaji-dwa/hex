@@ -42,11 +42,6 @@ pub fn live_typing() -> bool {
     feature_on(Feature::LiveTyping)
 }
 
-/// Live chapters while a meeting records.
-pub fn live_chapters() -> bool {
-    feature_on(Feature::LiveChapters)
-}
-
 /// Stop an offered, calendar, or by-hand call recording once its call app
 /// leaves the microphone (read as each recording's start and every
 /// controller pass while it runs).
@@ -62,6 +57,13 @@ pub fn stop_any_call_recording() -> bool {
 /// menu bar offer the switch and the capsule shows its notice).
 pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
+}
+
+/// Labs › Meeting shortcut: start or stop recording a meeting with
+/// `meetings.hotkey` (every OS; read where the shortcut is activated and at
+/// the meeting controller).
+pub fn meeting_shortcut() -> bool {
+    feature_on(Feature::MeetingShortcut)
 }
 
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
@@ -81,17 +83,6 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .clone()
 }
 
-/// Labs › Speaker names: while a meeting records a call in an app Hex can
-/// read (Slack huddles), a reader saves who the app shows speaking, and the
-/// transcript's remote lines take those names (macOS and Windows; read
-/// where a recording would start its speaker reader and at each of the
-/// reader's looks, so nothing is read through Accessibility or UI
-/// Automation with the lab off, and
-/// each time a transcript is named, in the call and after it).
-pub fn meeting_speaker_names() -> bool {
-    feature_on(Feature::MeetingSpeakerNames)
-}
-
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
 /// omit the elapsed-time text beside Hex's recording icon in the menu bar
 /// (read on each status-item refresh, so toggling takes effect at once).
@@ -106,23 +97,6 @@ pub fn hide_meeting_menu_bar_timer() -> bool {
 /// and Windows; read as each capsule draws and as each drag ends).
 pub fn meeting_indicator_display() -> bool {
     feature_on(Feature::MeetingIndicatorDisplay)
-}
-
-/// Names and terms visible in the focused window join one dictation's
-/// vocabulary, read once as the capture becomes real (macOS; read by the
-/// listener at its hold threshold, its control start, or the released
-/// microphone opening).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screen_vocabulary() -> bool {
-    feature_on(Feature::ScreenVocabulary)
-}
-
-/// Names a person fixes in text Hex just pasted join Vocabulary, read from
-/// that field alone for a few minutes after the paste (macOS; read as each
-/// paste commits).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn learn_from_corrections() -> bool {
-    feature_on(Feature::LearnFromCorrections)
 }
 
 /// Mouse buttons may be recorded as shortcuts (macOS).
@@ -281,22 +255,6 @@ pub fn skip_short_rewrites() -> bool {
     feature_on(Feature::SkipShortRewrites)
 }
 
-/// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
-/// starts, and spoken corrections out of each English dictation on this Mac
-/// (macOS; read as each capture starts, which fetches and loads the model,
-/// and as each dictation's processing starts).
-pub fn cleanup_tagger() -> bool {
-    feature_on(Feature::CleanupTagger)
-}
-
-/// Labs › Clean up what I say v2: the next cleanup tagger cleans each
-/// English dictation in place of v1, from the model folder on this Mac
-/// (macOS developer builds; read as each capture starts, which loads the
-/// model, and as each dictation's processing starts).
-pub fn cleanup_tagger_v2() -> bool {
-    feature_on(Feature::CleanupTaggerV2)
-}
-
 /// A pasted dictation gets one leading space when the character before the
 /// cursor asks for one (macOS; read as each paste commits).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -446,6 +404,13 @@ pub fn liquid_glass_hud() -> bool {
     feature_on(Feature::LiquidGlassHud)
 }
 
+/// Labs › Classic indicator: the dictation HUD draws Hex's classic slim red
+/// recording bar and processing orb instead of Dot scope (every OS; read at
+/// HUD placement, hover-lock gating, event handling, and frame rendering).
+pub fn classic_indicator() -> bool {
+    feature_on(Feature::ClassicIndicator)
+}
+
 /// Labs › Voice remote: short standalone spoken commands scroll the
 /// OpenCode or frontmost window and switch OpenCode sessions silently, with
 /// a brief HUD echo and no paste (macOS developer builds; read only when a
@@ -517,25 +482,19 @@ pub fn screenshot_auto_close() -> bool {
     feature_on(Feature::ScreenshotAutoClose)
 }
 
+/// Labs › Unified capture: one capture bar for screenshots and recordings,
+/// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn unified_capture() -> bool {
+    feature_on(Feature::UnifiedCapture)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn annotate_replay() -> bool {
     feature_on(Feature::AnnotateReplay)
-}
-
-/// Audio files may be imported as meetings (macOS; read where the Meetings
-/// pane offers Import audio and where an import starts).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn meeting_import() -> bool {
-    feature_on(Feature::MeetingImport)
-}
-
-/// A saved meeting's transcript lines may be deleted (read where the pane
-/// offers selection and where the controller starts an edit).
-pub fn transcript_edits() -> bool {
-    feature_on(Feature::TranscriptEdits)
 }
 
 /// "While dictating" applies only while the default output is speakers

@@ -149,6 +149,17 @@ fn instance_event_name(custom_root: Option<&std::path::Path>) -> String {
 /// lifetime; a later launch signals it to show the window and exits.
 pub(crate) struct AppInstance(HANDLE);
 
+impl Drop for AppInstance {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: owned event handle not transferred to `forward_launches`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 impl AppInstance {
     /// Returns `None` when a Hex app already runs in this session, after
     /// asking it to show its window unless this launch is a hidden (login)
@@ -191,8 +202,10 @@ impl AppInstance {
     /// Calls `on_launch` whenever a later launch signals the event, until it
     /// returns false. The handle stays open until the process exits, keeping
     /// this process the session's Hex app.
-    pub(crate) fn forward_launches(self, on_launch: impl Fn() -> bool + Send + 'static) {
+    pub(crate) fn forward_launches(mut self, on_launch: impl Fn() -> bool + Send + 'static) {
         let event = self.0 as usize;
+        // Ownership transfers to the long-lived relaunch thread.
+        self.0 = std::ptr::null_mut();
         let spawned = std::thread::Builder::new()
             .name("hex-relaunch".into())
             .spawn(move || {
@@ -298,6 +311,17 @@ impl WindowsDesktopHost {
         host
     }
 
+    /// True while the listener, model preparation, or automatic switching needs
+    /// the fast runtime tick. When false and the window is closed, the runtime
+    /// thread sleeps on its request channel with minimal wakeups.
+    pub(crate) fn is_active(&self) -> bool {
+        self.is_running()
+            || self.checking
+            || self.listen_after_setup
+            || self.automatic_preparation.is_some()
+            || self.preparation.status().model.is_some()
+    }
+
     /// The host's retained-history store; one store per process.
     pub(crate) fn history(&self) -> Option<History> {
         self.history.clone()
@@ -348,7 +372,8 @@ impl WindowsDesktopHost {
             Request::ReloadSettings => self.reload_settings(),
             Request::CaptureShortcutFor(_)
             | Request::CancelShortcut
-            | Request::SetShortcut { .. } => {}
+            | Request::SetShortcut { .. }
+            | Request::Wake => {}
         }
         false
     }
@@ -977,7 +1002,9 @@ impl WindowsDesktopHost {
             self.start();
         }
 
-        self.foreground.track();
+        if self.is_running() {
+            self.foreground.track();
+        }
         self.activity.refresh(&mut self.event_reader);
         self.last_completed_at = last_completed_at(self.event_reader.events().iter());
         if self.awaiting_session_start

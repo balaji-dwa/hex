@@ -5,6 +5,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
@@ -122,7 +123,13 @@ fn valid_etag(etag: &str) -> bool {
 /// Downloads `target` from `url` into `directory`, resuming an earlier
 /// partial download of the same bytes, and returns the verified file. The
 /// file is named after the target URL's last segment.
-pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path) -> Result<PathBuf> {
+pub fn download(
+    url: &str,
+    user_agent: &str,
+    target: &Target,
+    directory: &Path,
+    canceled: Option<&AtomicBool>,
+) -> Result<PathBuf> {
     let name = url
         .rsplit('/')
         .next()
@@ -154,7 +161,7 @@ pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path) 
                 user_agent,
                 headers: access_headers(url),
                 size: Some(target.size),
-                canceled: None,
+                canceled,
             },
             &partial,
             |_| {},
@@ -166,7 +173,8 @@ pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path) 
         let _ = fs::remove_file(&partial);
         return Err(error);
     }
-    fs::rename(&partial, &file)?;
+    crate::durable::sync_file(&partial)?;
+    crate::durable::rename_atomic(&partial, &file)?;
     Ok(file)
 }
 
@@ -268,6 +276,7 @@ mod tests {
             "hex/dev/0.0.0-dev-1",
             &target,
             &directory,
+            None,
         )
         .unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"bytes");
@@ -276,7 +285,8 @@ mod tests {
                 "https://invalid.invalid/Hex.zip",
                 "hex/dev/0.0.0-dev-1",
                 &target,
-                &directory
+                &directory,
+                None,
             )
             .unwrap(),
             file

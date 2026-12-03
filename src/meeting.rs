@@ -181,6 +181,24 @@ pub enum RecordingUpdate {
     Transcribing,
 }
 
+/// Toggles meeting recording from `meetings.hotkey` (Labs › Meeting shortcut):
+/// starts a manual meeting when idle, or stops the active recording. Gated
+/// here as well as at shortcut registration and on the controller thread.
+pub fn toggle_from_shortcut() {
+    if !crate::labs::meeting_shortcut() || !crate::app_settings::meetings_enabled() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let result = crate::macos_rune::runtime()
+        .ok_or_else(|| "Hex's runtime is not running".to_owned())
+        .and_then(|runtime| runtime.meeting(MeetingRequest::Toggle));
+    #[cfg(not(target_os = "macos"))]
+    let result = runtime::request(MeetingRequest::Toggle);
+    if let Err(error) = result {
+        tracing::warn!(%error, "could not toggle meeting recording from shortcut");
+    }
+}
+
 pub fn default_title(app: Option<&str>, created_at_ms: u64) -> String {
     titled(app, &transcript::LocalTime::from_ms(created_at_ms).clock())
 }
@@ -200,6 +218,9 @@ pub enum MeetingRequest {
         title: Option<String>,
     },
     Stop,
+    /// Start a manual meeting when idle, or stop the active recording
+    /// (Labs › Meeting shortcut).
+    Toggle,
     /// Regenerate Apple Intelligence notes for a completed meeting.
     Summarize(String),
     /// Import a local audio file as a meeting (macOS; Labs › Import audio).
@@ -607,9 +628,10 @@ pub fn record(
             start.application.as_deref(),
             capture_clock,
             first_audio,
+            rolling.floor_transitions(),
         );
         let titles = notes::ProvisionalTitles::start(manifest.id.clone());
-        let live_chapters = crate::labs::live_chapters()
+        let live_chapters = crate::app_settings::meeting_live_chapters()
             .then(|| chapters::LiveChapters::start(manifest.id.clone()));
         println!("Recording '{}' (Ctrl-C to stop)", manifest.title);
         let take_updates = |manifest: &mut MeetingManifest| {
@@ -766,8 +788,7 @@ fn record_chapters(
     }
 }
 
-/// Saves the speaker table the in-call transcript's lines now point into
-/// (Labs › Speaker names).
+/// Saves the speaker table the in-call transcript's lines now point into.
 fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: Speakers) {
     keep_rename(directory, manifest);
     manifest.speakers = speakers;
@@ -776,20 +797,20 @@ fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: S
     }
 }
 
-/// Records where the title came from, which only live chapters read; with
-/// the experiment off, a manifest that has neither stays as it was.
+/// Records where the title came from, which live chapters read; with
+/// `meetings.live_chapters` off, a manifest that has neither stays as it was.
 fn set_title_source(manifest: &mut MeetingManifest, source: TitleSource) {
     if manifest.title_source.is_some()
         || !manifest.chapters.is_empty()
-        || crate::labs::live_chapters()
+        || crate::app_settings::meeting_live_chapters()
     {
         manifest.title_source = Some(source);
     }
 }
 
-/// Keeps a rename made while recording (Labs).
+/// Keeps a rename made while recording.
 fn keep_rename(directory: &Path, manifest: &mut MeetingManifest) {
-    if crate::labs::live_chapters() {
+    if crate::app_settings::meeting_live_chapters() {
         adopt_rename(directory, manifest);
     }
 }
@@ -1034,23 +1055,39 @@ pub(super) fn publish_transcript_files(
     let labels = Labels::by_track(&manifest.speakers);
     let ndjson_temporary = directory.join("transcript.ndjson.tmp");
     let markdown_temporary = directory.join("transcript.md.tmp");
-    let mut ndjson = BufWriter::new(File::create(&ndjson_temporary)?);
-    let mut markdown = BufWriter::new(File::create(&markdown_temporary)?);
-    set_owner_only(&ndjson_temporary, false)?;
-    set_owner_only(&markdown_temporary, false)?;
-    writeln!(markdown, "# {}\n", display_title(manifest))?;
-    for entry in entries {
-        serde_json::to_writer(&mut ndjson, entry)?;
-        ndjson.write_all(b"\n")?;
-        writeln!(markdown, "{}", markdown::folder_line(labels, entry))?;
+    let written = (|| -> Result<()> {
+        let mut ndjson = BufWriter::new(File::create(&ndjson_temporary)?);
+        let mut markdown = BufWriter::new(File::create(&markdown_temporary)?);
+        set_owner_only(&ndjson_temporary, false)?;
+        set_owner_only(&markdown_temporary, false)?;
+        writeln!(markdown, "# {}\n", display_title(manifest))?;
+        for entry in entries {
+            serde_json::to_writer(&mut ndjson, entry)?;
+            ndjson.write_all(b"\n")?;
+            writeln!(markdown, "{}", markdown::folder_line(labels, entry))?;
+        }
+        ndjson.flush()?;
+        markdown.flush()?;
+        ndjson.get_ref().sync_all()?;
+        markdown.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&ndjson_temporary);
+        let _ = fs::remove_file(&markdown_temporary);
+        return Err(error);
     }
-    ndjson.flush()?;
-    markdown.flush()?;
-    ndjson.get_ref().sync_all()?;
-    markdown.get_ref().sync_all()?;
     sync_directory(directory)?;
-    fs::rename(&ndjson_temporary, directory.join("transcript.ndjson"))?;
-    fs::rename(&markdown_temporary, directory.join("transcript.md"))?;
+    if let Err(error) =
+        crate::durable::rename_atomic(&ndjson_temporary, &directory.join("transcript.ndjson"))
+            .and_then(|()| {
+                crate::durable::rename_atomic(&markdown_temporary, &directory.join("transcript.md"))
+            })
+    {
+        let _ = fs::remove_file(&ndjson_temporary);
+        let _ = fs::remove_file(&markdown_temporary);
+        return Err(error.into());
+    }
     sync_directory(directory)?;
     Ok(())
 }
@@ -1427,13 +1464,21 @@ pub(crate) fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
 fn write_manifest(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
     let temporary = directory.join("manifest.json.tmp");
     let final_path = directory.join("manifest.json");
-    let mut file = BufWriter::new(File::create(&temporary)?);
-    set_owner_only(&temporary, false)?;
-    serde_json::to_writer_pretty(&mut file, manifest)?;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    file.get_ref().sync_all()?;
-    fs::rename(&temporary, &final_path)?;
+    let written = (|| -> Result<()> {
+        let mut file = BufWriter::new(File::create(&temporary)?);
+        set_owner_only(&temporary, false)?;
+        serde_json::to_writer_pretty(&mut file, manifest)?;
+        file.write_all(b"\n")?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written
+        .and_then(|()| crate::durable::rename_atomic(&temporary, &final_path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(sync_directory(directory)?)
 }
 

@@ -13,6 +13,8 @@ use rodio::cpal::BufferSize;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::audio::audio_output_disabled;
+
 mod imessage;
 
 /// Auditionable key-sound styles for the onboarding typing demo.
@@ -169,6 +171,7 @@ enum Request {
     ProvisionalStart,
     RetractStart,
     Prepare,
+    Refresh,
 }
 
 static DICTATION_PLAYER: OnceLock<SyncSender<Request>> = OnceLock::new();
@@ -179,10 +182,17 @@ static VOLUME: AtomicU32 = AtomicU32::new(DEFAULT_VOLUME.to_bits());
 
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 pub fn set_volume(volume: f32) {
-    VOLUME.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    let clamped = volume.clamp(0.0, 1.0);
+    VOLUME.store(clamped.to_bits(), Ordering::Relaxed);
+    if clamped == 0.0 {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 fn volume() -> f32 {
@@ -303,6 +313,16 @@ impl<S> FeedbackOutput<S> {
         }
     }
 
+    /// When an open output should be checked for idle release; `None` once
+    /// no output stream is held, so the worker can sleep until the next tone.
+    fn idle_deadline(&self, now: Instant) -> Option<Instant> {
+        self.sink.as_ref()?;
+        Some(
+            self.playing_until
+                .map_or(now, |until| until + IDLE_RELEASE_GRACE),
+        )
+    }
+
     /// Releases the device when sounds are off or nothing has played within the
     /// idle grace. A released device reopens immediately for the next tone.
     fn release_when_idle(&mut self, enabled: bool, now: Instant) {
@@ -345,7 +365,7 @@ fn publish_player(
 }
 
 pub fn preload() -> Result<()> {
-    if DICTATION_PLAYER.get().is_some() {
+    if audio_output_disabled() || DICTATION_PLAYER.get().is_some() {
         return Ok(());
     }
     if LOADER_STARTED.swap(true, Ordering::AcqRel) {
@@ -373,12 +393,18 @@ pub fn preload() -> Result<()> {
             let mut start_tone = ProvisionalStart::default();
             let mut audition = Auditioning::default();
             loop {
-                let timeout = start_tone.wait(Instant::now(), OBSERVATION_INTERVAL);
-                let request = match receiver.recv_timeout(timeout) {
-                    Ok(request) => Some(request),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
+                let request =
+                    match next_feedback_wait(Instant::now(), &start_tone, &output, &audition) {
+                        Some(timeout) => match receiver.recv_timeout(timeout) {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match receiver.recv() {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvError) => break,
+                        },
+                    };
                 let received_at = Instant::now();
                 let timed_out = request.is_none();
                 let level = feedback_volume();
@@ -421,7 +447,7 @@ pub fn preload() -> Result<()> {
                         output.prepare(received_at);
                         None
                     }
-                    None => None,
+                    Some(Request::Refresh) | None => None,
                 };
                 if let Some((tone, percent)) = tone {
                     if let Some(sound) = sounds.get(sound_set(), tone) {
@@ -546,10 +572,13 @@ pub fn play_at(tone: Tone, percent: u8) {
         }
         _ => {}
     }
+    if audio_output_disabled() {
+        return;
+    }
     match tone {
         #[cfg(target_os = "macos")]
         Tone::Error if !sound_set().has_own_error() => play_system_sound(tone),
-        _ => enqueue(DICTATION_PLAYER.get(), Request::Play(tone, percent)),
+        _ => dispatch(Request::Play(tone, percent)),
     }
 }
 
@@ -711,12 +740,12 @@ fn tone_length(sound: &[u8]) -> Duration {
 /// Plays `what` of `set` in the picker, at the usual level or the default
 /// while feedback is off. It ends the audition still sounding, if any.
 pub fn audition(set: SoundSet, what: Audition) {
-    enqueue(DICTATION_PLAYER.get(), Request::Audition(set, what));
+    dispatch(Request::Audition(set, what));
 }
 
 /// Ends the audition still sounding, fading it out over [`RETRACT_FADE`].
 pub fn stop_audition() {
-    enqueue(DICTATION_PLAYER.get(), Request::StopAudition);
+    dispatch(Request::StopAudition);
 }
 
 /// The worker's view of the audition sounding, if any.
@@ -748,6 +777,10 @@ impl Auditioning {
         if level.is_none() {
             self.while_off_until = Some(Instant::now() + what.length());
         }
+    }
+
+    fn release_deadline(&self) -> Option<Instant> {
+        self.while_off_until
     }
 
     fn keep_output(&mut self, enabled: bool, now: Instant) -> bool {
@@ -974,14 +1007,14 @@ impl CaptureSounds {
 /// first, so modifiers pressed together for another shortcut stay silent.
 pub fn play_provisional_start() {
     if sounds_enabled() {
-        enqueue(DICTATION_PLAYER.get(), Request::ProvisionalStart);
+        dispatch(Request::ProvisionalStart);
     }
 }
 
 /// Withdraws a provisional start tone: drops it before it sounds, or fades it
 /// out over [`RETRACT_FADE`]. Has no effect on a tone that already finished.
 pub fn retract_start() {
-    enqueue(DICTATION_PLAYER.get(), Request::RetractStart);
+    dispatch(Request::RetractStart);
 }
 
 /// Opens the output ahead of a tone expected soon, without playing anything.
@@ -989,7 +1022,13 @@ pub fn retract_start() {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn prepare() {
     if sounds_enabled() {
-        enqueue(DICTATION_PLAYER.get(), Request::Prepare);
+        dispatch(Request::Prepare);
+    }
+}
+
+fn dispatch(request: Request) {
+    if !audio_output_disabled() {
+        enqueue(DICTATION_PLAYER.get(), request);
     }
 }
 
@@ -1005,6 +1044,7 @@ fn enqueue(player: Option<&SyncSender<Request>>, request: Request) {
 pub(crate) const CHORD_GRACE: Duration = Duration::from_millis(40);
 /// How quickly a retracted start tone fades out instead of clicking off.
 const RETRACT_FADE: Duration = Duration::from_millis(20);
+#[cfg(test)]
 const OBSERVATION_INTERVAL: Duration = Duration::from_millis(250);
 /// The output buffer, about 10 ms at 48 kHz. Rodio's default 50 ms buffer adds
 /// that much again to every tone.
@@ -1018,13 +1058,40 @@ struct ProvisionalStart {
     sounding: Option<Arc<AtomicBool>>,
 }
 
+/// Earliest wait before the feedback worker needs to wake on its own.
+/// Returns `None` when no provisional tone, audition, or open audio stream is
+/// active, so the thread blocks in `recv()` with zero idle wakeups.
+fn next_feedback_wait<S>(
+    now: Instant,
+    start_tone: &ProvisionalStart,
+    output: &FeedbackOutput<S>,
+    audition: &Auditioning,
+) -> Option<Duration> {
+    let earliest = [
+        start_tone.due(),
+        output.idle_deadline(now),
+        audition.release_deadline(),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    Some(earliest.saturating_duration_since(now))
+}
+
 impl ProvisionalStart {
     fn request(&mut self, at: Instant) {
         self.retract();
         self.due = Some(at + CHORD_GRACE);
     }
 
-    /// How long the worker may block before the pending tone is due.
+    /// Earliest deadline at which the worker must wake for a pending tone,
+    /// audition release, or open output idle grace; `None` at rest so the
+    /// thread blocks with zero wakeups.
+    fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    #[cfg(test)]
     fn wait(&self, now: Instant, observation: Duration) -> Duration {
         self.due
             .map_or(observation, |due| due.saturating_duration_since(now))
@@ -1143,13 +1210,20 @@ fn fatal_error_callback(
     }
 }
 
+fn open_output() -> Result<Opened<MixerDeviceSink>> {
+    if audio_output_disabled() {
+        return Err(eyre!("audio output is disabled"));
+    }
+    open_output_device()
+}
+
 /// Tones open the resolved default output or another listed output, never
 /// cpal's default handle: the handle's default-device monitor leaves Windows
 /// thread-pool threads STA, which later fails every default-handle activation
 /// in the process (`audio::default_endpoint`), including during the Bluetooth
 /// churn that opens this path.
 #[cfg(target_os = "windows")]
-fn open_output() -> Result<Opened<MixerDeviceSink>> {
+fn open_output_device() -> Result<Opened<MixerDeviceSink>> {
     let mut last_error = eyre!("no audio output device is available");
     for device in crate::audio::default_output_candidates() {
         // A fresh flag per attempt keeps a late error from a failed open from
@@ -1188,7 +1262,7 @@ fn open_listed_output(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_output() -> Result<Opened<MixerDeviceSink>> {
+fn open_output_device() -> Result<Opened<MixerDeviceSink>> {
     let failed = Arc::new(AtomicBool::new(false));
     let mut opened = DeviceSinkBuilder::from_default_device()
         .and_then(|builder| {
@@ -1237,6 +1311,9 @@ const fn output_waits_for_microphone() -> bool {
 impl FeedbackOutput<MixerDeviceSink> {
     /// Opens the output and starts its idle grace without playing anything.
     fn prepare(&mut self, now: Instant) {
+        if audio_output_disabled() {
+            return;
+        }
         let opening = Instant::now();
         self.drop_failed(now);
         let cold = self.sink.is_none();
@@ -1283,6 +1360,9 @@ impl FeedbackOutput<MixerDeviceSink> {
 
 #[cfg(target_os = "macos")]
 fn play_system_sound(tone: Tone) {
+    if audio_output_disabled() {
+        return;
+    }
     let sound = match tone {
         Tone::Error => "Basso",
         _ => return,
@@ -1298,6 +1378,9 @@ fn play_system_sound(tone: Tone) {
 /// caller waits for it.
 #[cfg(target_os = "macos")]
 fn spawn_system_sound(sound: &str, level: f32) -> Option<std::process::Child> {
+    if audio_output_disabled() {
+        return None;
+    }
     let volume = level.to_string();
     Command::new("/usr/bin/afplay")
         .args([
@@ -2055,7 +2138,7 @@ mod tests {
                 .map(|description| description.name().to_owned());
         eprintln!("default output: {device:?}");
         let start = decode_wav(BUNDLED_SETS[SoundSet::Signature as usize].start).unwrap();
-        let open = || open_output().unwrap();
+        let open = || open_output_device().unwrap();
         let measure = |sink: &mut Option<Opened<MixerDeviceSink>>, label: &str| {
             let requested = Instant::now();
             let sink = sink.get_or_insert_with(open);
@@ -2293,5 +2376,62 @@ mod tests {
                 .to_string(),
             "could not open the audio output"
         );
+    }
+
+    #[test]
+    fn playback_and_system_sounds_are_silent_no_ops_in_tests() {
+        assert!(audio_output_disabled());
+        preload().unwrap();
+        assert!(
+            DICTATION_PLAYER.get().is_none(),
+            "preload never starts the audio worker under #[cfg(test)]"
+        );
+        assert!(
+            open_output().is_err(),
+            "open_output never opens an audio device under #[cfg(test)]"
+        );
+
+        let mut output = FeedbackOutput::<MixerDeviceSink>::new();
+        output.prepare(Instant::now());
+        assert!(!output.is_open());
+
+        set_enabled(true);
+        set_volume(1.0);
+        set_sound_set(SoundSet::Classic);
+        *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        play(Tone::Error);
+        play(Tone::DictationStart);
+        play_at(
+            Tone::Onboarding(OnboardingTone::Key(KeySoundStyle::Clack, 0)),
+            80,
+        );
+        audition(SoundSet::Signature, Audition::Dictation);
+        stop_audition();
+        play_provisional_start();
+        retract_start();
+        prepare();
+        play(Tone::DictationStop);
+        assert!(
+            LAST_STOP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "in-memory stop timing updates still run while audio output is disabled"
+        );
+        assert!(DICTATION_PLAYER.get().is_none());
+
+        #[cfg(target_os = "macos")]
+        {
+            play_system_sound(Tone::Error);
+            assert!(
+                spawn_system_sound("Basso", 1.0).is_none(),
+                "spawn_system_sound never spawns afplay under #[cfg(test)]"
+            );
+        }
+
+        *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        set_volume(DEFAULT_VOLUME);
+        set_sound_set(SoundSet::default());
     }
 }
