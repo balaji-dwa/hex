@@ -26,7 +26,7 @@ nonisolated struct CleanupV2Settings: Sendable {
 
     private var defaults: UserDefaults? {
         guard let suiteName else { return .standard }
-        return UserDefaults(suiteName: suiteName)
+        return KeyboardBridge.defaults(suiteName: suiteName)
     }
 
     var isEnabled: Bool {
@@ -308,7 +308,6 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
 
     private let queue = DispatchQueue(label: "anomaly.hex.cleanup-tagger-v2", qos: .userInitiated)
     private let directory: URL
-    private let computeUnits: MLComputeUnits
     private let injectedScorer: LineScorer?
     private let defaultBudgetOverride: TimeInterval?
     private var loaded: Loaded?
@@ -318,11 +317,9 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
     /// the Neural Engine's multi-second cold-load penalty (matching desktop `src/cleanup_tagger.swift`).
     init(
         directory: URL = CleanupV2ModelStore.defaultDirectory,
-        computeUnits: MLComputeUnits = .cpuOnly,
         observeMemoryWarnings: Bool = true
     ) {
         self.directory = directory
-        self.computeUnits = computeUnits
         self.injectedScorer = nil
         self.defaultBudgetOverride = nil
         if observeMemoryWarnings {
@@ -340,7 +337,6 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
     /// through an injected scorer without touching disk or Core ML.
     init(scorer: @escaping LineScorer, budget: TimeInterval? = nil) {
         self.directory = CleanupV2ModelStore.defaultDirectory
-        self.computeUnits = .cpuOnly
         self.injectedScorer = scorer
         self.defaultBudgetOverride = budget
     }
@@ -389,7 +385,7 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
     ) async -> String? {
         guard isAvailable else { return nil }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
-        let gate = CleanupV2OnceGate()
+        let gate = OnceGate()
         return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             queue.async {
                 let cleaned = try? self.cleanOnQueue(text, protectedTerms: protectedTerms)
@@ -497,7 +493,9 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
         let settings = try runtimeData.map { try CleanupV2RuntimeSettings.parse($0) } ?? .default
 
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = computeUnits
+        // Weight-only INT8 ModernBERT/GeGLU gives only 44% fixture agreement on
+        // GPU/ANE versus 100% on CPU_ONLY. This is a correctness lock, not a preference.
+        configuration.computeUnits = .cpuOnly
         let model: MLModel
         do {
             model = try MLModel(contentsOf: compiledURL, configuration: configuration)
@@ -611,15 +609,3 @@ private nonisolated final class CompileResultBox: @unchecked Sendable {
     }
 }
 
-private nonisolated final class CleanupV2OnceGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    func claim() -> Bool {
-        lock.withLock {
-            guard !claimed else { return false }
-            claimed = true
-            return true
-        }
-    }
-}

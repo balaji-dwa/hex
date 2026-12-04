@@ -329,8 +329,6 @@ were rewritten (7 of 336, "730." to "7.30."); words settle only at a pause. With
 results words came 2.7–3.5 s late, and `DictationTranscriber` rewrote 15% of them. The simulator has no speech models: in
 simulator builds only, `LiveTranscriptReplay` plays a recorded run (`live-replay.json` in
 the App Group, or the keyboard's own Library for an unsigned build) from the first audio.
-`ParakeetLiveTranscriber` (the audio so far again about once a second, a 20 s window) is
-written for when the speech model's own words should show, and not used yet.
 
 ## Apple Intelligence cleanup (Settings › Labs › Clean up with Apple Intelligence, iOS 26+)
 
@@ -1023,10 +1021,15 @@ app, a warm session and the Action Button each kept 59.8 s.
   the iPhone's hears the speakers and the road), else the iPhone's, so AirPods
   and other Bluetooth headphones keep playing at full quality and nothing
   waits for call audio; **iPhone** always the built-in one; **Bluetooth** also
-  Bluetooth hands-free microphones (AirPods, Bluetooth car kits, which iOS
-  can't tell from headphones), in call audio (8–16 kHz) and still mixing. Only
-  Bluetooth adds `allowBluetoothHFP`, and the input is always set
-  explicitly. The warm keepalive stays on the iPhone's microphone whatever the
+  Bluetooth microphones (AirPods, Bluetooth car kits, which iOS can't tell from
+  headphones) while still mixing. On iOS 26+ without Voice Isolation, Bluetooth
+  records in `.default` mode with `bluetoothHighQualityRecording` alongside
+  `allowBluetoothHFP` (and `setPrefersNoInterruptionsFromSystemAlerts(true)`,
+  reset on teardown), so supported AirPods capture full-bandwidth bidirectional
+  audio and other headsets or car kits fall back to HFP call audio (8–16 kHz);
+  Voice Isolation keeps `.voiceChat`. Only Bluetooth adds `allowBluetoothHFP`,
+  and the input is always set explicitly. The warm keepalive stays on the
+  iPhone's microphone whatever the
   choice, so a warm session never holds a car or headset in call audio between
   dictations; a dictation moves to its input as it starts (a Bluetooth
   headset's call link can take 0.5–2 s, unmeasured here). The setting replaced

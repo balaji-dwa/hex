@@ -245,6 +245,7 @@ impl RecoveringAudioInput {
             renegotiate_rate: false,
             voice_processing: input.voice_isolation.enabled(),
             voice_processing_fallback: false,
+            allow_direct_airpods: true,
         })
         .and_then(|opened| match opened {
             Opened::Input(input) => Ok(*input),
@@ -393,6 +394,21 @@ impl RecoveringAudioInput {
         self.recovery.request_stream_recovery(Instant::now());
     }
 
+    /// Transitions a failed cold `request_open()` into backed-off stream
+    /// recovery when policy still wants the microphone warm, preventing a
+    /// zero-delay reopen loop.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn back_off_open_failure(&mut self, error: &str) {
+        let now = Instant::now();
+        if self.retry_warning.as_deref() != Some(error) {
+            tracing::warn!(%error, "could not open dictation microphone; retrying");
+            self.retry_warning = Some(error.to_owned());
+        }
+        self.outage.record(error.to_owned());
+        self.recovery.request_stream_recovery(now);
+        self.recovery.failed(now);
+    }
+
     /// Labs › Voice isolation: while `enabled`, the next open goes through
     /// Apple's voice processing, and a stream of the other kind is replaced
     /// once `capture_idle`. A capture in progress keeps its stream. Toggling
@@ -516,6 +532,13 @@ impl RecoveringAudioInput {
 
     pub fn is_active(&self) -> bool {
         self.is_open() || self.is_opening() || self.is_recovering()
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn has_hardware_pre_roll(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(AudioInput::has_hardware_pre_roll)
     }
 
     pub fn cancel_open(&mut self) {
@@ -760,6 +783,7 @@ impl RecoveringAudioInput {
             renegotiate_rate,
             voice_processing: self.voice_isolation.enabled(),
             voice_processing_fallback: self.voice_isolation.is_fallback() || renegotiate_rate,
+            allow_direct_airpods: true,
         };
         self.route_generation = (self.route_generation_source)();
         let opener = self.opener.clone();

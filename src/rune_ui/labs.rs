@@ -648,6 +648,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS's Meetings settings draw the Calendars row's bulk button.
             rows.push(row(Feature::CalendarSelectAll, Some(&CALENDAR)));
         }
+        // Windows' UI Automation reader finds the Google Meet app's window.
+        if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
+            rows.push(row(Feature::MeetAppSpeakerNames, None));
+        }
         // macOS and Windows place a capsule on a native display; a native
         // Wayland capsule has no display to measure at all.
         if Feature::MeetingIndicatorDisplay.on_this_os() {
@@ -884,9 +888,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpeakersOnly, None));
     rows.push(row(Feature::KeepMicrophoneOpen, Some(&TIMER)));
     // macOS opens dictation's microphone through Apple's voice processing, so
-    // Control Center's Mic Mode can offer Voice Isolation.
+    // Control Center's Mic Mode can offer Voice Isolation, and can keep a
+    // Bluetooth dictation microphone warm across dictations.
     if caps.os == super::platform::Os::Macos {
+        rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
+    }
+    if caps.airpods_direct_capture {
+        rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
     }
     let ultra_locked = Feature::ParakeetUltra.managed().is_none()
         && Feature::ParakeetUltra.off_refusal(&ui.settings).is_some();
@@ -1111,6 +1120,9 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingShortcut => "lab-meeting-shortcut",
         Feature::UnifiedCapture => "lab-unified-capture",
         Feature::ClassicIndicator => "lab-classic-indicator",
+        Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
+        Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
+        Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
     }
 }
 

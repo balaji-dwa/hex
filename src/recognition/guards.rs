@@ -134,6 +134,8 @@ pub(super) struct WarmRelease {
     /// What the owner was last told about being away. It starts with neither,
     /// so the first pass tells it.
     forward_away: bool,
+    /// What the owner last observed for Labs › Keep Bluetooth microphone warm.
+    forward_keep_bluetooth_warm: bool,
 }
 
 impl WarmRelease {
@@ -145,6 +147,7 @@ impl WarmRelease {
             Self {
                 forwarded: released,
                 forward_away: false,
+                forward_keep_bluetooth_warm: crate::labs::keep_bluetooth_mic_warm(),
             },
             Release::new(released),
         )
@@ -161,6 +164,11 @@ impl WarmRelease {
         if away != self.forward_away {
             input.set_away(away);
             self.forward_away = away;
+        }
+        let keep_bluetooth_warm = crate::labs::keep_bluetooth_mic_warm();
+        if keep_bluetooth_warm != self.forward_keep_bluetooth_warm {
+            input.reconcile_policy();
+            self.forward_keep_bluetooth_warm = keep_bluetooth_warm;
         }
         release.observed(released, input.is_bluetooth(), input.is_open())
     }

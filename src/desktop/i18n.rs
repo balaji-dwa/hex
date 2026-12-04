@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use strings::TRANSLATIONS;
 
 mod agents;
+mod airpods_direct;
+mod bluetooth_warm;
 mod calls;
 mod chinese_output;
 mod classic_indicator;
@@ -27,6 +29,7 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod meet_app;
 mod meeting_audio_source;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
@@ -450,6 +453,9 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(personal_labs::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
+        .chain(meet_app::TRANSLATIONS)
+        .chain(bluetooth_warm::TRANSLATIONS)
+        .chain(airpods_direct::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 
@@ -817,6 +823,10 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor/view.rs"),
         include_str!("../screenshots.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/toolbar.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/unified.rs"),
         include_str!("../rune_ui/picker.rs"),
         include_str!("../rune_ui/picker/compare.rs"),
         include_str!("../rune_ui/picker/facts.rs"),
@@ -847,7 +857,11 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/view.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/picker/unified.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),

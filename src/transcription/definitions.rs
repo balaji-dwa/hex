@@ -116,8 +116,13 @@ pub struct GgufArtifact {
 
 impl GgufArtifact {
     pub(super) fn download_url(&self) -> String {
+        self.download_url_from(super::hf_endpoint::endpoint())
+    }
+
+    /// The artifact's pinned URL under `endpoint` (no trailing slash).
+    pub(super) fn download_url_from(&self, endpoint: &str) -> String {
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
+            "{endpoint}/{}/resolve/{}/{}",
             self.repository, self.revision, self.filename
         )
     }
@@ -160,6 +165,8 @@ impl ModelDefinition {
     pub fn runtime_language<'a>(&self, language: &'a str) -> &'a str {
         match self.id {
             TranscriptionModelId::WhisperLargeV3Turbo if language == "fil" => "tl",
+            // Whisper knows Bokmål only as Norwegian.
+            TranscriptionModelId::WhisperLargeV3Turbo if language == "nb" => "no",
             // Its prompt and advertised languages are locales: `de-DE`.
             TranscriptionModelId::Nemotron35Asr => NEMOTRON_3_5_LOCALES
                 .iter()

@@ -83,6 +83,15 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .clone()
 }
 
+/// Labs › Google Meet speaker names: while a meeting records a
+/// call in a browser, read the installed Google Meet app's window for who is
+/// speaking (Windows; read where the speaker reader starts and at each of
+/// its looks).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn meet_app_speaker_names() -> bool {
+    feature_on(Feature::MeetAppSpeakerNames)
+}
+
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
 /// omit the elapsed-time text beside Hex's recording icon in the menu bar
 /// (read on each status-item refresh, so toggling takes effect at once).
@@ -428,6 +437,23 @@ pub fn voice_isolation() -> bool {
     feature_on(Feature::VoiceIsolation)
 }
 
+/// Keep a Bluetooth dictation microphone warm across dictations on macOS
+/// instead of closing it on media playback or after the 20 s burst window
+/// (macOS; read at startup and on every owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn keep_bluetooth_mic_warm() -> bool {
+    feature_on(Feature::KeepBluetoothMicWarm)
+}
+
+/// Capture dictation audio directly from connected AirPods over Bluetooth
+/// L2CAP/DoAP on Linux without switching stereo A2DP output into hands-free
+/// call audio (Linux; read where `AirPodsService` starts and on each audio
+/// open and device list).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn airpods_direct_capture() -> bool {
+    feature_on(Feature::AirPodsDirectCapture)
+}
+
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and
 /// restores the clipboard through an already running XWayland (Linux; read
 /// as each paste starts).
@@ -484,9 +510,10 @@ pub fn screenshot_auto_close() -> bool {
 
 /// Labs › Unified capture: one capture bar for screenshots and recordings,
 /// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
+/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn unified_capture() -> bool {
-    feature_on(Feature::UnifiedCapture)
+    feature_on(Feature::UnifiedCapture) && screenshots()
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,

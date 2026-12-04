@@ -66,8 +66,8 @@ word is: an empty slot, beside the Hex key, or a bar with nothing in it,
 through the Hex key's own path (`HexKeyGesture`, `hexKeyHeld`), but not
 while the bar shows the Full Access hint or a notice. A tap there does nothing,
 a slide cancels it, and a word's slot keeps its tap and its hold (Add to
-vocabulary). The bar's Paste is plain text on the words' line, and Paste and
-Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
+vocabulary). The bar's Paste is plain text on the words' line, and Undo dictation,
+Paste and Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
 only while the field is empty, as Apple's keyboard offers a copy, and Code
 from Messages only in an empty one-time-code field with a number pad or with
 autocorrection set either way (as WebKit sets it on Safari's
@@ -498,7 +498,7 @@ Gboard switch with a long press on the globe, but a Face ID
 iPhone shows no globe in a third-party keyboard and Hex's space-bar slide is its cursor
 trackpad, so this follows SwiftKey: with two or more languages the cursor slides once the
 space bar was held still for 0.35 s (the hold that starts Apple's trackpad, below), a slide
-before that is a swipe, and one shorter than 24 pt types a space
+before that is a swipe, and one shorter than 40 pt types a space
 (`FullKeyboardEngine.trackpadHoldDelay`, `languageSwipeDistance`).
 The globe key is unchanged. The keyboard comes back in the language it was left in, in
 every app and field, as Apple's keyboards do (black box: a switch in Messages held in
@@ -1120,8 +1120,8 @@ takes the 8 pt gap under the strip (on the Duo, the strip's bottom 4 pt below it
 pills, `KeyboardLayout.stripTouchBand`), so a tap just above a keycap types it
 rather than picking a suggestion (Apple's keys reach about 8 pt above theirs,
 measured in the simulator). While you type (a
-key is down, or one went down or came up in the last 0.25 s) the strip's whole
-lower half goes to the row-1 key below the finger
+key is down, or one went down or came up in the last 0.12 s) the strip's bottom
+8 pt rim goes to the row-1 key below the finger
 (`FullKeyboardEngine.takesStripTouch`): Record typing logs showed every strip
 pick that soon after a key was an e aimed high landing on the left slot, which
 kept "th" and typed a space where "the" was meant; nobody reads a new suggestion
