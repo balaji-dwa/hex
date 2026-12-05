@@ -13,6 +13,7 @@ use strings::TRANSLATIONS;
 
 mod agents;
 mod airpods_direct;
+mod airpods_stereo;
 mod bluetooth_warm;
 mod calls;
 mod chinese_output;
@@ -31,6 +32,7 @@ mod labs;
 mod last_session;
 mod meet_app;
 mod meeting_audio_source;
+mod meeting_events;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
@@ -43,6 +45,7 @@ pub(crate) mod numbers;
 mod onboarding;
 mod personal_labs;
 mod portuguese;
+mod rise_and_fall;
 mod routing;
 mod russian;
 mod screenshots;
@@ -456,6 +459,9 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meet_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)
         .chain(airpods_direct::TRANSLATIONS)
+        .chain(airpods_stereo::TRANSLATIONS)
+        .chain(meeting_events::TRANSLATIONS)
+        .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

@@ -39,6 +39,30 @@ pub(super) fn drain_planner_cancel(
     Ok(())
 }
 
+pub(super) fn observe_planner_option_tap(
+    detector: &mut crate::rune_ui::planner::peek::OptionTapDetector,
+    input_event: crate::suppression::InputEvent,
+    capture_at: CaptureInstant,
+) -> bool {
+    let enabled = crate::rune_ui::planner::macos::enabled_now()
+        && crate::rune_ui::planner::macos::option_tap_enabled_now();
+    let defer = crate::app_settings::double_tap_lock()
+        && crate::rune_ui::planner::macos::bare_option_tap_only_now();
+    enabled && detector.observe(input_event, capture_at, defer)
+}
+
+pub(super) fn poll_planner_option_tap(
+    detector: &mut crate::rune_ui::planner::peek::OptionTapDetector,
+    recording: bool,
+) {
+    if crate::rune_ui::planner::macos::enabled_now()
+        && crate::rune_ui::planner::macos::option_tap_enabled_now()
+        && detector.poll_deferred(CaptureInstant::now(), recording)
+    {
+        crate::rune_ui::planner::macos::on_option_tap();
+    }
+}
+
 /// Brings the HUD and the Caps Lock light up with the press, then starts the
 /// capture. `start` waits until the microphone delivers audio through the
 /// press, which is its input latency plus up to a buffer (about 30 to 60 ms

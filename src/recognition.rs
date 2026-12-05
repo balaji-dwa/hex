@@ -875,7 +875,12 @@ pub fn listen(
         // a programmatic dictation holds them, so their releases go unseen.
         #[cfg(hex_capture)]
         if hotkey_capture_suspended || programmatic.is_some() {
-            capture_shortcut.reset();
+            let action = capture_shortcut.reset();
+            if action != crate::capture_host::ShortcutAction::None
+                && let Some(host) = capture_host.as_mut()
+            {
+                host.shortcut_at(action, CaptureInstant::now(), &input);
+            }
         }
         while let Ok(observed) = input_monitor.events.try_recv() {
             let _acknowledge = input_monitor.acknowledge_after(observed);
@@ -937,12 +942,11 @@ pub fn listen(
             // An Annotate capture never takes the dictation shortcut: it
             // dictates as usual while the capture records, the capture's own
             // narration hearing the same microphone timeline.
-            let planner_tap_enabled = crate::rune_ui::planner::macos::enabled_now()
-                && crate::rune_ui::planner::macos::option_tap_enabled_now();
-            let defer_option_tap = crate::app_settings::double_tap_lock()
-                && crate::rune_ui::planner::macos::bare_option_tap_only_now();
-            let option_tapped = planner_tap_enabled
-                && planner_option_tap.observe(input_event, capture_at, defer_option_tap);
+            let option_tapped = capture_actions::observe_planner_option_tap(
+                &mut planner_option_tap,
+                input_event,
+                capture_at,
+            );
             for (shortcut, action) in hotkeys.process(input_event, capture_at) {
                 // A clean short Option tap (< 280 ms) while Labs › Planner is on
                 // toggles Today's Steps; discard the provisional capture instead
@@ -1038,12 +1042,7 @@ pub fn listen(
         if !hotkeys.any_recording() && programmatic.is_none() {
             crate::rune_ui::planner::macos::on_dictation_capture_ended();
         }
-        if crate::rune_ui::planner::macos::enabled_now()
-            && crate::rune_ui::planner::macos::option_tap_enabled_now()
-            && planner_option_tap.poll_deferred(CaptureInstant::now(), hotkeys.any_recording())
-        {
-            crate::rune_ui::planner::macos::on_option_tap();
-        }
+        capture_actions::poll_planner_option_tap(&mut planner_option_tap, hotkeys.any_recording());
         // Only once every queued edge is handled, so a release already seen
         // ends the press first.
         if !hotkey_capture_suspended && input_monitor.pending_events().oldest().is_none() {
