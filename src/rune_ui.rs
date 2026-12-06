@@ -73,7 +73,6 @@ mod shortcut_rule;
 mod sidebar;
 mod sidebar_update;
 mod sound_sets;
-mod spark;
 mod speech_model;
 pub(crate) mod vocabulary;
 mod whats_new;
@@ -258,6 +257,9 @@ pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
 }
 
 fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
+    // No paragraph ends on a lone short word. Set before any text is laid
+    // out: layouts are cached.
+    rune::text::set_pretty_wrap(true);
     let app = rune::App::new(spec())
         .init(init)
         .on_close(on_close)
@@ -1147,6 +1149,8 @@ impl Ui {
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        // General › History's Clear all stops asking once the pane moves on.
+        self.history.clear_armed = false;
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }
@@ -1467,7 +1471,10 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     // Menus and popovers mount above the page (rune-kit overlays).
     let mut layer = Vec::new();
     let (actions, body) = match ui.pane {
-        _ if ui.labs_open => (vec![labs::tabs(ui, p)], labs::page(ui, p, cx, &mut layer)),
+        _ if ui.labs_open => (
+            vec![labs::search_field(ui, p)],
+            labs::page(ui, p, cx, &mut layer),
+        ),
         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
         Pane::Output => (
             Vec::new(),
@@ -1480,7 +1487,10 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::Slippy => labs::slippy::view(ui, p, &mut layer),
         Pane::Meetings => meetings::pane(ui, p, &mut layer),
         #[cfg(hex_capture)]
-        Pane::Annotate => (Vec::new(), scrawl::pane(ui, p, &mut layer)),
+        Pane::Annotate => (
+            scrawl::header_actions(ui, p),
+            scrawl::pane(ui, p, &mut layer),
+        ),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),
@@ -1507,8 +1517,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
             } else {
                 ui.pane.title()
             },
+            // A pane's views switch beside its title, in every pane.
             if ui.labs_open {
-                Some(labs::search_field(ui, p))
+                Some(labs::tabs(ui, p))
             } else {
                 match ui.pane {
                     Pane::Meetings => meetings::view_switch(ui, p),

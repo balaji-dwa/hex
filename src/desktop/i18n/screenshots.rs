@@ -58,6 +58,7 @@ pub(super) fn entries(
             super::airpods_stereo::FRENCH,
             super::meeting_events::FRENCH,
             super::rise_and_fall::FRENCH,
+            super::window_refresh::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -94,6 +95,7 @@ pub(super) fn entries(
             super::airpods_stereo::PORTUGUESE,
             super::meeting_events::PORTUGUESE,
             super::rise_and_fall::PORTUGUESE,
+            super::window_refresh::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -130,6 +132,7 @@ pub(super) fn entries(
             super::airpods_stereo::RUSSIAN,
             super::meeting_events::RUSSIAN,
             super::rise_and_fall::RUSSIAN,
+            super::window_refresh::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -166,6 +169,7 @@ pub(super) fn entries(
             super::airpods_stereo::HUNGARIAN,
             super::meeting_events::HUNGARIAN,
             super::rise_and_fall::HUNGARIAN,
+            super::window_refresh::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -202,6 +206,7 @@ pub(super) fn entries(
             super::airpods_stereo::TURKISH,
             super::meeting_events::TURKISH,
             super::rise_and_fall::TURKISH,
+            super::window_refresh::TURKISH,
         ],
     };
 
