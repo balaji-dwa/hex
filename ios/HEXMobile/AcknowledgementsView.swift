@@ -41,8 +41,9 @@ struct AcknowledgementsView: View {
     }
 
     /// Spatial autocorrect's word lists (`scripts/build-typing-model.py`), the keyboard's
-    /// never-suggest list (`OffensiveWords`), and the speech models Hex downloads (Parakeet V2,
-    /// and Parakeet Ultra for Settings › Dictation › Model: Multilingual); keep in step with ios/README.md.
+    /// never-suggest list (`OffensiveWords`), the speech models Hex downloads (Parakeet V2,
+    /// and Parakeet Ultra for Settings › Dictation › Model: Multilingual), and what Labs › Smart
+    /// context autocorrect's typing model was trained on; keep in step with ios/README.md.
     static let entries: [Entry] = [
         Entry(
             title: "Google Books Ngram data",
@@ -213,9 +214,52 @@ struct AcknowledgementsView: View {
             TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), both licensed under \
             Creative Commons Attribution 4.0 International \
             (creativecommons.org/licenses/by/4.0). Core ML conversion by FluidInference \
-            (huggingface.co/FluidInference/parakeet-ultra-coreml, revision 95eaa59), which \
+            (huggingface.co/FluidInference/parakeet-ultra-coreml, CC BY 4.0), which \
             stores the encoder's weights as 8-bit integers and re-exports the decoder and \
             joint; Hex uses its files unchanged.
+            """
+        ),
+        Entry(
+            title: "FluidAudio and fastcluster",
+            body: """
+            On-device Parakeet speech recognition runs through FluidAudio by FluidInference \
+            (github.com/FluidInference/FluidAudio), licensed under the Apache License, Version 2.0 \
+            (apache.org/licenses/LICENSE-2.0), built with its TTS, G2P, diarizer and text-processing \
+            traits disabled. FluidAudio compiles FastClusterWrapper, derived from fastcluster:
+
+            Copyright: until package version 1.1.23 © 2011 Daniel Müllner (danifold.net); all \
+            changes from version 1.1.24 on © Google Inc. (google.com). All rights reserved.
+
+            Redistribution and use in source and binary forms, with or without modification, are \
+            permitted provided that the following conditions are met: (1) redistributions of source \
+            code must retain the above copyright notice, this list of conditions and the following \
+            disclaimer; (2) redistributions in binary form must reproduce the above copyright \
+            notice, this list of conditions and the following disclaimer in the documentation \
+            and/or other materials provided with the distribution. THIS SOFTWARE IS PROVIDED BY THE \
+            COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, \
+            INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS \
+            FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR \
+            CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR \
+            CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS \
+            OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED \
+            AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT \
+            (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, \
+            EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+            """
+        ),
+        Entry(
+            title: "FineWeb, OpenAssistant and Aya",
+            body: """
+            Settings › Labs › Smart context autocorrect downloads a typing model that Hex trained \
+            from scratch on text from FineWeb, FineWeb-Edu and FineWeb-2 by Hugging Face \
+            (huggingface.co/datasets/HuggingFaceFW/fineweb, fineweb-edu and fineweb-2), made \
+            available under the Open Data Commons Attribution License v1.0 \
+            (opendatacommons.org/licenses/by/1-0), and on the human-written messages of \
+            OpenAssistant's oasst1 and oasst2 (huggingface.co/datasets/OpenAssistant/oasst1 and \
+            oasst2) and of the Aya Dataset by Cohere Labs \
+            (huggingface.co/datasets/CohereLabs/aya_dataset), licensed under the Apache License, \
+            Version 2.0 (apache.org/licenses/LICENSE-2.0). Hex cleaned and sampled the text; the \
+            model holds what it learned from it, not the text itself.
             """
         ),
         Entry(

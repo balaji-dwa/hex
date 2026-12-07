@@ -6,7 +6,9 @@
 // their social cards at build, in the Labs pages' look (src/labs.ts).
 //
 // Every claim here is checked against ios/: Hex makes no network request of
-// its own except FluidAudio's English model download (ParakeetTranscriber)
+// its own except FluidAudio's English model download (ParakeetTranscriber),
+// the typing model's from GitHub Releases while Labs › Smart context
+// autocorrect is on (HEXMobile/TypingLMDownload; the app only, never the keyboard),
 // and Send feedback's one POST to Bellhop, made only when the person taps Send
 // (HEXMobile/Feedback; Android's form says the same), Hex Keyboard makes none, and the Experiments that keep data are off by
 // default and write only to the App Group. The Android page is checked
@@ -30,7 +32,7 @@ export const IPHONE_CARD_PATH = withBase(`/iphone.png?v=${CARD_VERSION}`)
 export const PRIVACY_CARD_PATH = withBase(`/privacy.png?v=${CARD_VERSION}`)
 export const ANDROID_CARD_PATH = withBase(`/android.png?v=${CARD_VERSION}`)
 // The date the privacy policy last changed in substance; change it with the policy.
-export const PRIVACY_UPDATED = "December 3, 2026"
+export const PRIVACY_UPDATED = "December 7, 2026"
 const ISSUES = "https://github.com/anomalyco/hex/issues"
 // Each Hex Preview build's SHA-256 and signing certificate, beside its download.
 const ANDROID_BUILDS = "https://github.com/anomalyco/hex/blob/android-preview/README.md"
@@ -90,11 +92,11 @@ export function renderIphone(origin: string): string {
 <h3>Which languages does Hex speak?</h3>
 <p>On iOS 26 or later, every language Apple can transcribe on the iPhone. Hex picks your iPhone's language, and you can switch from the keyboard. Before iOS 26, Hex dictates in English.</p>
 <h3>Does my music keep playing?</h3>
-<p>Yes. With <strong>Always use iPhone microphone</strong> on (the default), Hex records with the iPhone's own microphone, so your music keeps playing.</p>
+<p>With <strong>Keep mic warm</strong> on and <strong>Microphone</strong> set to Automatic or iPhone, keyboard dictation keeps your music playing. Keep mic warm is off by default on iOS 26 and later: in-keyboard dictation can pause music and asks it to resume afterwards. Whether it resumes depends on the player.</p>
 <h3>Does Hex work offline?</h3>
 <p>Yes, once the speech model for your language has downloaded. That happens once, the first time you use a language.</p>
 <h3>Why does the orange microphone dot stay on?</h3>
-<p>After a dictation that goes through the Hex app, Hex keeps the microphone ready so the next one starts at once. Choose how long in Hex under <strong>Keep mic warm</strong>, or turn it off.</p>
+<p><strong>Keep mic warm</strong> keeps the microphone ready after a dictation through the Hex app, so the next one starts at once. Choose Off, 5m, 15m or 1h in Settings › Dictation › Microphone. While active, iOS shows its orange microphone indicator.</p>
 <h3>Why does my iPhone still sleep while I dictate?</h3>
 <p>iOS does not let a custom keyboard keep the screen awake while another app is open, so your iPhone's Auto-Lock still applies when you dictate from Hex Keyboard. If your iPhone locks, dictation stops and keeps what you said up to that point. For longer dictations, raise <strong>Settings › Display &amp; Brightness › Auto-Lock</strong>, or turn on <strong>Attention Aware Features</strong> under <strong>Settings › Face ID &amp; Passcode</strong> so the screen stays on while you're looking at it.</p>
 </section>
@@ -210,6 +212,7 @@ export function renderPrivacy(origin: string): string {
 <li><strong>Settings.</strong> Your choices, like style, language, and keyboard options, are stored on your iPhone and shared between the Hex app and Hex Keyboard.</li>
 <li><strong>Full Access.</strong> Hex Keyboard asks for Full Access so it can record with the microphone you allowed for Hex and share settings and dictations with the Hex app. Hex Keyboard makes no network requests.</li>
 <li><strong>Clean up and translation.</strong> Clean up what I say, Clean up with Apple Intelligence, and Translate what I say run on your iPhone, with Hex's own model or Apple's on-device models.</li>
+<li><strong>Learning how you type.</strong> Unless you turn off Learn how I type in Hex's settings, Hex Keyboard learns on your iPhone from how you type and dictate with it. It keeps an average of where your taps land on each key, never their order; the words you corrected, with what you changed them to; and words of your own that no dictionary knows. A word you type and leave in place is counted, becomes one of your words once you have typed it in three separate sessions, and is forgotten after 60 days if it never does. A word you keep over a correction becomes one of your words at once, with Learn how I type on or off. These are single words and counts: Hex never keeps your sentences or messages. It learns nothing in password, one-time code, card number, email, web address, or phone number fields, or where an app turns autocorrection off. Delete what Hex learned erases all of it.</li>
 </ul>
 </section>
 <section>
@@ -217,7 +220,6 @@ export function renderPrivacy(origin: string): string {
 <p>These are off until you turn them on in Hex's settings. What they keep stays on your iPhone.</p>
 <ul>
 <li><strong>Custom vocabulary</strong> keeps the names and terms you add.</li>
-<li><strong>Learn how I type</strong> keeps where you tap on each key and the words you corrected, with what you changed them to. It never keeps what you write. Delete what Hex learned erases it.</li>
 <li><strong>Record typing logs</strong> keeps a detailed log of your typing in Hex Keyboard, including the text around your cursor, for 14 days, for testing the keyboard. It never logs password, one-time code, or card fields. The logs leave your iPhone only if you share them yourself, and you can delete them at any time.</li>
 </ul>
 </section>
@@ -234,7 +236,7 @@ export function renderPrivacy(origin: string): string {
 </section>
 <section>
 <h2>Downloads</h2>
-<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS.</p>
+<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS. On iPhones with 6 GB of memory or more, the Hex app automatically downloads its typing model (about 69.5 MB) over Wi-Fi unless you turn off Smart context autocorrect in Labs. It is a public file from Hex's releases on GitHub, carries no words or device identifiers, and runs on your iPhone; Hex Keyboard itself makes no network requests.</p>
 <p>These downloads never include your audio or text. Like any download, the server that sends it sees your IP address.</p>
 </section>
 <section>
