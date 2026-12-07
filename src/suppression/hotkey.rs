@@ -624,7 +624,7 @@ impl DictationHotkey {
         let sampled_flags = flags();
         if sampled_flags & modifiers_mask != 0
             || (!self.held.keys_empty() && self.held.key_codes().all(|&code| key_down(code)))
-            || (0..128).any(&mut key_down)
+            || (0..128).any(|code| code != POWER_KEY_CODE && key_down(code))
             // Mouse triggers share tracked keys; a stale keyboard entry must
             // not cause recovery while a tracked mouse button is still down.
             || self.held.key_codes().any(|&code| {

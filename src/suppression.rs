@@ -28,6 +28,10 @@ const ESCAPE_KEY_CODE: u16 = 53;
 /// Caps Lock's key code. CoreGraphics reports it as held for as long as it is
 /// toggled on, so it never makes a keyboard non-neutral.
 const CAPS_LOCK_KEY_CODE: u16 = 57;
+/// Power / Touch ID virtual key code (`0x7F`). macOS can leave it reading as
+/// held in both CoreGraphics event sources after a lock/sleep wake, so it
+/// never counts as a held keyboard key.
+const POWER_KEY_CODE: u16 = 127;
 /// The key code the Globe (Fn) key reports in its own key events.
 const GLOBE_KEY_CODE: u16 = 179;
 
@@ -488,9 +492,9 @@ const NEUTRAL_BLOCKING_MODIFIERS: u64 = HOTKEY_MODIFIERS_MASK
     & !crate::app_settings::FUNCTION_KEY_MASK
     & !crate::caps_lock_dictation::ALPHA_SHIFT_MASK;
 
-/// The first keyboard key code that reads as held, Caps Lock aside.
+/// The first keyboard key code that reads as held, Caps Lock and Power/Touch ID aside.
 fn held_key_with(mut key_down: impl FnMut(u16) -> bool) -> Option<u16> {
-    (0..128u16).find(|&code| code != CAPS_LOCK_KEY_CODE && key_down(code))
+    (0..128u16).find(|&code| code != CAPS_LOCK_KEY_CODE && code != POWER_KEY_CODE && key_down(code))
 }
 
 /// Whether a keyboard reporting `flags` and `key_down` reads as neutral: no
