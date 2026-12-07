@@ -5255,6 +5255,35 @@ fn a_stuck_function_flag_still_reads_neutral() {
 }
 
 #[test]
+fn a_stuck_power_key_still_reads_neutral_and_allows_option_alone() {
+    // macOS can leave Power / Touch ID (0x7F / 127) reading as held after a
+    // screen lock or sleep wake. It must not block neutral detection, Planner's
+    // Option-held preview, or stale-key recovery.
+    assert!(neutral_with(|| 0, |code| code == POWER_KEY_CODE));
+    assert_eq!(held_key_with(|code| code == POWER_KEY_CODE), None);
+    assert!(option_alone_with(OPTION_KEY_MASK, |code| {
+        code == LEFT_OPTION_KEY_CODE || code == POWER_KEY_CODE
+    }));
+    // Real typing keys still fail option_alone_with even when Power is stuck.
+    const V_KEY: u16 = 9;
+    assert!(!option_alone_with(OPTION_KEY_MASK, |code| {
+        code == LEFT_OPTION_KEY_CODE || code == POWER_KEY_CODE || code == V_KEY
+    }));
+
+    let now = capture_time();
+    let mut hotkey = test_hotkey(false, now);
+    hotkey.suppress_until_release();
+    let first = now + Duration::from_secs(1);
+    hotkey.recover_stale_keys_with(|| first, || 0, |code| code == POWER_KEY_CODE);
+    hotkey.recover_stale_keys_with(
+        || first + STALE_KEY_NEUTRAL_DURATION,
+        || 0,
+        |code| code == POWER_KEY_CODE,
+    );
+    assert!(matches!(hotkey.state, State::Idle { .. }));
+}
+
+#[test]
 fn caps_lock_leaves_a_hold_capture_alone() {
     let now = capture_time();
     let mut hotkey = DictationHotkey::new(
