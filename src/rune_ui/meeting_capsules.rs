@@ -393,6 +393,21 @@ impl Capsule {
             }
             _ => {}
         }
+        #[cfg(target_os = "macos")]
+        if let State::Recording {
+            recording,
+            hovered,
+            stopping,
+            ..
+        } = &self.state
+        {
+            let extra = if *hovered || *stopping {
+                (panel::open_height(self, recording) - REST_HEIGHT).max(0.0)
+            } else {
+                0.0
+            };
+            live_panel::set_pill_clearance(extra);
+        }
     }
 
     /// Saves the offered provider's choice; returns whether there was one.
@@ -661,7 +676,7 @@ impl Pill {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
             while pill.records(&id) {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(350));
                 if pill.reconcile().as_ref() != Some(&id) {
                     continue;
                 }
@@ -819,6 +834,8 @@ impl MeetingCapsules {
             });
             handle
         };
+        #[cfg(target_os = "macos")]
+        live_panel::install(app);
         let panel = overlay(
             app,
             "Hex meeting",
@@ -854,8 +871,6 @@ impl MeetingCapsules {
         });
         #[cfg(hex_capture)]
         let _ = MEETING_CAPSULES.set((panel.clone(), pill.handle.clone()));
-        #[cfg(target_os = "macos")]
-        live_panel::install(app);
         Self {
             panel,
             host: Default::default(),

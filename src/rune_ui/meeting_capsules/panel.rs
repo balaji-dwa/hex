@@ -757,12 +757,12 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         )
 }
 
-/// The open recording's rows: its header, Stop, any notice, optional Radar mute, optional Live assistant toggle, and the copies.
+/// The open recording's rows: its header, Stop, any notice, optional Radar mute, optional Live assistant/transcript toggles, and the copies.
 fn rows_height(shown: &Recording) -> f32 {
     let live_h = {
         #[cfg(target_os = "macos")]
         {
-            super::live_panel::toggle_row_height()
+            super::live_panel::toggle_rows_height()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1109,10 +1109,8 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
             .collect();
         #[cfg(target_os = "macos")]
         let live_h = {
-            if let Some(row) = super::live_panel::toggle_row(p, capsule, open) {
-                action_rows.push(row);
-            }
-            super::live_panel::toggle_row_height()
+            action_rows.extend(super::live_panel::toggle_rows(p, capsule, open));
+            super::live_panel::toggle_rows_height()
         };
         #[cfg(not(target_os = "macos"))]
         let live_h = 0.0;

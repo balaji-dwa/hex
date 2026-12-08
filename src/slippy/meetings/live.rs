@@ -30,6 +30,8 @@ pub(crate) struct PrepBullet {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrepSheet {
+    #[serde(default)]
+    pub kind: String,
     pub title: String,
     #[serde(default)]
     pub as_of_ms: u64,
@@ -37,6 +39,8 @@ pub(crate) struct PrepSheet {
     pub word_count: usize,
     #[serde(default)]
     pub cap_words: usize,
+    #[serde(default)]
+    pub empty_reason: Option<String>,
     #[serde(default)]
     pub bullets: Vec<PrepBullet>,
 }
@@ -67,6 +71,7 @@ pub(crate) struct LiveCard {
     pub label: String,
     pub question: Option<String>,
     pub text: String,
+    pub sources: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,10 +145,18 @@ struct PrepRequestWire {
     force_refresh: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedbackRequestWire {
+    event_seq: u64,
+    helpful: bool,
+}
+
 enum Command {
     Entries(Arc<[TranscriptEntry]>),
     Ask(String),
     CancelTask(String),
+    Feedback(u64, bool),
     RefreshPrep,
     Retitle(String),
     Stop,
@@ -253,6 +266,12 @@ pub(crate) fn ask(question: String) {
 pub(crate) fn cancel_task(task_id: String) {
     if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = session.tx.send(Command::CancelTask(task_id));
+    }
+}
+
+pub(crate) fn send_feedback(event_seq: u64, helpful: bool) {
+    if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = session.tx.send(Command::Feedback(event_seq, helpful));
     }
 }
 
@@ -400,6 +419,9 @@ fn run_worker(
                     &mut seen_seqs,
                     &cancelled,
                 );
+            }
+            Ok(Command::Feedback(event_seq, helpful)) => {
+                post_feedback(&recording_id, event_seq, helpful, &cancelled);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 poll_events(&recording_id, &mut cursor, &mut seen_seqs, &cancelled);
@@ -606,6 +628,35 @@ fn apply_wire_events(
     });
 }
 
+fn post_feedback(recording_id: &str, event_seq: u64, helpful: bool, cancelled: &AtomicBool) {
+    let Ok(client) = Client::configured() else {
+        return;
+    };
+    let Some(member) = resolve_member(&client, cancelled) else {
+        return;
+    };
+    let Ok(body) = serde_json::to_vec(&FeedbackRequestWire { event_seq, helpful }) else {
+        return;
+    };
+    let path = format!("/api/hex/meetings/live/{recording_id}/feedback");
+    let _ = client.send_authorized(&member, &path, Some(&body), cancelled);
+}
+
+fn extract_sources(payload: &Value) -> Vec<String> {
+    payload
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("label").and_then(|l| l.as_str()))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
     match ev.kind.as_str() {
         "whisper" => {
@@ -613,12 +664,24 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
             if text.is_empty() {
                 return None;
             }
+            let label = match ev
+                .payload
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+            {
+                "math" => "Math",
+                "context" => "Context",
+                "web" => "Web",
+                _ => "Live note",
+            };
             Some(LiveCard {
                 seq: ev.seq,
                 kind: CardKind::Whisper,
-                label: "Live note".into(),
+                label: label.into(),
                 question: None,
                 text,
+                sources: extract_sources(&ev.payload),
             })
         }
         "answer" => {
@@ -638,6 +701,7 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
                 label: "Answer".into(),
                 question,
                 text,
+                sources: extract_sources(&ev.payload),
             })
         }
         "subagent" => {
@@ -664,6 +728,7 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
                         label: "Slippy".into(),
                         question: topic,
                         text,
+                        sources: Vec::new(),
                     })
                 }
                 "pdf_ready" => {
@@ -677,7 +742,8 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
                         kind: CardKind::PdfReady,
                         label: "Brief PDF".into(),
                         question: None,
-                        text: format!("{filename} ready (will attach to #meeting-notes)"),
+                        text: format!("{filename} ready (attaches to #meeting-notes)"),
+                        sources: Vec::new(),
                     })
                 }
                 _ => None,
