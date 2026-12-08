@@ -316,10 +316,10 @@ pub(super) const SCENES: &[Scene] = &[
         ui.found.models = found::fixture();
         picker::all_fixture(ui);
     }),
-    // Japanese saved: Japanese models compared, SenseVoice downloading.
+    // Japanese saved: Japanese models compared, Granite Speech downloading.
     ("picker-japanese", |ui| {
         *ui = portal_fixture();
-        picker::japanese_fixture(ui, Some(TranscriptionModelId::SenseVoiceSmall));
+        picker::japanese_fixture(ui, Some(TranscriptionModelId::GraniteSpeech5));
     }),
     // Every model: the English-only ones fold away and switch the language.
     ("picker-japanese-all", |ui| {
@@ -642,6 +642,18 @@ pub(super) const SCENES: &[Scene] = &[
         if let Some(view) = &mut ui.view {
             view.update_status = DesktopUpdateStatus::Checking;
         }
+    }),
+    // A check the person asked for, while it runs and once it answers.
+    ("mac-update-asked", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
+        if let Some(view) = &mut ui.view {
+            view.update_status = DesktopUpdateStatus::Checking;
+        }
+    }),
+    ("mac-update-current", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
     }),
     ("mac-update-downloading", |ui| {
         *ui = mac_fixture();

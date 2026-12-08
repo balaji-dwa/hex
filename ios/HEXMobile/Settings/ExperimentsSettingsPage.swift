@@ -48,7 +48,17 @@ struct ExperimentsSettingsPage: View {
         return FullKeyboardSettings().keyboardThemesEnabled
     }
 
+    private var clipboardHistoryOn: Bool {
+        _ = revision
+        return ClipboardHistorySettings().isEnabled
+    }
+
     /// Smart context autocorrect as the keyboard runs it: its switch, on an iPhone that runs it.
+    private var cohereNanoOn: Bool {
+        _ = revision
+        return CohereNanoSettings().isEnabled
+    }
+
     private var smartContextOn: Bool {
         _ = revision
         return FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible()
@@ -64,6 +74,7 @@ struct ExperimentsSettingsPage: View {
         SettingsPageScaffold(title: "Labs") {
             dictationSection
             languagesSection
+            ClipboardHistorySettingsSection(revision: $revision)
             layoutSection
             typingSection
 
@@ -77,6 +88,8 @@ struct ExperimentsSettingsPage: View {
         }
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: clipboardHistoryOn)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: cohereNanoOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: smartContextOn)
         .onAppear {
             cleanupAvailability = AppleIntelligenceCleanupAvailability.current
@@ -124,6 +137,32 @@ struct ExperimentsSettingsPage: View {
                 )
             )
             .disabled(!cleanupAvailability.isAvailable)
+
+            SettingsDivider()
+
+            SettingsToggleRow(
+                title: String(localized: "14-language speech model"),
+                detail: String(localized: "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)."),
+                isOn: toggleBinding(
+                    { CohereNanoSettings().isEnabled },
+                    { enabled in
+                        CohereNanoSettings().isEnabled = enabled
+                        if enabled {
+                            CohereNanoDownload.shared.switchTurnedOn()
+                        } else {
+                            CohereNanoDownload.shared.switchTurnedOff()
+                        }
+                        DictationController.shared.cohereNanoChanged()
+                    }
+                )
+            )
+
+            if cohereNanoOn || CohereNanoDownload.shared.isInstalled {
+                CohereNanoStatus(download: CohereNanoDownload.shared) {
+                    DictationController.shared.cohereNanoChanged()
+                    revision += 1
+                }
+            }
         }
     }
 

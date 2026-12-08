@@ -211,7 +211,15 @@ final class KeyboardViewController: UIInputViewController {
             self?.autoStartDictationIfPending()
             // Settings › Dictation › Speech model in keyboard: last, and it loads off the main thread.
             // After a memory warning it loads nothing, and says so.
-            if let self, self.isShown, self.hasFullAccess { KeyboardParakeet.shared.warmUp(memoryWarned: self.memoryWarned) }
+            if let self, self.isShown, self.hasFullAccess {
+                if KeyboardCohereNano.wantsTakeover() {
+                    KeyboardParakeet.shared.releaseForOtherModel()
+                    KeyboardCohereNano.shared.warmUp(memoryWarned: self.memoryWarned)
+                } else {
+                    KeyboardCohereNano.shared.releaseIfUnused()
+                    KeyboardParakeet.shared.warmUp(memoryWarned: self.memoryWarned)
+                }
+            }
         }
         launchWork = [lexicon, optional, autoStart]
         DispatchQueue.main.asyncAfter(deadline: .now() + KeyboardLaunchWork.afterFirstFrame, execute: lexicon)
@@ -558,6 +566,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         if !sent.typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(sent.typed)
         }
         fullKeyboard?.hideUndo()
         localDictation.releaseSend(sent: true)
@@ -983,6 +992,7 @@ final class KeyboardViewController: UIInputViewController {
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
         guard effectiveFullAccess else {
+            localDictation.endWarmDucking()
             viewModel.applyBridgeState(
                 hasFullAccess: false,
                 snapshot: .offline,
@@ -1005,6 +1015,9 @@ final class KeyboardViewController: UIInputViewController {
         localDictation.healIfStalled(now: now)
         let localSnapshot = localDictation.snapshot(now: now)
         let appSnapshot = bridge.snapshot()
+        localDictation.syncWarmDucking(snapshot: appSnapshot,
+            eligible: isShown && !isRetired && viewModel.pendingCommand?.kind != .stop
+                && viewModel.pendingCommand?.kind != .cancel, now: now)
         let snap = localSnapshot ?? appSnapshot
         if let timeline = warmStartTimeline, timeline.observe(snap, now: now) { warmStartTimeline = nil }
         var insertedResult = false
@@ -1179,8 +1192,22 @@ final class KeyboardViewController: UIInputViewController {
         bridge.lastInsertedResultID = resultID
         if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(transcript)
         }
         showTranslationNote(translationFailure)
+    }
+
+    private func recordClipboardDictationIfEnabled(_ text: String) {
+        guard hasFullAccess, ClipboardHistorySettings().isEnabled else { return }
+        let sensitive = ClipboardPrivacy.isSensitiveField(
+            isSecureTextEntry: textDocumentProxy.isSecureTextEntry,
+            textContentType: textDocumentProxy.textContentType,
+            keyboardType: textDocumentProxy.keyboardType,
+            autocorrectionType: textDocumentProxy.autocorrectionType
+        )
+        guard !sensitive else { return }
+        ClipboardHistoryStore.shared.addDictation(text)
+        fullKeyboard?.refreshClipboardPanelIfOpen()
     }
 
     /// Translate what I say pasted a dictation as spoken: both keyboards say so with the fix
@@ -1405,6 +1432,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func stopWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
@@ -1416,6 +1444,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func cancelWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
