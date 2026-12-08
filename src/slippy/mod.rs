@@ -1,14 +1,21 @@
 mod bundle;
 mod cache;
+#[cfg(target_os = "macos")]
+mod chrome_bridge;
 mod client;
 mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
 mod sync;
+mod thread_match;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(target_os = "macos")]
+pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) use chrome_bridge::{start_shared, stop_shared};
 pub(crate) use client::{AttachmentMeta, Detail, Error, Origin, Role, Status, Task, valid_ts};
 pub(crate) use sync::{FileKey, Snapshot, active, handle, reconcile, sign_out, snapshot};
 
@@ -27,8 +34,13 @@ pub(crate) fn send_image(origin: Origin, png: Vec<u8>, words: String) -> Result<
 pub(crate) fn send_annotation_bundle(
     path: PathBuf,
 ) -> Result<Receiver<Result<Task, Error>>, Error> {
-    handle()?.submit(move || {
-        let (text, attachment) = bundle::read(&path)?;
-        Ok((Origin::Annotate, text, vec![attachment]))
+    handle()?.submit_payload(move || {
+        let payload = bundle::read(&path)?;
+        Ok(sync::SubmitPayload {
+            origin: Origin::Annotate,
+            text: payload.text,
+            files: vec![payload.attachment],
+            thread_key: payload.thread_key,
+        })
     })
 }

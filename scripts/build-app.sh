@@ -77,6 +77,11 @@ cp "$root/target/release/hex" "$executable"
 cp "$root/target/release/scrawl-helper" "$bundle/Contents/MacOS/scrawl-helper"
 cp "$root/app/Info.plist" "$bundle/Contents/Info.plist"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$bundle/Contents/Resources/"
+mkdir -p "$bundle/Contents/Resources/hex-chrome-bridge"
+cp "$root/extensions/hex-chrome-bridge/manifest.json" \
+   "$root/extensions/hex-chrome-bridge/background.js" \
+   "$root/extensions/hex-chrome-bridge/content.js" \
+   "$bundle/Contents/Resources/hex-chrome-bridge/"
 HEX_VERSION="$version" HEX_BUILD_NUMBER="$build_number" HEX_TEAM_ID="$team_id" HEX_CODESIGN_IDENTITY="${identity#-}" HEX_SKIP_INSTALL_SCRIPT=1 \
   "$root/scripts/build-hex-microphone-driver.sh" "$bundle/Contents/Library" >&2
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Contents/Info.plist"

@@ -66,7 +66,10 @@ pub(crate) mod annotate_read;
 mod capsule_keys;
 mod collector;
 use collector::collect;
+#[cfg(target_os = "macos")]
+pub(crate) mod context_probe;
 pub(crate) mod drawing;
+mod engine;
 mod handoff;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
@@ -404,66 +407,6 @@ struct Written {
     audio_stopped_at_ms: Option<u64>,
     /// Why it has no transcript, if it has none.
     missing_transcript: Option<String>,
-}
-
-impl CaptureEngine for scrawl_capture::capture::Engine {
-    fn start(&self, start: Start) -> anyhow::Result<Box<dyn Recording>> {
-        Ok(Box::new(scrawl_capture::capture::Engine::start(
-            self, start,
-        )?))
-    }
-}
-
-impl Recording for scrawl_capture::capture::Capture {
-    fn route_context(&self) -> Option<scrawl_capture::capture::RouteContext> {
-        Some(scrawl_capture::capture::Capture::route_context(self))
-    }
-    fn cancel(self: Box<Self>) {
-        scrawl_capture::capture::Capture::cancel(*self);
-    }
-
-    fn stop(self: Box<Self>) -> Box<dyn Sealed> {
-        Box::new(scrawl_capture::capture::Capture::stop(*self))
-    }
-
-    fn input(&self) -> Option<InputSink> {
-        Some(scrawl_capture::capture::Capture::input(self).clone())
-    }
-
-    fn failure(&self) -> Option<String> {
-        scrawl_capture::capture::Capture::screen_failure(self)
-    }
-}
-
-impl Sealed for scrawl_capture::capture::SealedCapture {
-    fn set_transcriber(&mut self, transcriber: Arc<dyn Transcriber>) {
-        scrawl_capture::capture::SealedCapture::set_transcriber(self, transcriber);
-    }
-
-    fn cancel(self: Box<Self>) {
-        scrawl_capture::capture::SealedCapture::cancel(*self);
-    }
-
-    fn finish(self: Box<Self>, audio: Option<RecordedAudio>) -> anyhow::Result<Written> {
-        let finished = scrawl_capture::capture::SealedCapture::finish(*self, audio)?;
-        tracing::info!(
-            bundle = %finished.dir.display(),
-            duration_ms = finished.duration_ms,
-            // Counts only: the summary holds the capture's transcript.
-            summary_chars = finished.summary.chars().count(),
-            "capture written"
-        );
-        Ok(Written {
-            words: finished.words,
-            gaps: finished.gaps,
-            audio_stopped_at_ms: finished.bundle.audio_stopped_at_ms,
-            missing_transcript: finished.missing_transcript,
-        })
-    }
-
-    fn route_context(&self) -> Option<scrawl_capture::capture::RouteContext> {
-        Some(scrawl_capture::capture::SealedCapture::route_context(self).clone())
-    }
 }
 
 /// Scrawl's engine with nothing machine-wide: no ingest server (port

@@ -136,7 +136,23 @@ fn main() -> Result<()> {
     // SAFETY: Before any other thread exists to read the environment.
     unsafe { std::env::set_var("GGML_METAL_TENSOR_DISABLE", "1") };
     color_eyre::install()?;
-    let cli = Cli::parse_from(mcp_alias_arguments(std::env::args_os().collect()));
+    let mut arguments: Vec<_> = std::env::args_os().collect();
+    // Chrome launches the registered binary with the extension origin as argv[1].
+    if let [_, origin] = arguments.as_mut_slice()
+        && origin
+            .to_str()
+            .and_then(|origin| origin.strip_prefix("chrome-extension://"))
+            .and_then(|origin| origin.strip_suffix('/'))
+            .is_some_and(|id| {
+                id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+            })
+    {
+        *origin = "chrome-host".into();
+    }
+    let cli = Cli::parse_from(mcp_alias_arguments(arguments));
+    if let Some(Command::ChromeHost { socket }) = &cli.command {
+        return slippy::run_native_host(socket.as_deref());
+    }
     let executable_name = std::env::current_exe()
         .ok()
         .and_then(|path| path.file_stem().map(ToOwned::to_owned));
@@ -257,7 +273,7 @@ fn main() -> Result<()> {
             }
             local_api::run_service(&log_dir, event_path, embedded, &SHUTDOWN)
         }
-        Command::Control(_) => unreachable!("handled before startup"),
+        Command::Control(_) | Command::ChromeHost { .. } => unreachable!("handled before startup"),
         Command::Dev { command } => {
             #[cfg(debug_assertions)]
             {

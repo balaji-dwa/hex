@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Hex Chrome bridge",
+  "version": "0.1.0",
+  "description": "Let Hex inspect pages and act on selections and controls in Chrome.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApKYgFdmGZYB8ypdcPMf/pZIZW0MdRbpPcW+083F1fCt/U9loWCQGIHY2I+O6H3wtBsViy61fQ9XpcIuktzeW3exzTBUYyTJAvk4s4CSnj8X7AeYFAnveaLpUIf1dZYdTvV3NdBS0fRLFSFCOPMVWx/TSANt7JHfUfy6FY2BIl9ZLQd84BD4i18KB+XMZXSIQdeQVYfKI75j0yQ9xLe/+s9BQkKHRb5Ivu2T7ZuliA+R5u3Au49s+bEps1ijEBY7+QsmaNCGdT7AJxrGQc/6gqcvs8T9fiKTuOjh+zfsnbhMdII8qfeS2rp8wW5FdnBZXAq7nP5zea4BxkCOBYXSrZQIDAQAB",
+  "permissions": ["nativeMessaging", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

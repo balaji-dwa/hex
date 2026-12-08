@@ -279,7 +279,7 @@ fn the_four_endpoints_match_the_wire_contract() {
     assert_eq!(detail.task.status, Status::Waiting);
     assert_eq!(detail.messages[0].files[0].mime_type, "image/png");
     assert_eq!(detail.messages[1].text, "Here is a draft.");
-    let replied = client.reply(TS, "Send it").unwrap();
+    let replied = client.reply(TS, "Send it", &[]).unwrap();
     assert_eq!(replied.task.status, Status::Running);
     assert_eq!(replied.message_ts, "991795815721.000003");
     assert!(!replied.deduplicated);
@@ -826,15 +826,160 @@ fn an_annotation_bundle_sends_its_contact_sheet_and_words() {
         .unwrap()
     };
     scrawl_capture::bundle::publish(&bundle, &manifest("Fix this button")).unwrap();
-    let (text, attachment) = super::bundle::read(&bundle).unwrap();
-    assert_eq!(text, "Fix this button");
-    assert_eq!(attachment.name, "annotation.jpg");
-    assert_eq!(attachment.mime_type, "image/jpeg");
-    assert_eq!(jpeg_size(&attachment.raw), (2048, 683));
+    let payload = super::bundle::read(&bundle).unwrap();
+    assert_eq!(payload.text, "Fix this button");
+    assert_eq!(payload.attachment.name, "annotation.jpg");
+    assert_eq!(payload.attachment.mime_type, "image/jpeg");
+    assert_eq!(jpeg_size(&payload.attachment.raw), (2048, 683));
+    assert!(payload.thread_key.is_none());
+
+    let mut with_ctx = manifest("Change spread to +450 bps");
+    with_ctx.context.insert(
+        "slippy.pageUrl".into(),
+        "https://deal.example.test/#slide-2".into(),
+    );
+    with_ctx
+        .context
+        .insert("slippy.pageTitle".into(), "Example Term Sheet".into());
+    with_ctx
+        .context
+        .insert("slippy.siteRev".into(), "12".into());
+    with_ctx
+        .context
+        .insert("slippy.targetSelector".into(), "#kpi-2".into());
+    with_ctx.context.insert(
+        "slippy.targetSummary".into(),
+        "div \"SPREAD +500 bps\"".into(),
+    );
+    scrawl_capture::bundle::publish(&bundle, &with_ctx).unwrap();
+    let payload = super::bundle::read(&bundle).unwrap();
+    assert_eq!(
+        payload.text,
+        "Change spread to +450 bps\n\nContext:\nPage: https://deal.example.test/#slide-2 (v12)\nTitle: Example Term Sheet\nTarget: #kpi-2 (div \"SPREAD +500 bps\")"
+    );
+    assert_eq!(
+        payload.thread_key.as_ref().map(|k| k.site_key.as_str()),
+        Some("web:deal.example.test")
+    );
+
     scrawl_capture::bundle::publish(&bundle, &manifest("  ")).unwrap();
-    assert_eq!(super::bundle::read(&bundle).unwrap().0, "Annotation");
+    assert_eq!(super::bundle::read(&bundle).unwrap().text, "Annotation");
     std::fs::remove_file(bundle.join("sheet.png")).unwrap();
     assert_eq!(super::bundle::read(&bundle).err(), Some(Error::Image));
+
+    let frame =
+        scrawl_capture::model::RgbaFrame::new(0, 64, 32, [120, 40, 20, 255].repeat(64 * 32));
+    scrawl_capture::contact_sheet::save(&frame, &bundle.join("sheet.webp")).unwrap();
+    let mut webp = manifest("Fix this button");
+    webp.contact_sheet = "sheet.webp".into();
+    scrawl_capture::bundle::publish(&bundle, &webp).unwrap();
+    let payload = super::bundle::read(&bundle).unwrap();
+    assert_eq!(payload.text, "Fix this button");
+    assert_eq!(payload.attachment.mime_type, "image/jpeg");
+    assert_eq!(jpeg_size(&payload.attachment.raw), (64, 32));
+}
+
+#[test]
+fn format_strokes_block_maps_multi_stroke_phrases_and_skips_single_stroke() {
+    use scrawl_capture::model::{Stroke, WordTiming};
+    let stroke = |t0, t1| Stroke {
+        t0,
+        t1,
+        fw: 1000,
+        fh: 1000,
+        on: None,
+        pin: None,
+        laser: false,
+        pts: vec![1000, 1000, 0, 2000, 2000, (t1 - t0) as i32],
+    };
+    let word = |t0, t1, text: &str| WordTiming {
+        t0,
+        t1,
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        super::bundle::format_strokes_block(&[stroke(2081, 3156)], &[word(2120, 2285, "remove")]),
+        None
+    );
+    let strokes = vec![
+        stroke(2081, 3156),
+        stroke(3832, 5020),
+        stroke(7912, 8961),
+        stroke(10021, 11215),
+    ];
+    let words = vec![
+        word(2120, 2285, "remove"),
+        word(2520, 3565, "this"),
+        word(3880, 4285, "and"),
+        word(4520, 5085, "cutoff"),
+        word(7880, 8285, "and"),
+        word(8280, 8445, "date"),
+        word(9720, 10125, "and"),
+        word(10120, 10520, "make"),
+        word(10520, 10920, "green"),
+    ];
+    let block = super::bundle::format_strokes_block(&strokes, &words).unwrap();
+    assert_eq!(
+        block,
+        "Marks (numbered in drawing order on the image):\n#1 (0:02–0:03): \"remove this\"\n#2 (0:04–0:05): \"and cutoff\"\n#3 (0:08–0:09): \"and date\"\n#4 (0:10–0:11): \"and make green\""
+    );
+}
+
+#[test]
+fn format_body_matches_hex_paste_timeline_without_local_paths() {
+    let bundle: scrawl_capture::model::ScrawlBundle = serde_json::from_value(json!({
+        "version": 1,
+        "id": "multi-frame",
+        "createdAtMs": 1_700_000_000_000_u64,
+        "durationMs": 20_000,
+        "target": {
+            "mode": "display",
+            "app": "Google Chrome",
+            "displayId": 1,
+            "frame": {"x": 0.0, "y": 0.0, "width": 1728.0, "height": 1117.0, "scale": 2.0}
+        },
+        "transcript": {
+            "source": "hex",
+            "text": "Remove these dots and update the spread",
+            "segments": []
+        },
+        "note": "Keep the red error badge",
+        "context": {
+            "slippy.pageUrl": "https://deal.example.test/",
+            "slippy.pageTitle": "The Winter Reserve · UBTC"
+        },
+        "autocrop": {
+            "label": "the activity in Google Chrome",
+            "fullFrames": "frames-full",
+            "fullContactSheet": "contact-sheet-full.png",
+            "crops": []
+        },
+        "strokes": [],
+        "marks": [],
+        "events": [],
+        "keyframes": [
+            {"index": 1, "t": 8000, "reason": "speech", "file": "frames/frame-01.png", "event": "spoken", "said": "Remove these dots"},
+            {"index": 2, "t": 16000, "reason": "scene_change", "file": "frames/frame-02.png", "event": "scene changed"}
+        ],
+        "contactSheet": "contact-sheet.png"
+    }))
+    .unwrap();
+
+    let body = super::bundle::format_body(&bundle);
+    assert!(
+        body.contains("[hex-annotate 0:20 · Google Chrome]"),
+        "{body}"
+    );
+    assert!(body.contains("Note: Keep the red error badge"), "{body}");
+    assert!(
+        body.contains("Cropped to: the activity in Google Chrome"),
+        "{body}"
+    );
+    assert!(body.contains("- #1 (0:08) “Remove these dots”"), "{body}");
+    assert!(body.contains("- #2 (0:16) scene changed"), "{body}");
+    assert!(!body.contains("frames-full"), "{body}");
+    assert!(!body.contains("in that folder"), "{body}");
+    assert!(!body.contains("slippy.pageUrl"), "{body}");
 }
 
 /// A server whose tasks the test edits, each detail answering with the
@@ -893,6 +1038,18 @@ fn threads_server(threads: Arc<Mutex<Threads>>) -> Mock {
                     202,
                     Vec::new(),
                     json!({"task": created, "deduplicated": false}),
+                )
+            }
+            ("POST", ["", ts, "messages"]) => {
+                let Some(existing) = threads.tasks.iter_mut().find(|task| task["ts"] == *ts) else {
+                    return (404, Vec::new(), json!({"error": "not_found"}));
+                };
+                existing["seq"] = json!(existing["seq"].as_u64().unwrap_or(1) + 1);
+                let updated = existing.clone();
+                (
+                    202,
+                    Vec::new(),
+                    json!({"task": updated, "messageTs": format!("{ts}1"), "deduplicated": false}),
                 )
             }
             ("GET", ["", _, "files", id]) => match threads.files.get(*id) {
@@ -1485,5 +1642,138 @@ fn a_thread_selected_again_shows_at_once_and_asks_again_only_once_it_moved() {
     worker.handle.refresh();
     barrier(&worker.handle);
     assert_eq!(asked(a), 3);
+    worker.stop_and_join();
+}
+
+#[test]
+fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404() {
+    let dir = TempDir::new();
+    let threads = Arc::new(Mutex::new(Threads {
+        created: Some(TS.into()),
+        ..Threads::default()
+    }));
+    let server = threads_server(threads.clone());
+    let worker = Worker::start(server.client(&dir.0), MEMBER, true, Arc::new(|| {})).unwrap();
+    let make_image = || {
+        super::image::attachment(
+            super::image::Kind::Annotation,
+            &png(32, 32, |_, _| [12, 34, 56]),
+        )
+        .unwrap()
+    };
+    let site_a = super::thread_match::ThreadContextKey::from_page(
+        Some("https://deal.example.test/"),
+        Some("#kpi-spread"),
+        Some("div \"SPREAD +500 bps\""),
+    );
+    let site_b = super::thread_match::ThreadContextKey::from_page(
+        Some("https://other.example.test/"),
+        Some("#hero"),
+        None,
+    );
+
+    // First annotation on site A creates a thread.
+    let first = worker
+        .handle
+        .submit_payload({
+            let key = site_a.clone();
+            let img = make_image();
+            move || {
+                Ok(super::sync::SubmitPayload {
+                    origin: Origin::Annotate,
+                    text: "Change spread to +450 bps".into(),
+                    files: vec![img],
+                    thread_key: key,
+                })
+            }
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.ts, TS);
+
+    // Second annotation on site A reuses the same thread via POST /messages with attachment!
+    let second = worker
+        .handle
+        .submit_payload({
+            let key = site_a.clone();
+            let img = make_image();
+            move || {
+                Ok(super::sync::SubmitPayload {
+                    origin: Origin::Annotate,
+                    text: "Make the coupon 8.99% too".into(),
+                    files: vec![img],
+                    thread_key: key,
+                })
+            }
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.ts, TS);
+
+    // Annotation on a different site creates a fresh thread.
+    threads.lock().unwrap().created = Some("991795815729.000001".into());
+    let third = worker
+        .handle
+        .submit_payload({
+            let key = site_b;
+            let img = make_image();
+            move || {
+                Ok(super::sync::SubmitPayload {
+                    origin: Origin::Annotate,
+                    text: "Update hero title".into(),
+                    files: vec![img],
+                    thread_key: key,
+                })
+            }
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.ts, "991795815729.000001");
+
+    // Removing site A's thread causes a 404 on /messages and seamless fallback to POST /tasks.
+    threads.lock().unwrap().tasks.retain(|t| t["ts"] != TS);
+    threads.lock().unwrap().created = Some("991795815730.000001".into());
+    let fourth = worker
+        .handle
+        .submit_payload({
+            let key = site_a;
+            let img = make_image();
+            move || {
+                Ok(super::sync::SubmitPayload {
+                    origin: Origin::Annotate,
+                    text: "One more tweak after close".into(),
+                    files: vec![img],
+                    thread_key: key,
+                })
+            }
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fourth.ts, "991795815730.000001");
+
+    let requests = server.requests();
+    let reply_reqs: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == format!("/api/hex/tasks/{TS}/messages"))
+        .collect();
+    assert_eq!(reply_reqs.len(), 2);
+    let reply_body = reply_reqs[0].json();
+    assert_eq!(reply_body["text"], "Make the coupon 8.99% too");
+    assert_eq!(reply_body["files"].as_array().unwrap().len(), 1);
+
+    let creates: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/api/hex/tasks")
+        .collect();
+    assert_eq!(creates.len(), 3);
+
     worker.stop_and_join();
 }

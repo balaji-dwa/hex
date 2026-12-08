@@ -1,6 +1,9 @@
 //! PNG output and deterministic, CPU-rendered review images.
+mod glyphs;
+
 use crate::model::*;
 use crate::sketch::{FreehandOptions, freehand_outline, slice_laser_window, smooth_laser_points};
+use glyphs::{glyph, stroke_badge_anchor};
 use std::path::Path;
 mod mark_badges;
 mod sheet_layout;
@@ -577,6 +580,38 @@ fn draw_keyframe_badge(
 const CHIP_RING: Color = [16, 17, 20, 230];
 const CHIP_FILL: Color = [250, 250, 252, 255];
 const CHIP_INK: Color = [16, 17, 20, 255];
+
+/// Stamps numbered pins (`1`, `2`, ...) onto a single-keyframe image when two or more
+/// freehand strokes were drawn, mapping normalized capture coordinates through `crop` if set.
+pub fn stamp_stroke_pins(frame: &mut RgbaFrame, strokes: &[Stroke], crop: Option<[f32; 4]>) {
+    let w = frame.width as f32;
+    let h = frame.height as f32;
+    if w == 0.0 || h == 0.0 || strokes.iter().filter(|s| !s.laser).count() < 2 {
+        return;
+    }
+    let [x0, y0, x1, y1] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let cw = (x1 - x0).max(1e-4);
+    let ch = (y1 - y0).max(1e-4);
+    let (_, _, pin_scale) = annotation_sizes(w, h);
+    let mut ordinal: u32 = 0;
+    for stroke in strokes {
+        if stroke.laser {
+            continue;
+        }
+        ordinal += 1;
+        if stroke.pin.is_some() {
+            continue;
+        }
+        let points: Vec<[f32; 2]> = stroke
+            .timed_points()
+            .into_iter()
+            .map(|(x, y, _)| [((x - x0) / cw) * w, ((y - y0) / ch) * h])
+            .collect();
+        if let Some(anchor) = stroke_badge_anchor(&points, w, h, pin_scale) {
+            draw_pin(frame, anchor, ordinal, pin_scale * 0.85);
+        }
+    }
+}
 
 fn draw_pin(frame: &mut RgbaFrame, point: [f32; 2], number: u32, scale: f32) {
     let label = number.to_string();
@@ -1345,86 +1380,6 @@ fn draw_text(
                 }
             }
         }
-    }
-}
-
-/// Portable 5×7 fallback. Unsupported Unicode is a visible replacement glyph.
-fn glyph(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        'A' => [14, 17, 17, 31, 17, 17, 17],
-        'B' => [30, 17, 17, 30, 17, 17, 30],
-        'C' => [14, 17, 16, 16, 16, 17, 14],
-        'D' => [30, 17, 17, 17, 17, 17, 30],
-        'E' => [31, 16, 16, 30, 16, 16, 31],
-        'F' => [31, 16, 16, 30, 16, 16, 16],
-        'G' => [14, 17, 16, 23, 17, 17, 15],
-        'H' => [17, 17, 17, 31, 17, 17, 17],
-        'I' => [14, 4, 4, 4, 4, 4, 14],
-        'J' => [7, 2, 2, 2, 18, 18, 12],
-        'K' => [17, 18, 20, 24, 20, 18, 17],
-        'L' => [16, 16, 16, 16, 16, 16, 31],
-        'M' => [17, 27, 21, 21, 17, 17, 17],
-        'N' => [17, 25, 21, 19, 17, 17, 17],
-        'O' => [14, 17, 17, 17, 17, 17, 14],
-        'P' => [30, 17, 17, 30, 16, 16, 16],
-        'Q' => [14, 17, 17, 17, 21, 18, 13],
-        'R' => [30, 17, 17, 30, 20, 18, 17],
-        'S' => [15, 16, 16, 14, 1, 1, 30],
-        'T' => [31, 4, 4, 4, 4, 4, 4],
-        'U' => [17, 17, 17, 17, 17, 17, 14],
-        'V' => [17, 17, 17, 17, 17, 10, 4],
-        'W' => [17, 17, 17, 21, 21, 21, 10],
-        'X' => [17, 17, 10, 4, 10, 17, 17],
-        'Y' => [17, 17, 10, 4, 4, 4, 4],
-        'Z' => [31, 1, 2, 4, 8, 16, 31],
-        '0' => [14, 17, 19, 21, 25, 17, 14],
-        '1' => [4, 12, 4, 4, 4, 4, 14],
-        '2' => [14, 17, 1, 2, 4, 8, 31],
-        '3' => [30, 1, 1, 14, 1, 1, 30],
-        '4' => [2, 6, 10, 18, 31, 2, 2],
-        '5' => [31, 16, 16, 30, 1, 1, 30],
-        '6' => [14, 16, 16, 30, 17, 17, 14],
-        '7' => [31, 1, 2, 4, 8, 8, 8],
-        '8' => [14, 17, 17, 14, 17, 17, 14],
-        '9' => [14, 17, 17, 15, 1, 1, 14],
-        ' ' | '\t' | '\n' | '\r' => [0; 7],
-        '.' => [0, 0, 0, 0, 0, 12, 12],
-        ',' => [0, 0, 0, 0, 4, 4, 8],
-        ':' => [0, 12, 12, 0, 12, 12, 0],
-        ';' => [0, 12, 12, 0, 4, 4, 8],
-        '#' => [10, 31, 10, 10, 31, 10, 0],
-        '·' | '•' => [0, 0, 0, 4, 0, 0, 0],
-        '-' | '–' | '—' | '−' => [0, 0, 0, 31, 0, 0, 0],
-        '_' => [0, 0, 0, 0, 0, 0, 31],
-        '+' => [0, 4, 4, 31, 4, 4, 0],
-        '/' => [1, 2, 2, 4, 8, 8, 16],
-        '\\' => [16, 8, 8, 4, 2, 2, 1],
-        '[' => [14, 8, 8, 8, 8, 8, 14],
-        ']' => [14, 2, 2, 2, 2, 2, 14],
-        '(' => [2, 4, 8, 8, 8, 4, 2],
-        ')' => [8, 4, 2, 2, 2, 4, 8],
-        '{' => [2, 4, 4, 8, 4, 4, 2],
-        '}' => [8, 4, 4, 2, 4, 4, 8],
-        '\'' | '’' | '‘' | '`' => [4, 4, 8, 0, 0, 0, 0],
-        '"' | '“' | '”' => [10, 10, 20, 0, 0, 0, 0],
-        '!' => [4, 4, 4, 4, 4, 0, 4],
-        '?' => [14, 17, 1, 2, 4, 0, 4],
-        '=' => [0, 0, 31, 0, 31, 0, 0],
-        '<' => [1, 2, 4, 8, 4, 2, 1],
-        '>' => [16, 8, 4, 2, 4, 8, 16],
-        '↑' => [4, 14, 21, 4, 4, 4, 4],
-        '↓' => [4, 4, 4, 4, 21, 14, 4],
-        '→' => [0, 4, 2, 31, 2, 4, 0],
-        '←' => [0, 4, 8, 31, 8, 4, 0],
-        '✎' | '✏' => [3, 7, 6, 12, 24, 16, 31],
-        '…' => [0, 0, 0, 0, 0, 0, 21],
-        '×' => [0, 17, 10, 4, 10, 17, 0],
-        '*' => [0, 21, 14, 31, 14, 21, 0],
-        '%' => [25, 25, 2, 4, 8, 19, 19],
-        '&' => [12, 18, 20, 8, 21, 18, 13],
-        '@' => [14, 17, 23, 21, 23, 16, 14],
-        '|' => [4; 7],
-        _ => [31, 17, 5, 4, 4, 0, 4],
     }
 }
 

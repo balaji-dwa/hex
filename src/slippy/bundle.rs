@@ -1,22 +1,62 @@
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use super::client::{Attachment, Error};
+use scrawl_capture::model::{ScrawlBundle, Stroke, WordTiming};
 
-pub(super) fn read(path: &Path) -> Result<(String, Attachment), Error> {
+use crate::capture_host::context_probe::{
+    CTX_PAGE_TITLE, CTX_PAGE_URL, CTX_SITE_REV, CTX_TARGET_SELECTOR, CTX_TARGET_SUMMARY,
+};
+
+use super::client::{Attachment, Error};
+use super::thread_match::ThreadContextKey;
+
+pub(super) struct BundlePayload {
+    pub text: String,
+    pub attachment: Attachment,
+    pub thread_key: Option<ThreadContextKey>,
+}
+
+pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
     let manifest = scrawl_capture::bundle::read_manifest(path).map_err(|_| Error::Image)?;
-    let words = manifest.transcript.text;
-    let text = if words.trim().is_empty() {
-        "Annotation".into()
-    } else {
-        words
-    };
+    let base = format_body(&manifest);
+    let mut sections = vec![base];
+    if let Some(marks) = format_strokes_block(&manifest.strokes, &manifest.transcript.words) {
+        sections.push(marks);
+    }
+    if let Some(block) = format_context_block(&manifest.context) {
+        sections.push(block);
+    }
+    let text = sections.join("\n\n");
+    let thread_key = ThreadContextKey::from_page(
+        manifest.context.get(CTX_PAGE_URL).map(String::as_str),
+        manifest
+            .context
+            .get(CTX_TARGET_SELECTOR)
+            .map(String::as_str),
+        manifest.context.get(CTX_TARGET_SUMMARY).map(String::as_str),
+    );
     let first = manifest.keyframes.first().map(|frame| frame.file.as_str());
-    let image = [Some(manifest.contact_sheet.as_str()), first]
+    let multi_stroke_single_frame =
+        manifest.keyframes.len() == 1 && manifest.strokes.iter().filter(|s| !s.laser).count() >= 2;
+    let candidates = if multi_stroke_single_frame {
+        [first, Some(manifest.contact_sheet.as_str())]
+    } else {
+        [Some(manifest.contact_sheet.as_str()), first]
+    };
+    let crop = manifest
+        .autocrop
+        .as_ref()
+        .and_then(|info| info.crops.first())
+        .map(|c| c.rect(&manifest.target.frame));
+    let attachment = candidates
         .into_iter()
         .flatten()
-        .filter(|name| name.to_ascii_lowercase().ends_with(".png"))
+        .filter(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".png") || name.ends_with(".webp")
+        })
         .find_map(|name| {
             let file = File::open(path.join(name)).ok()?;
             let mut bytes = Vec::new();
@@ -25,8 +65,180 @@ pub(super) fn read(path: &Path) -> Result<(String, Attachment), Error> {
             if bytes.len() as u64 > max {
                 return None;
             }
-            super::image::attachment(super::image::Kind::Annotation, &bytes).ok()
+            let bytes = if name.to_ascii_lowercase().ends_with(".webp") {
+                scrawl_capture::contact_sheet::as_png(&bytes).ok()?
+            } else {
+                bytes
+            };
+            let upload_bytes = if multi_stroke_single_frame && first == Some(name) {
+                stamp_numbered_pins(&bytes, &manifest.strokes, crop).unwrap_or(bytes)
+            } else {
+                bytes
+            };
+            super::image::attachment(super::image::Kind::Annotation, &upload_bytes).ok()
         })
         .ok_or(Error::Image)?;
-    Ok((text, image))
+    Ok(BundlePayload {
+        text,
+        attachment,
+        thread_key,
+    })
+}
+
+fn stamp_numbered_pins(
+    bytes: &[u8],
+    strokes: &[Stroke],
+    crop: Option<[f32; 4]>,
+) -> Option<Vec<u8>> {
+    let mut frame = scrawl_capture::render::decode_png(std::io::Cursor::new(bytes)).ok()?;
+    scrawl_capture::render::stamp_stroke_pins(&mut frame, strokes, crop);
+    scrawl_capture::render::encode_png(&frame).ok()
+}
+
+/// Formats the same rich summary that Hex Paste writes (header, note, per-keyframe
+/// timeline, marks/pins, clicks, scene changes), stripping only local filesystem paths
+/// that remote Slippy cannot open.
+pub(super) fn format_body(manifest: &ScrawlBundle) -> String {
+    let has_rich_paste_info = !manifest.keyframes.is_empty()
+        || manifest
+            .note
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty())
+        || !manifest.events.is_empty()
+        || !manifest.marks.is_empty();
+    if !has_rich_paste_info {
+        let words = manifest.transcript.text.trim();
+        return if words.is_empty() {
+            "Annotation".to_owned()
+        } else {
+            words.to_owned()
+        };
+    }
+
+    let mut clean = manifest.clone();
+    clean.context.retain(|k, _| !k.starts_with("slippy."));
+    let raw = scrawl_capture::sketch::summary_markdown(&clean, Path::new("."));
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.starts_with("Open ") && line.contains("in that folder before changing anything") {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && let Some(stripped) = inner.strip_suffix(" · .")
+        {
+            out.push(format!("[{stripped}]"));
+            continue;
+        }
+        if line.starts_with("Cropped to: ")
+            && let Some((head, _)) = line.split_once(" (full frames in ")
+        {
+            out.push(head.to_owned());
+            continue;
+        }
+        out.push(line.to_owned());
+    }
+    let body = out.join("\n").trim().to_owned();
+    if body.is_empty() {
+        let words = manifest.transcript.text.trim();
+        if words.is_empty() {
+            "Annotation".to_owned()
+        } else {
+            words.to_owned()
+        }
+    } else {
+        body
+    }
+}
+
+pub(super) fn format_context_block(context: &BTreeMap<String, String>) -> Option<String> {
+    let page = context
+        .get(CTX_PAGE_URL)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let title = context
+        .get(CTX_PAGE_TITLE)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let rev = context
+        .get(CTX_SITE_REV)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let selector = context
+        .get(CTX_TARGET_SELECTOR)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let summary = context
+        .get(CTX_TARGET_SUMMARY)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
+    let mut lines = Vec::new();
+    if let Some(url) = page {
+        match rev {
+            Some(rev) => lines.push(format!("Page: {url} (v{rev})")),
+            None => lines.push(format!("Page: {url}")),
+        }
+    }
+    if let Some(title) = title {
+        lines.push(format!("Title: {title}"));
+    }
+    match (selector, summary) {
+        (Some(sel), Some(sum)) => lines.push(format!("Target: {sel} ({sum})")),
+        (Some(sel), None) => lines.push(format!("Target: {sel}")),
+        (None, Some(sum)) => lines.push(format!("Target: {sum}")),
+        (None, None) => {}
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(format!("Context:\n{}", lines.join("\n")))
+    }
+}
+
+fn format_mmss(ms: u64) -> String {
+    let secs = (ms + 500) / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+pub(super) fn format_strokes_block(strokes: &[Stroke], words: &[WordTiming]) -> Option<String> {
+    let active: Vec<&Stroke> = strokes.iter().filter(|s| !s.laser).collect();
+    if active.len() < 2 {
+        return None;
+    }
+    let mut boundaries = Vec::with_capacity(active.len().saturating_sub(1));
+    for pair in active.windows(2) {
+        let prev = pair[0];
+        let curr = pair[1];
+        let cut = if curr.t0 >= prev.t1 {
+            prev.t1.midpoint(curr.t0)
+        } else {
+            prev.t0
+                .midpoint(prev.t1)
+                .midpoint(curr.t0.midpoint(curr.t1))
+        };
+        boundaries.push(cut);
+    }
+    let mut lines = Vec::with_capacity(active.len() + 1);
+    lines.push("Marks (numbered in drawing order on the image):".to_owned());
+    for (idx, stroke) in active.iter().enumerate() {
+        let lo = if idx == 0 { 0 } else { boundaries[idx - 1] };
+        let hi = if idx + 1 == active.len() {
+            u64::MAX
+        } else {
+            boundaries[idx]
+        };
+        let phrase: Vec<&str> = words
+            .iter()
+            .filter(|w| w.t0 >= lo && w.t0 < hi)
+            .map(|w| w.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let time = format!("{}–{}", format_mmss(stroke.t0), format_mmss(stroke.t1));
+        if phrase.is_empty() {
+            lines.push(format!("#{} ({time})", idx + 1));
+        } else {
+            lines.push(format!("#{} ({time}): \"{}\"", idx + 1, phrase.join(" ")));
+        }
+    }
+    Some(lines.join("\n"))
 }

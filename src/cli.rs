@@ -45,6 +45,11 @@ pub(super) enum Command {
         #[arg(long)]
         device: Option<String>,
     },
+    #[command(hide = true)]
+    ChromeHost {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Run the headless local API service.
     #[command(hide = true)]
     Service {

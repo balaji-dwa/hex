@@ -193,11 +193,16 @@ impl Client<'_> {
         self.request(&task_path(ts)?, None)
     }
 
-    pub(super) fn reply(&self, ts: &str, text: &str) -> Result<Replied, Error> {
+    pub(super) fn reply(
+        &self,
+        ts: &str,
+        text: &str,
+        files: &[Attachment],
+    ) -> Result<Replied, Error> {
         let body = Reply {
             idempotency_key: idempotency_key()?,
             text: request_text(text)?,
-            files: &[],
+            files,
         };
         self.post(&format!("{}/messages", task_path(ts)?), &body)
     }

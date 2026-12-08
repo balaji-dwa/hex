@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::cache::DiskCache;
 use super::client::{Attachment, Client, Detail, Error, Listed, Origin, Role, Task};
+use super::thread_match::{RecentThreads, ThreadContextKey};
 use crate::team_auth::{AuthError, Client as AuthClient};
 
 const LIMIT: u8 = 100;
@@ -35,7 +36,14 @@ pub(crate) type FileKey = (String, String);
 /// Attachments' thumbnails: the bytes, or `None` when the fetch failed for
 /// good (not found, not an image, too large). Absent while it loads.
 pub(crate) type Images = HashMap<FileKey, Option<Arc<[u8]>>>;
-type Payload = Box<dyn FnOnce() -> Result<(Origin, String, Vec<Attachment>), Error> + Send>;
+pub(super) struct SubmitPayload {
+    pub origin: Origin,
+    pub text: String,
+    pub files: Vec<Attachment>,
+    pub thread_key: Option<ThreadContextKey>,
+}
+
+type Payload = Box<dyn FnOnce() -> Result<SubmitPayload, Error> + Send>;
 type Answer = Sender<Result<Task, Error>>;
 
 #[derive(Default)]
@@ -82,6 +90,8 @@ struct State {
     details: HashMap<String, Detail>,
     /// The attachment the preview shows, and its full bytes once loaded.
     preview: Option<(FileKey, Option<Arc<[u8]>>)>,
+    /// Recent annotation threads keyed by normalized site + target context.
+    recent_threads: RecentThreads,
 }
 
 #[derive(Default)]
@@ -131,6 +141,12 @@ enum Command {
 
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+fn deactivate() {
+    ACTIVE.store(false, Ordering::Release);
+    #[cfg(all(target_os = "macos", not(test)))]
+    super::stop_shared();
 }
 
 pub(crate) fn handle() -> Result<Handle, Error> {
@@ -187,8 +203,14 @@ pub(super) fn reconcile_with(
     {
         ACTIVE.store(true, Ordering::Release);
         match Worker::start(auth, member, pane, Arc::new(wake)) {
-            Ok(worker) => service.worker = Some(worker),
-            Err(_) => ACTIVE.store(false, Ordering::Release),
+            Ok(worker) => {
+                service.worker = Some(worker);
+                #[cfg(all(target_os = "macos", not(test)))]
+                let _ = thread::Builder::new()
+                    .name("hex-chrome-bridge-init".into())
+                    .spawn(super::start_shared);
+            }
+            Err(_) => deactivate(),
         }
     }
     if let Some(worker) = &service.worker {
@@ -201,7 +223,7 @@ pub(super) fn reconcile_with(
 
 impl Service {
     fn stop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
+        deactivate();
         if let Some(worker) = self.worker.take() {
             let shared = worker.handle.shared;
             shared.cancelled.store(true, Ordering::Release);
@@ -269,6 +291,21 @@ impl Handle {
     pub(super) fn submit(
         &self,
         prepare: impl FnOnce() -> Result<(Origin, String, Vec<Attachment>), Error> + Send + 'static,
+    ) -> Result<Receiver<Result<Task, Error>>, Error> {
+        self.submit_payload(move || {
+            let (origin, text, files) = prepare()?;
+            Ok(SubmitPayload {
+                origin,
+                text,
+                files,
+                thread_key: None,
+            })
+        })
+    }
+
+    pub(super) fn submit_payload(
+        &self,
+        prepare: impl FnOnce() -> Result<SubmitPayload, Error> + Send + 'static,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         let (sender, receiver) = mpsc::channel();
         self.send(Command::Submit(Box::new(prepare), sender))?;
@@ -537,18 +574,53 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 let started = Instant::now();
                 let mut sent = Vec::new();
                 let mut origin_kind = None;
-                let result = prepare().and_then(|(origin, text, files)| {
+                let mut continued_thread = false;
+                let result = prepare().and_then(|payload| {
+                    let SubmitPayload {
+                        origin,
+                        text,
+                        files,
+                        thread_key,
+                    } = payload;
                     origin_kind = Some(origin);
                     if shared.cancelled.load(Ordering::Acquire) {
                         return Err(Error::Unavailable);
                     }
-                    let created = client.create(origin, &text, &files)?;
+                    let matched_ts = thread_key.as_ref().and_then(|key| {
+                        let mut state = shared.state.lock().unwrap();
+                        let tasks = state.tasks.clone();
+                        state
+                            .recent_threads
+                            .match_thread(key, &tasks, Instant::now())
+                    });
+                    let task = if let Some(ts) = matched_ts {
+                        match client.reply(&ts, &text, &files) {
+                            Ok(replied) => {
+                                continued_thread = true;
+                                replied.task
+                            }
+                            Err(Error::Rejected(404 | 409)) => {
+                                shared.state.lock().unwrap().recent_threads.remove(&ts);
+                                client.create(origin, &text, &files)?.task
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        client.create(origin, &text, &files)?.task
+                    };
+                    if let Some(key) = thread_key.as_ref() {
+                        shared.state.lock().unwrap().recent_threads.record(
+                            key,
+                            task.ts.clone(),
+                            Instant::now(),
+                        );
+                    }
                     sent = files
                         .into_iter()
                         .filter(|file| file.mime_type.starts_with("image/"))
                         .map(|file| file.raw)
                         .collect();
-                    Ok(created.task)
+                    Ok(task)
                 });
                 let ms = started.elapsed().as_millis() as u64;
                 match &result {
@@ -558,6 +630,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                             target: "hex::slippy",
                             origin = ?origin_kind,
                             ts = %task.ts,
+                            continued = continued_thread,
                             images = sent.len(),
                             bytes,
                             ms,
@@ -584,11 +657,14 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 }
                 if !should_stop(shared) {
                     poll(shared, client, path, &mut cursor);
+                    if continued_thread {
+                        detail(shared, client, false);
+                    }
                 }
             }
             Command::Reply(ts, text, answer) => {
                 let started = Instant::now();
-                let result = client.reply(&ts, &text).map(|reply| reply.task);
+                let result = client.reply(&ts, &text, &[]).map(|reply| reply.task);
                 let ms = started.elapsed().as_millis() as u64;
                 match &result {
                     Ok(_) => tracing::info!(
@@ -762,7 +838,7 @@ fn report(shared: &Shared, error: Error) {
     let needs_reauth = matches!(error, Error::Auth(auth) if auth.requires_reauth());
     if needs_reauth {
         shared.reauth.store(true, Ordering::Release);
-        ACTIVE.store(false, Ordering::Release);
+        deactivate();
     }
     let mut should_log = needs_reauth;
     shared.update(|state| {
