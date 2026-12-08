@@ -1,8 +1,9 @@
 //! Live in-call meeting assistant client for Hex (macOS Dev lab).
 //! Talks to the configured Team sign-in backend (`Production` or `Local`):
-//! - `POST /api/hex/meetings/live/prep`
-//! - `POST /api/hex/meetings/live/{recordingId}/turn`
-//! - `GET  /api/hex/meetings/live/{recordingId}/events?after={seq}`
+//! - `POST /meetings/live/prep`
+//! - `POST /meetings/live/{recordingId}/turn`
+//! - `GET  /meetings/live/{recordingId}/events?after={seq}`
+//! - `POST /meetings/live/{recordingId}/feedback`
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -551,12 +552,7 @@ fn fetch_prep(title: &str, force_refresh: bool, cancelled: &AtomicBool) -> Optio
     })
     .ok()?;
     let mut response = client
-        .send_authorized(
-            &member,
-            "/api/hex/meetings/live/prep",
-            Some(&body),
-            cancelled,
-        )
+        .send_authorized(&member, "/meetings/live/prep", Some(&body), cancelled)
         .ok()?;
     if !response.status().is_success() {
         return None;
@@ -589,7 +585,7 @@ fn send_turn(
     let Ok(body) = serde_json::to_vec(&payload) else {
         return false;
     };
-    let path = format!("/api/hex/meetings/live/{recording_id}/turn");
+    let path = format!("/meetings/live/{recording_id}/turn");
     let mut response = match client.send_authorized(&member, &path, Some(&body), cancelled) {
         Ok(resp) => resp,
         Err(_) => {
@@ -641,10 +637,7 @@ fn poll_events(
     let Some(member) = resolve_member(&client, cancelled) else {
         return;
     };
-    let path = format!(
-        "/api/hex/meetings/live/{recording_id}/events?after={}",
-        *cursor
-    );
+    let path = format!("/meetings/live/{recording_id}/events?after={}", *cursor);
     let Ok(mut response) = client.send_authorized(&member, &path, None, cancelled) else {
         return;
     };
@@ -719,7 +712,7 @@ fn post_feedback(recording_id: &str, event_seq: u64, helpful: bool, cancelled: &
     let Ok(body) = serde_json::to_vec(&FeedbackRequestWire { event_seq, helpful }) else {
         return;
     };
-    let path = format!("/api/hex/meetings/live/{recording_id}/feedback");
+    let path = format!("/meetings/live/{recording_id}/feedback");
     let _ = client.send_authorized(&member, &path, Some(&body), cancelled);
 }
 
