@@ -307,6 +307,26 @@ impl Chunker {
             .then(|| self.chunk(self.chunk_start - self.overlap, self.end(), 0))
     }
 
+    /// Non-destructive lookback peek of up to `max_samples` (e.g. 3 s) at the
+    /// live edge of the buffer so the live assistant can query Jev once per
+    /// second without mutating finalized chunk boundaries.
+    pub(in crate::meeting) fn peek_tail(&self, max_samples: usize) -> Option<(usize, Chunk)> {
+        let end = self.end();
+        let min_live = RATE / 2;
+        if end < self.buffer_start + min_live {
+            return None;
+        }
+        let begin = end.saturating_sub(max_samples).max(self.buffer_start);
+        if end.saturating_sub(begin) < min_live {
+            return None;
+        }
+        let chunk = self.chunk(begin, end, 0);
+        if chunk.is_silent() {
+            return None;
+        }
+        Some((end, chunk))
+    }
+
     fn end(&self) -> usize {
         self.buffer_start + self.buffer.len()
     }
@@ -569,5 +589,27 @@ mod fast_live_tests {
             "fast_live chunker must emit a chunk within 6s on continuous speech"
         );
         assert!(fast_chunks[0].samples.len() <= LIVE_CHUNK_MAX);
+    }
+
+    #[test]
+    fn peek_tail_returns_3s_lookback_without_mutating_chunker() {
+        let mut fast = Chunker::new_fast_live(MeetingSource::Microphone);
+        let tone: Vec<f32> = (0..RATE * 4)
+            .map(|i| 0.25 * (i as f32 * 0.12).sin())
+            .collect();
+        let emitted = fast.push(&tone);
+        assert!(emitted.is_empty());
+        let (end_sample, peek) = fast
+            .peek_tail(RATE * 3)
+            .expect("4s of active speech yields a 3s lookback peek");
+        assert_eq!(end_sample, RATE * 4);
+        assert_eq!(peek.samples.len(), RATE * 3);
+        assert_eq!(peek.start, RATE);
+        // Pushing 2.5 more seconds still emits the normal chunk untouched.
+        let more: Vec<f32> = (0..RATE * 5 / 2)
+            .map(|i| 0.25 * (i as f32 * 0.12).sin())
+            .collect();
+        let after = fast.push(&more);
+        assert_eq!(after.len(), 1);
     }
 }

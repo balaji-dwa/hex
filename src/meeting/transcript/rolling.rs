@@ -38,6 +38,10 @@ type TestNamer =
 /// chunk queue is non-empty and catching up. Once `pending` drains, any dirty
 /// snapshot flushes immediately without waiting for this interval.
 pub(super) const SNAPSHOT_BACKLOG_INTERVAL: Duration = Duration::from_secs(2);
+/// Cadence and lookback window for the non-destructive live assistant peek:
+/// asks the backend once per second with a 3-second audio lookback.
+const LIVE_PEEK_INTERVAL: Duration = Duration::from_secs(1);
+const LIVE_PEEK_LOOKBACK: usize = RATE * 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PendingStep {
@@ -59,6 +63,8 @@ pub(super) struct RollingWorker<'a, M> {
     pub(super) model_failed: bool,
     floor_transitions: FloorTransitions,
     fast_live: bool,
+    last_peek_at: Option<Instant>,
+    last_peek_end: [usize; 2],
     microphone_shown_ms: u64,
     names: LiveNames,
     view_cache: RollingViewCache,
@@ -87,6 +93,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
         Self::with_floor_transitions(directory, model, names, FloorTransitions::default())
     }
 
+    #[cfg(test)]
     pub(super) fn with_floor_transitions(
         directory: &'a Path,
         model: M,
@@ -112,6 +119,8 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             model_failed: false,
             floor_transitions,
             fast_live,
+            last_peek_at: None,
+            last_peek_end: [0, 0],
             microphone_shown_ms: 0,
             names,
             view_cache: RollingViewCache::default(),
@@ -198,6 +207,55 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
     pub(super) fn flush_if_dirty(&mut self, now: Instant) {
         if self.snapshot_dirty {
             self.write_snapshot_at(now);
+        }
+    }
+
+    /// Runs a 1 Hz non-destructive 3-second lookback transcription on the live
+    /// unchunked audio edge so the live assistant can query Jev once per second
+    /// and optimistically launch, steer, or cancel tasks mid-utterance.
+    pub(super) fn peek_live_lookback(&mut self, now: Instant) {
+        if !self.fast_live || !self.pending.is_empty() || self.model_failed {
+            return;
+        }
+        if self
+            .last_peek_at
+            .is_some_and(|last| now.saturating_duration_since(last) < LIVE_PEEK_INTERVAL)
+        {
+            return;
+        }
+        // Check microphone first, then system audio.
+        for idx in [1_usize, 0_usize] {
+            let Some(track) = self.tracks[idx].as_ref() else {
+                continue;
+            };
+            if track.failed {
+                continue;
+            }
+            let Some((end_sample, chunk)) = track.chunker.peek_tail(LIVE_PEEK_LOOKBACK) else {
+                continue;
+            };
+            if end_sample <= self.last_peek_end[idx] + RATE / 2 {
+                continue;
+            }
+            self.last_peek_at = Some(now);
+            self.last_peek_end[idx] = end_sample;
+            let source = track.transcript.source;
+            let start_ms = samples_ms(track.base + chunk.start);
+            let end_ms = samples_ms(track.base + chunk.start + chunk.samples.len());
+            if let Ok(Chunked::Done(spoken)) = self.model.transcribe_chunk(&chunk) {
+                let text = spoken
+                    .transcript
+                    .segments
+                    .iter()
+                    .map(|s| s.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.is_empty() {
+                    crate::slippy::meetings::live::push_provisional(source, start_ms, end_ms, text);
+                }
+            }
+            break;
         }
     }
 
@@ -385,6 +443,11 @@ pub(super) fn run_rolling(
             continue;
         }
         worker.flush_if_dirty(Instant::now());
+        if !crate::desktop::process_exit::quitting()
+            && !crate::transcription::engine::dictation_busy()
+        {
+            worker.peek_live_lookback(Instant::now());
+        }
         match receiver.recv_timeout(Duration::from_millis(200)) {
             Ok(packet) => worker.ingest(incomplete, packet),
             Err(RecvTimeoutError::Timeout) => {}

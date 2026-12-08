@@ -132,6 +132,8 @@ struct TurnRequestWire {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     turns: Vec<TurnWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    provisional: Option<TurnWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ask: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prep: Option<PrepSheet>,
@@ -160,6 +162,7 @@ struct FeedbackRequestWire {
 
 enum Command {
     Entries(Arc<[TranscriptEntry]>),
+    Provisional(TurnWire),
     Ask(String),
     CancelTask(String),
     Feedback(u64, bool),
@@ -263,6 +266,28 @@ pub(crate) fn push_entries(local_id: &str, entries: Arc<[TranscriptEntry]>) {
     }
 }
 
+/// Pushes a non-destructive 3-second lookback provisional speech snippet once
+/// per second so Jev can optimistically extract, steer, or cancel live tasks.
+pub(crate) fn push_provisional(source: MeetingSource, start_ms: u64, end_ms: u64, text: String) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let speaker = match source {
+            MeetingSource::Microphone => "You".to_owned(),
+            MeetingSource::System => "Remote".to_owned(),
+        };
+        let _ = session.tx.send(Command::Provisional(TurnWire {
+            id: format!("p-{end_ms}"),
+            start_ms,
+            end_ms,
+            speaker,
+            text: trimmed.to_owned(),
+        }));
+    }
+}
+
 pub(crate) fn ask(question: String) {
     let trimmed = question.trim().to_owned();
     if trimmed.is_empty() {
@@ -323,6 +348,7 @@ fn run_worker(
     cancelled: Arc<AtomicBool>,
 ) {
     let mut sent_turns: usize = 0;
+    let mut last_provisional: String = String::new();
     let mut cursor: u64 = 0;
     let mut seen_seqs: HashSet<u64> = HashSet::new();
     let mut prep_sent = false;
@@ -383,6 +409,7 @@ fn run_worker(
                     &recording_id,
                     TurnRequestWire {
                         turns: delta,
+                        provisional: None,
                         ask: None,
                         prep,
                         cancel_task_id: None,
@@ -399,6 +426,35 @@ fn run_worker(
                     }
                 }
             }
+            Ok(Command::Provisional(turn)) => {
+                if turn.text == last_provisional {
+                    continue;
+                }
+                last_provisional = turn.text.clone();
+                let prep = if !prep_sent {
+                    current_prep.clone()
+                } else {
+                    None
+                };
+                if send_turn(
+                    &recording_id,
+                    TurnRequestWire {
+                        turns: Vec::new(),
+                        provisional: Some(turn),
+                        ask: None,
+                        prep,
+                        cancel_task_id: None,
+                        sent_at_ms: Some(now_ms()),
+                        recording_started_ms: Some(recording_started_ms),
+                    },
+                    &mut cursor,
+                    &mut seen_seqs,
+                    &cancelled,
+                ) && current_prep.is_some()
+                {
+                    prep_sent = true;
+                }
+            }
             Ok(Command::Ask(question)) => {
                 let prep = if !prep_sent {
                     current_prep.clone()
@@ -409,6 +465,7 @@ fn run_worker(
                     &recording_id,
                     TurnRequestWire {
                         turns: Vec::new(),
+                        provisional: None,
                         ask: Some(question),
                         prep,
                         cancel_task_id: None,
@@ -431,6 +488,7 @@ fn run_worker(
                     &recording_id,
                     TurnRequestWire {
                         turns: Vec::new(),
+                        provisional: None,
                         ask: None,
                         prep: None,
                         cancel_task_id: Some(task_id),
