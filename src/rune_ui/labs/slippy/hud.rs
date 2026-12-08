@@ -36,19 +36,29 @@ pub(crate) fn is_active() -> bool {
     crate::labs::fn_slippy_enabled() && slippy::active()
 }
 
+pub(crate) fn chord_active() -> bool {
+    is_active() && gesture(|machine| machine.chord_active())
+}
+
 pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
-    let (disposition, present, rearm) = gesture(|machine| {
+    let (disposition, present, rearm, cancel_dictation) = gesture(|machine| {
         if !is_active() {
-            return (TapDisposition::Pass, false, false);
+            return (TapDisposition::Pass, false, false, false);
         }
+        let was_chord = machine.chord_active();
         let deadline = machine.deadline();
         let (disposition, action) = machine.event(event);
+        let now_chord = machine.chord_active();
         (
             disposition,
             action.is_some(),
             deadline != machine.deadline(),
+            !was_chord && now_chord,
         )
     });
+    if cancel_dictation {
+        crate::recognition::cancel_shortcut_dictation();
+    }
     if present {
         present_gesture();
     }

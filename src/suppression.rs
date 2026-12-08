@@ -478,6 +478,9 @@ fn option_alone_with(flags: u64, mut key_down: impl FnMut(u16) -> bool) -> bool 
 
 /// Read-only observation: true only while Option is held by itself.
 pub(crate) fn option_alone_held_now() -> bool {
+    if crate::rune_ui::labs::slippy::hud::chord_active() {
+        return false;
+    }
     // SAFETY: a read-only CoreGraphics state query.
     let flags = unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) };
     option_alone_with(flags, input_is_held)

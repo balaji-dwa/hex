@@ -677,12 +677,13 @@ pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
         physical_keys::snapshot(),
     );
     let at = Instant::now();
+    let option_down = flags & OPTION_KEY_MASK != 0;
     let fn_down = flags & FUNCTION_KEY_MASK != 0;
-    let other_mods =
-        flags & (SHIFT_KEY_MASK | CONTROL_KEY_MASK | OPTION_KEY_MASK | COMMAND_KEY_MASK) != 0;
+    let other_mods = flags & (SHIFT_KEY_MASK | CONTROL_KEY_MASK | COMMAND_KEY_MASK) != 0;
     let event = if event_type == EVENT_FLAGS_CHANGED {
         TapEvent::Flags {
             at,
+            option_down,
             fn_down,
             other_mods,
         }
@@ -694,6 +695,7 @@ pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
             down: event_type == EVENT_KEY_DOWN,
             // SAFETY: same keyboard event.
             repeat: unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0,
+            option_down,
             fn_down,
             other_mods,
         }

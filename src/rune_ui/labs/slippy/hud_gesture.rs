@@ -1,9 +1,8 @@
-//! Fn-only gestures. The caller supplies the clock and applies native actions.
+//! Option+Fn gestures. The caller supplies the clock and applies native actions.
 
 use std::time::{Duration, Instant};
 
 pub(super) const HOLD_THRESHOLD: Duration = Duration::from_millis(180);
-pub(super) const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(320);
 pub(super) const GLOBE_KEY_CODE: u16 = 179;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,15 +23,20 @@ pub(crate) enum HudAction {
 pub(crate) enum TapEvent {
     Flags {
         at: Instant,
+        option_down: bool,
         fn_down: bool,
         other_mods: bool,
     },
-    #[allow(dead_code, reason = "only the key code affects an Fn gesture")]
+    #[allow(
+        dead_code,
+        reason = "only the key code and option state affect an Option+Fn gesture"
+    )]
     Key {
         at: Instant,
         code: u16,
         down: bool,
         repeat: bool,
+        option_down: bool,
         fn_down: bool,
         other_mods: bool,
     },
@@ -49,7 +53,6 @@ enum Gesture {
     #[default]
     Idle,
     Pending(Instant),
-    PendingDoubleTap(Instant),
     Holding,
     UntilRelease,
 }
@@ -57,6 +60,7 @@ enum Gesture {
 pub(crate) struct HudGestureMachine {
     mode: HudMode,
     gesture: Gesture,
+    option_down: bool,
     fn_down: bool,
 }
 
@@ -71,6 +75,7 @@ impl HudGestureMachine {
         Self {
             mode: HudMode::Hidden,
             gesture: Gesture::Idle,
+            option_down: false,
             fn_down: false,
         }
     }
@@ -79,10 +84,14 @@ impl HudGestureMachine {
         self.mode
     }
 
+    pub(super) fn chord_active(&self) -> bool {
+        (self.option_down && self.fn_down)
+            || matches!(self.gesture, Gesture::Pending(_) | Gesture::Holding)
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         match self.gesture {
             Gesture::Pending(at) if self.mode == HudMode::Hidden => Some(at + HOLD_THRESHOLD),
-            Gesture::PendingDoubleTap(until) => Some(until),
             _ => None,
         }
     }
@@ -91,37 +100,46 @@ impl HudGestureMachine {
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return None;
         }
-        if matches!(self.gesture, Gesture::Pending(_)) {
-            self.gesture = Gesture::Holding;
-            self.mode = HudMode::Peeking;
-            Some(HudAction::ShowPeek)
-        } else {
-            self.gesture = Gesture::Idle;
-            None
-        }
+        self.gesture = Gesture::Holding;
+        self.mode = HudMode::Peeking;
+        Some(HudAction::ShowPeek)
     }
 
     pub(super) fn event(&mut self, event: TapEvent) -> (TapDisposition, Option<HudAction>) {
         match event {
             TapEvent::Key {
                 code: GLOBE_KEY_CODE,
+                option_down,
                 ..
-            } => (TapDisposition::Swallow, None),
-            // Key events can carry stale SecondaryFn metadata. Only flags
-            // events establish a new press, and every other key breaks it.
+            } => {
+                if self.option_down || option_down {
+                    (TapDisposition::Swallow, None)
+                } else {
+                    (TapDisposition::Pass, None)
+                }
+            }
+            // Key events can carry stale SecondaryFn metadata (e.g. Option+Arrow).
+            // Only flags events arm the chord, and every non-Globe key cancels it.
             TapEvent::Key { .. } => (TapDisposition::Pass, self.cancel()),
             TapEvent::Flags {
                 at,
+                option_down,
                 fn_down,
                 other_mods,
             } => {
-                let changed = self.fn_down != fn_down;
+                let was_chord = self.option_down && self.fn_down;
+                self.option_down = option_down;
                 self.fn_down = fn_down;
+                let now_chord = option_down && fn_down;
                 let action = if other_mods {
                     self.cancel()
-                } else if changed && fn_down {
+                } else if !option_down && !fn_down {
+                    let action = if was_chord { self.release(at) } else { None };
+                    self.gesture = Gesture::Idle;
+                    action
+                } else if !was_chord && now_chord {
                     self.press(at)
-                } else if changed {
+                } else if was_chord && !now_chord {
                     self.release(at)
                 } else {
                     None
@@ -132,15 +150,6 @@ impl HudGestureMachine {
     }
 
     fn press(&mut self, at: Instant) -> Option<HudAction> {
-        if matches!(self.gesture, Gesture::PendingDoubleTap(until) if at < until) {
-            self.gesture = Gesture::UntilRelease;
-            if self.mode == HudMode::Interactive {
-                self.mode = HudMode::Hidden;
-                return Some(HudAction::Hide);
-            }
-            self.mode = HudMode::Interactive;
-            return Some(HudAction::ShowInteractive);
-        }
         if !matches!(self.gesture, Gesture::UntilRelease) {
             self.gesture = Gesture::Pending(at);
         }
@@ -148,10 +157,20 @@ impl HudGestureMachine {
     }
 
     fn release(&mut self, at: Instant) -> Option<HudAction> {
-        match std::mem::take(&mut self.gesture) {
+        let next_idle = if self.option_down || self.fn_down {
+            Gesture::UntilRelease
+        } else {
+            Gesture::Idle
+        };
+        match std::mem::replace(&mut self.gesture, next_idle) {
             Gesture::Pending(pressed) if at.duration_since(pressed) < HOLD_THRESHOLD => {
-                self.gesture = Gesture::PendingDoubleTap(at + DOUBLE_TAP_WINDOW);
-                None
+                if self.mode == HudMode::Interactive {
+                    self.mode = HudMode::Hidden;
+                    Some(HudAction::Hide)
+                } else {
+                    self.mode = HudMode::Interactive;
+                    Some(HudAction::ShowInteractive)
+                }
             }
             Gesture::Holding => {
                 self.mode = HudMode::Hidden;
@@ -162,12 +181,13 @@ impl HudGestureMachine {
     }
 
     pub(super) fn interrupt(&mut self) -> Option<HudAction> {
+        self.option_down = false;
         self.fn_down = false;
         self.cancel()
     }
 
     fn cancel(&mut self) -> Option<HudAction> {
-        self.gesture = if self.fn_down {
+        self.gesture = if self.option_down || self.fn_down {
             Gesture::UntilRelease
         } else {
             Gesture::Idle
@@ -194,139 +214,199 @@ impl HudGestureMachine {
 mod tests {
     use super::*;
 
-    fn flags(at: Instant, fn_down: bool) -> TapEvent {
+    fn flags(at: Instant, option_down: bool, fn_down: bool) -> TapEvent {
         TapEvent::Flags {
             at,
+            option_down,
             fn_down,
             other_mods: false,
         }
     }
 
-    fn tap(machine: &mut HudGestureMachine, at: Instant) -> Option<HudAction> {
-        let (_, action) = machine.event(flags(at, true));
+    fn tap_chord(
+        machine: &mut HudGestureMachine,
+        at: Instant,
+        fn_first: bool,
+    ) -> Option<HudAction> {
+        if fn_first {
+            assert_eq!(machine.event(flags(at, false, true)).1, None);
+        } else {
+            assert_eq!(machine.event(flags(at, true, false)).1, None);
+        }
         assert_eq!(
             machine
-                .event(flags(at + Duration::from_millis(40), false))
+                .event(flags(at + Duration::from_millis(20), true, true))
                 .1,
             None
         );
-        action
+        let first_release = machine
+            .event(flags(at + Duration::from_millis(60), !fn_first, fn_first))
+            .1;
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(80), false, false))
+                .1,
+            None
+        );
+        first_release
     }
 
     #[test]
-    fn hold_peeks_until_fn_is_released() {
+    fn hold_option_fn_peeks_until_either_key_is_released() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        assert_eq!(machine.event(flags(at, true)), (TapDisposition::Pass, None));
-        assert_eq!(machine.deadline(), Some(at + HOLD_THRESHOLD));
+        assert_eq!(machine.event(flags(at, true, false)).1, None);
+        assert_eq!(machine.deadline(), None);
+        let chord_at = at + Duration::from_millis(20);
         assert_eq!(
-            machine.tick(at + HOLD_THRESHOLD - Duration::from_millis(1)),
+            machine.event(flags(chord_at, true, true)),
+            (TapDisposition::Pass, None)
+        );
+        assert!(machine.chord_active());
+        assert_eq!(machine.deadline(), Some(chord_at + HOLD_THRESHOLD));
+        assert_eq!(
+            machine.tick(chord_at + HOLD_THRESHOLD - Duration::from_millis(1)),
             None
         );
-        assert_eq!(machine.tick(at + HOLD_THRESHOLD), Some(HudAction::ShowPeek));
+        assert_eq!(
+            machine.tick(chord_at + HOLD_THRESHOLD),
+            Some(HudAction::ShowPeek)
+        );
         assert_eq!(machine.mode(), HudMode::Peeking);
         assert_eq!(
             machine
-                .event(flags(at + Duration::from_millis(500), false))
+                .event(flags(chord_at + Duration::from_millis(500), true, false))
                 .1,
             Some(HudAction::Hide)
         );
-    }
-
-    #[test]
-    fn double_tap_opens_and_a_second_double_tap_closes() {
-        let at = Instant::now();
-        let mut machine = HudGestureMachine::default();
-        assert_eq!(tap(&mut machine, at), None);
-        let second = at + Duration::from_millis(200);
-        assert_eq!(
-            machine.event(flags(second, true)).1,
-            Some(HudAction::ShowInteractive)
-        );
-        assert_eq!(machine.mode(), HudMode::Interactive);
-        assert_eq!(machine.tick(second + HOLD_THRESHOLD), None);
+        assert_eq!(machine.mode(), HudMode::Hidden);
         assert_eq!(
             machine
-                .event(flags(second + Duration::from_millis(240), false))
+                .event(flags(chord_at + Duration::from_millis(530), false, false))
                 .1,
             None
         );
-        let later = second + Duration::from_secs(1);
-        assert_eq!(tap(&mut machine, later), None);
+    }
+
+    #[test]
+    fn single_option_fn_tap_toggles_interactive_in_either_press_order() {
+        let at = Instant::now();
+        let mut machine = HudGestureMachine::default();
         assert_eq!(
-            tap(&mut machine, later + Duration::from_millis(200)),
+            tap_chord(&mut machine, at, false),
+            Some(HudAction::ShowInteractive)
+        );
+        assert_eq!(machine.mode(), HudMode::Interactive);
+        assert_eq!(
+            tap_chord(&mut machine, at + Duration::from_millis(400), true),
             Some(HudAction::Hide)
         );
         assert_eq!(machine.mode(), HudMode::Hidden);
     }
 
     #[test]
-    fn lone_tap_expires_without_opening() {
+    fn bare_fn_or_bare_option_never_opens_hud() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        tap(&mut machine, at);
-        let deadline = machine.deadline().unwrap();
-        assert_eq!(machine.tick(deadline), None);
-        assert_eq!(machine.deadline(), None);
+        assert_eq!(machine.event(flags(at, false, true)).1, None);
+        assert_eq!(machine.tick(at + Duration::from_secs(1)), None);
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_secs(1), false, false))
+                .1,
+            None
+        );
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_secs(2), true, false))
+                .1,
+            None
+        );
+        assert_eq!(machine.tick(at + Duration::from_secs(3)), None);
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_secs(3), false, false))
+                .1,
+            None
+        );
         assert_eq!(machine.mode(), HudMode::Hidden);
     }
 
     #[test]
-    fn arrows_and_function_keys_pass_and_cancel_both_pending_gestures() {
-        for (code, after_tap) in [(123, false), (122, true)] {
-            let at = Instant::now();
-            let mut machine = HudGestureMachine::default();
-            if after_tap {
-                tap(&mut machine, at);
-            } else {
-                machine.event(flags(at, true));
-            }
-            assert_eq!(
-                machine.event(TapEvent::Key {
-                    at: at + Duration::from_millis(80),
-                    code,
-                    down: true,
-                    repeat: false,
-                    fn_down: !after_tap,
-                    other_mods: false,
-                }),
-                (TapDisposition::Pass, None),
-            );
-            assert_eq!(
-                machine
-                    .event(flags(at + Duration::from_millis(100), false))
-                    .1,
-                None
-            );
-            assert_eq!(machine.tick(at + HOLD_THRESHOLD), None);
-            assert_eq!(tap(&mut machine, at + Duration::from_millis(200)), None);
-        }
+    fn arrows_and_other_keys_pass_and_cancel_pending_chord() {
+        let at = Instant::now();
+        let mut machine = HudGestureMachine::default();
+        machine.event(flags(at, true, true));
+        assert_eq!(
+            machine.event(TapEvent::Key {
+                at: at + Duration::from_millis(40),
+                code: 123,
+                down: true,
+                repeat: false,
+                option_down: true,
+                fn_down: true,
+                other_mods: false,
+            }),
+            (TapDisposition::Pass, None),
+        );
+        assert_eq!(machine.tick(at + HOLD_THRESHOLD), None);
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(80), true, false))
+                .1,
+            None
+        );
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(100), false, false))
+                .1,
+            None
+        );
+        assert_eq!(machine.mode(), HudMode::Hidden);
     }
 
     #[test]
-    fn other_modifier_cancels_without_arming_on_its_release() {
+    fn other_modifier_cancels_chord_until_release() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        machine.event(flags(at, true));
+        machine.event(flags(at, true, true));
         assert_eq!(
             machine.event(TapEvent::Flags {
                 at: at + Duration::from_millis(40),
+                option_down: true,
                 fn_down: true,
                 other_mods: true,
             }),
             (TapDisposition::Pass, None),
         );
-        machine.event(flags(at + Duration::from_millis(80), true));
+        machine.event(flags(at + Duration::from_millis(80), true, true));
         assert_eq!(machine.tick(at + HOLD_THRESHOLD), None);
-        assert_eq!(machine.event(flags(at + HOLD_THRESHOLD, false)).1, None);
-        assert_eq!(machine.deadline(), None);
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(100), false, false))
+                .1,
+            None
+        );
+        assert_eq!(machine.mode(), HudMode::Hidden);
     }
 
     #[test]
-    fn globe_press_repeat_and_release_are_swallowed() {
+    fn globe_key_is_swallowed_only_while_option_is_held() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        machine.event(flags(at, true));
+        assert_eq!(
+            machine.event(TapEvent::Key {
+                at,
+                code: GLOBE_KEY_CODE,
+                down: true,
+                repeat: false,
+                option_down: false,
+                fn_down: true,
+                other_mods: false,
+            }),
+            (TapDisposition::Pass, None),
+        );
+        machine.event(flags(at, true, true));
         for (down, repeat) in [(true, false), (true, true), (false, false)] {
             assert_eq!(
                 machine.event(TapEvent::Key {
@@ -334,8 +414,9 @@ mod tests {
                     code: GLOBE_KEY_CODE,
                     down,
                     repeat,
+                    option_down: true,
                     fn_down: true,
-                    other_mods: true,
+                    other_mods: false,
                 }),
                 (TapDisposition::Swallow, None),
             );
@@ -344,44 +425,35 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_hides_peek_and_waits_for_a_fresh_press() {
+    fn interrupt_hides_peek_and_recovers_for_next_tap() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        machine.event(flags(at, true));
+        machine.event(flags(at, true, true));
         machine.tick(at + HOLD_THRESHOLD);
         assert_eq!(machine.interrupt(), Some(HudAction::Hide));
-        machine.event(flags(at + Duration::from_millis(200), false));
-        assert_eq!(tap(&mut machine, at + Duration::from_millis(240)), None);
         assert_eq!(
-            tap(&mut machine, at + Duration::from_millis(360)),
+            tap_chord(&mut machine, at + Duration::from_millis(400), false),
             Some(HudAction::ShowInteractive)
         );
         assert_eq!(machine.interrupt(), None);
     }
 
     #[test]
-    fn interrupt_recovers_when_the_release_was_lost() {
-        let at = Instant::now();
-        let mut machine = HudGestureMachine::new();
-        machine.event(flags(at, true));
-        machine.interrupt();
-        assert_eq!(tap(&mut machine, at + Duration::from_millis(500)), None);
-        assert_eq!(
-            tap(&mut machine, at + Duration::from_millis(700)),
-            Some(HudAction::ShowInteractive)
-        );
-    }
-
-    #[test]
     fn promoting_a_peek_consumes_the_hold_release() {
         let at = Instant::now();
         let mut machine = HudGestureMachine::default();
-        machine.event(flags(at, true));
+        machine.event(flags(at, true, true));
         machine.tick(at + HOLD_THRESHOLD);
         machine.promote();
         assert_eq!(
             machine
-                .event(flags(at + Duration::from_millis(230), false))
+                .event(flags(at + Duration::from_millis(230), true, false))
+                .1,
+            None
+        );
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(260), false, false))
                 .1,
             None
         );

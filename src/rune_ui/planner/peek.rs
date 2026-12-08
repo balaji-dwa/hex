@@ -114,12 +114,15 @@ impl OptionTapDetector {
         defer_for_double_tap: bool,
     ) -> bool {
         use crate::app_settings::{
-            COMMAND_KEY_MASK, CONTROL_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+            COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
         };
         use crate::suppression::InputEvent;
 
-        const RELEVANT_MODS: u64 =
-            OPTION_KEY_MASK | SHIFT_KEY_MASK | COMMAND_KEY_MASK | CONTROL_KEY_MASK;
+        const RELEVANT_MODS: u64 = OPTION_KEY_MASK
+            | FUNCTION_KEY_MASK
+            | SHIFT_KEY_MASK
+            | COMMAND_KEY_MASK
+            | CONTROL_KEY_MASK;
 
         match event {
             InputEvent::Flags(flags) => {
