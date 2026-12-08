@@ -132,6 +132,8 @@ struct TurnRequestWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     ask: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    heartbeat_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     prep: Option<PrepSheet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_task_id: Option<String>,
@@ -144,8 +146,13 @@ struct TurnRequestWire {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PrepRequestWire {
+    recording_id: String,
     title: String,
     attendees: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     occurrence_start_ms: Option<u64>,
     force_refresh: bool,
@@ -171,6 +178,7 @@ enum Command {
 
 struct Session {
     local_id: String,
+    recording_id: String,
     tx: Sender<Command>,
     cancelled: Arc<AtomicBool>,
 }
@@ -204,6 +212,8 @@ pub(crate) fn start(
     title: String,
     attendees: Vec<String>,
     occurrence_start_ms: Option<u64>,
+    uid_hash: Option<String>,
+    call_hash: Option<String>,
 ) {
     stop();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -225,6 +235,7 @@ pub(crate) fn start(
     }
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Session {
         local_id,
+        recording_id: recording_id.clone(),
         tx,
         cancelled,
     });
@@ -234,11 +245,15 @@ pub(crate) fn start(
         .name("hex-live-meeting".into())
         .spawn(move || {
             run_worker(
-                recording_id,
-                recording_started_ms,
-                title,
-                attendees,
-                occurrence_start_ms,
+                LiveSessionMeta {
+                    recording_id,
+                    recording_started_ms,
+                    title,
+                    attendees,
+                    occurrence_start_ms,
+                    uid_hash,
+                    call_hash,
+                },
                 rx,
                 worker_cancelled,
             )
@@ -249,6 +264,10 @@ pub(crate) fn stop() {
     if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take() {
         session.cancelled.store(true, Ordering::Release);
         let _ = session.tx.send(Command::Stop);
+        let rec_id = session.recording_id;
+        let _ = std::thread::Builder::new()
+            .name("hex-live-end".into())
+            .spawn(move || post_end(&rec_id));
     }
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     wake();
@@ -346,31 +365,36 @@ fn resolve_member(client: &Client, cancelled: &AtomicBool) -> Option<String> {
     None
 }
 
-fn run_worker(
+struct LiveSessionMeta {
     recording_id: String,
     recording_started_ms: u64,
-    mut title: String,
+    title: String,
     attendees: Vec<String>,
     occurrence_start_ms: Option<u64>,
-    rx: mpsc::Receiver<Command>,
-    cancelled: Arc<AtomicBool>,
-) {
+    uid_hash: Option<String>,
+    call_hash: Option<String>,
+}
+
+const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
+
+fn run_worker(mut meta: LiveSessionMeta, rx: mpsc::Receiver<Command>, cancelled: Arc<AtomicBool>) {
     let mut sent_turns: usize = 0;
     let mut last_provisional: String = String::new();
     let mut cursor: u64 = 0;
     let mut seen_seqs: HashSet<u64> = HashSet::new();
     let mut prep_sent = false;
     let mut current_prep: Option<PrepSheet> = None;
+    let mut last_heartbeat_ms = now_ms();
 
-    // Read the server-generated pre-call brief when the call goes live.
-    if let Some(prep) = fetch_prep(&title, &attendees, occurrence_start_ms, false, &cancelled) {
+    // Read the server-generated pre-call brief (or debrief context) when the call goes live.
+    if let Some(prep) = fetch_prep(&meta, false, &cancelled) {
         current_prep = Some(prep.clone());
-        update_state(&recording_id, |snap| {
+        update_state(&meta.recording_id, |snap| {
             snap.prep = Some(prep);
             snap.prep_loading = false;
         });
     } else {
-        update_state(&recording_id, |snap| {
+        update_state(&meta.recording_id, |snap| {
             snap.prep_loading = false;
         });
     }
@@ -382,19 +406,19 @@ fn run_worker(
         match rx.recv_timeout(POLL_INTERVAL) {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Retitle(next)) => {
-                title = next;
+                meta.title = next;
             }
             Ok(Command::RefreshPrep) => {
-                let fetched = fetch_prep(&title, &attendees, occurrence_start_ms, true, &cancelled);
+                let fetched = fetch_prep(&meta, true, &cancelled);
                 if let Some(prep) = fetched {
                     current_prep = Some(prep.clone());
                     prep_sent = false;
-                    update_state(&recording_id, |snap| {
+                    update_state(&meta.recording_id, |snap| {
                         snap.prep = Some(prep);
                         snap.prep_loading = false;
                     });
                 } else {
-                    update_state(&recording_id, |snap| {
+                    update_state(&meta.recording_id, |snap| {
                         snap.prep_loading = false;
                     });
                 }
@@ -414,21 +438,23 @@ fn run_worker(
                     None
                 };
                 if send_turn(
-                    &recording_id,
+                    &meta.recording_id,
                     TurnRequestWire {
                         turns: delta,
                         provisional: None,
                         ask: None,
+                        heartbeat_only: None,
                         prep,
                         cancel_task_id: None,
                         sent_at_ms: Some(now_ms()),
-                        recording_started_ms: Some(recording_started_ms),
+                        recording_started_ms: Some(meta.recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
                 ) {
                     sent_turns = entries.len();
+                    last_heartbeat_ms = now_ms();
                     if current_prep.is_some() {
                         prep_sent = true;
                     }
@@ -445,22 +471,25 @@ fn run_worker(
                     None
                 };
                 if send_turn(
-                    &recording_id,
+                    &meta.recording_id,
                     TurnRequestWire {
                         turns: Vec::new(),
                         provisional: Some(turn),
                         ask: None,
+                        heartbeat_only: None,
                         prep,
                         cancel_task_id: None,
                         sent_at_ms: Some(now_ms()),
-                        recording_started_ms: Some(recording_started_ms),
+                        recording_started_ms: Some(meta.recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                ) && current_prep.is_some()
-                {
-                    prep_sent = true;
+                ) {
+                    last_heartbeat_ms = now_ms();
+                    if current_prep.is_some() {
+                        prep_sent = true;
+                    }
                 }
             }
             Ok(Command::Ask(question)) => {
@@ -470,38 +499,43 @@ fn run_worker(
                     None
                 };
                 let ok = send_turn(
-                    &recording_id,
+                    &meta.recording_id,
                     TurnRequestWire {
                         turns: Vec::new(),
                         provisional: None,
                         ask: Some(question),
+                        heartbeat_only: None,
                         prep,
                         cancel_task_id: None,
                         sent_at_ms: Some(now_ms()),
-                        recording_started_ms: Some(recording_started_ms),
+                        recording_started_ms: Some(meta.recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
                 );
-                if ok && current_prep.is_some() {
-                    prep_sent = true;
+                if ok {
+                    last_heartbeat_ms = now_ms();
+                    if current_prep.is_some() {
+                        prep_sent = true;
+                    }
                 }
-                update_state(&recording_id, |snap| {
+                update_state(&meta.recording_id, |snap| {
                     snap.asking = false;
                 });
             }
             Ok(Command::CancelTask(task_id)) => {
                 let _ = send_turn(
-                    &recording_id,
+                    &meta.recording_id,
                     TurnRequestWire {
                         turns: Vec::new(),
                         provisional: None,
                         ask: None,
+                        heartbeat_only: None,
                         prep: None,
                         cancel_task_id: Some(task_id),
                         sent_at_ms: Some(now_ms()),
-                        recording_started_ms: Some(recording_started_ms),
+                        recording_started_ms: Some(meta.recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
@@ -509,10 +543,30 @@ fn run_worker(
                 );
             }
             Ok(Command::Feedback(event_seq, helpful)) => {
-                post_feedback(&recording_id, event_seq, helpful, &cancelled);
+                post_feedback(&meta.recording_id, event_seq, helpful, &cancelled);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                poll_events(&recording_id, &mut cursor, &mut seen_seqs, &cancelled);
+                poll_events(&meta.recording_id, &mut cursor, &mut seen_seqs, &cancelled);
+                if now_ms().saturating_sub(last_heartbeat_ms) >= HEARTBEAT_INTERVAL_MS
+                    && send_turn(
+                        &meta.recording_id,
+                        TurnRequestWire {
+                            turns: Vec::new(),
+                            provisional: None,
+                            ask: None,
+                            heartbeat_only: Some(true),
+                            prep: None,
+                            cancel_task_id: None,
+                            sent_at_ms: Some(now_ms()),
+                            recording_started_ms: Some(meta.recording_started_ms),
+                        },
+                        &mut cursor,
+                        &mut seen_seqs,
+                        &cancelled,
+                    )
+                {
+                    last_heartbeat_ms = now_ms();
+                }
             }
         }
     }
@@ -545,23 +599,36 @@ fn build_turns(slice: &[TranscriptEntry], offset: usize) -> Vec<TurnWire> {
         .collect()
 }
 
+fn post_end(recording_id: &str) {
+    let Ok(client) = Client::configured() else {
+        return;
+    };
+    let cancelled = AtomicBool::new(false);
+    let Some(member) = resolve_member(&client, &cancelled) else {
+        return;
+    };
+    let path = format!("/meetings/live/{recording_id}/end");
+    let _ = client.send_authorized(&member, &path, Some(b"{}"), &cancelled);
+}
+
 fn fetch_prep(
-    title: &str,
-    attendees: &[String],
-    occurrence_start_ms: Option<u64>,
+    meta: &LiveSessionMeta,
     force_refresh: bool,
     cancelled: &AtomicBool,
 ) -> Option<PrepSheet> {
     let client = Client::configured().ok()?;
     let member = resolve_member(&client, cancelled)?;
     let body = serde_json::to_vec(&PrepRequestWire {
-        title: if title.trim().is_empty() {
+        recording_id: meta.recording_id.clone(),
+        title: if meta.title.trim().is_empty() {
             "Live meeting".into()
         } else {
-            title.trim().to_owned()
+            meta.title.trim().to_owned()
         },
-        attendees: attendees.to_vec(),
-        occurrence_start_ms,
+        attendees: meta.attendees.clone(),
+        uid_hash: meta.uid_hash.clone(),
+        call_hash: meta.call_hash.clone(),
+        occurrence_start_ms: meta.occurrence_start_ms,
         force_refresh,
     })
     .ok()?;

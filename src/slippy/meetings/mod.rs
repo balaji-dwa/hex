@@ -56,6 +56,22 @@ pub(crate) fn enroll(manifest: &MeetingManifest) {
     }
 }
 
+pub(crate) fn calendar_hashes(
+    calendar: &crate::meeting::MeetingCalendar,
+) -> (Option<String>, Option<String>) {
+    let uid_hash = calendar
+        .external_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .map(sha256);
+    let call_hash = calendar
+        .room_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+        .map(sha256);
+    (uid_hash, call_hash)
+}
+
 /// Returns the server-side `recording_id` (UUIDv4) enrolled for `local_id`,
 /// so live turns, compiled research briefs, and the final meeting upload all
 /// share the exact same `recording_id`.
