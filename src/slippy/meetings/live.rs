@@ -5,7 +5,7 @@
 //! - `GET  /meetings/live/{recordingId}/events?after={seq}`
 //! - `POST /meetings/live/{recordingId}/feedback`
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -146,6 +146,8 @@ struct TurnRequestWire {
 struct PrepRequestWire {
     title: String,
     attendees: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occurrence_start_ms: Option<u64>,
     force_refresh: bool,
 }
 
@@ -176,6 +178,85 @@ struct Session {
 static STATE: Mutex<Option<Snapshot>> = Mutex::new(None);
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static NOTIFY: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+static PREFETCHED_PREP: Mutex<Option<HashMap<String, PrepSheet>>> = Mutex::new(None);
+static PREFETCH_IN_FLIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn prep_cache_key(title: &str, attendees: &[String], occurrence_start_ms: Option<u64>) -> String {
+    let mut normalized: Vec<String> = attendees
+        .iter()
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    normalized.sort();
+    format!(
+        "{}::{}::{}",
+        title.trim().to_lowercase(),
+        occurrence_start_ms.unwrap_or(0),
+        normalized.join("|")
+    )
+}
+
+fn take_prefetched_prep(
+    title: &str,
+    attendees: &[String],
+    occurrence_start_ms: Option<u64>,
+) -> Option<PrepSheet> {
+    let key = prep_cache_key(title, attendees, occurrence_start_ms);
+    let guard = PREFETCHED_PREP.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.as_ref()?;
+    if let Some(exact) = map.get(&key) {
+        return Some(exact.clone());
+    }
+    let title_lower = title.trim().to_lowercase();
+    map.values()
+        .find(|sheet| sheet.title.trim().to_lowercase() == title_lower)
+        .cloned()
+}
+
+/// Proactively fetches a pre-call brief at T-10m (and re-fetches whenever
+/// calendar sync changes title, start time, or attendees).
+pub(crate) fn prefetch_upcoming(title: String, attendees: Vec<String>, occurrence_start_ms: u64) {
+    if !crate::labs::team_auth_for_recording() || title.trim().is_empty() {
+        return;
+    }
+    let key = prep_cache_key(&title, &attendees, Some(occurrence_start_ms));
+    {
+        let cached = PREFETCHED_PREP.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.as_ref().is_some_and(|map| map.contains_key(&key)) {
+            return;
+        }
+    }
+    {
+        let mut inflight = PREFETCH_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let set = inflight.get_or_insert_with(HashSet::new);
+        if !set.insert(key.clone()) {
+            return;
+        }
+    }
+    let _ = std::thread::Builder::new()
+        .name("hex-live-prep-prefetch".into())
+        .spawn(move || {
+            let cancelled = AtomicBool::new(false);
+            if let Some(sheet) = fetch_prep(
+                &title,
+                &attendees,
+                Some(occurrence_start_ms),
+                false,
+                &cancelled,
+            ) {
+                let mut cached = PREFETCHED_PREP.lock().unwrap_or_else(|e| e.into_inner());
+                let map = cached.get_or_insert_with(HashMap::new);
+                if map.len() > 16 {
+                    map.clear();
+                }
+                map.insert(key.clone(), sheet);
+            }
+            let mut inflight = PREFETCH_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(set) = inflight.as_mut() {
+                set.remove(&key);
+            }
+        });
+}
 
 pub(crate) fn set_notifier(notify: Arc<dyn Fn() + Send + Sync>) {
     *NOTIFY.lock().unwrap_or_else(|e| e.into_inner()) = Some(notify);
@@ -196,19 +277,26 @@ pub(crate) fn snapshot() -> Snapshot {
         .unwrap_or_default()
 }
 
-pub(crate) fn start(local_id: String, recording_id: String, title: String) {
+pub(crate) fn start(
+    local_id: String,
+    recording_id: String,
+    title: String,
+    attendees: Vec<String>,
+    occurrence_start_ms: Option<u64>,
+) {
     stop();
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
     let recording_started_ms = now_ms();
+    let prefetched = take_prefetched_prep(&title, &attendees, occurrence_start_ms);
     let (tx, rx) = mpsc::channel();
     {
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(Snapshot {
             recording_id: Some(recording_id.clone()),
             title: title.clone(),
-            prep: None,
-            prep_loading: true,
+            prep: prefetched.clone(),
+            prep_loading: prefetched.is_none(),
             cards: Vec::new(),
             active_tasks: Vec::new(),
             asking: false,
@@ -229,6 +317,9 @@ pub(crate) fn start(local_id: String, recording_id: String, title: String) {
                 recording_id,
                 recording_started_ms,
                 title,
+                attendees,
+                occurrence_start_ms,
+                prefetched,
                 rx,
                 worker_cancelled,
             )
@@ -336,10 +427,14 @@ fn resolve_member(client: &Client, cancelled: &AtomicBool) -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     recording_id: String,
     recording_started_ms: u64,
     mut title: String,
+    attendees: Vec<String>,
+    occurrence_start_ms: Option<u64>,
+    prefetched: Option<PrepSheet>,
     rx: mpsc::Receiver<Command>,
     cancelled: Arc<AtomicBool>,
 ) {
@@ -348,19 +443,21 @@ fn run_worker(
     let mut cursor: u64 = 0;
     let mut seen_seqs: HashSet<u64> = HashSet::new();
     let mut prep_sent = false;
-    let mut current_prep: Option<PrepSheet> = None;
+    let mut current_prep: Option<PrepSheet> = prefetched;
 
-    // Fetch pre-call cheat sheet immediately on recording start.
-    if let Some(prep) = fetch_prep(&title, false, &cancelled) {
-        current_prep = Some(prep.clone());
-        update_state(&recording_id, |snap| {
-            snap.prep = Some(prep);
-            snap.prep_loading = false;
-        });
-    } else {
-        update_state(&recording_id, |snap| {
-            snap.prep_loading = false;
-        });
+    // Use the T-10m prefetched brief immediately if present; otherwise fetch now.
+    if current_prep.is_none() {
+        if let Some(prep) = fetch_prep(&title, &attendees, occurrence_start_ms, false, &cancelled) {
+            current_prep = Some(prep.clone());
+            update_state(&recording_id, |snap| {
+                snap.prep = Some(prep);
+                snap.prep_loading = false;
+            });
+        } else {
+            update_state(&recording_id, |snap| {
+                snap.prep_loading = false;
+            });
+        }
     }
 
     loop {
@@ -373,7 +470,7 @@ fn run_worker(
                 title = next;
             }
             Ok(Command::RefreshPrep) => {
-                let fetched = fetch_prep(&title, true, &cancelled);
+                let fetched = fetch_prep(&title, &attendees, occurrence_start_ms, true, &cancelled);
                 if let Some(prep) = fetched {
                     current_prep = Some(prep.clone());
                     prep_sent = false;
@@ -533,7 +630,13 @@ fn build_turns(slice: &[TranscriptEntry], offset: usize) -> Vec<TurnWire> {
         .collect()
 }
 
-fn fetch_prep(title: &str, force_refresh: bool, cancelled: &AtomicBool) -> Option<PrepSheet> {
+fn fetch_prep(
+    title: &str,
+    attendees: &[String],
+    occurrence_start_ms: Option<u64>,
+    force_refresh: bool,
+    cancelled: &AtomicBool,
+) -> Option<PrepSheet> {
     let client = Client::configured().ok()?;
     let member = resolve_member(&client, cancelled)?;
     let body = serde_json::to_vec(&PrepRequestWire {
@@ -542,7 +645,8 @@ fn fetch_prep(title: &str, force_refresh: bool, cancelled: &AtomicBool) -> Optio
         } else {
             title.trim().to_owned()
         },
-        attendees: Vec::new(),
+        attendees: attendees.to_vec(),
+        occurrence_start_ms,
         force_refresh,
     })
     .ok()?;

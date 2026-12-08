@@ -891,6 +891,21 @@ impl Reminders {
         if menu {
             self.menu_read = true;
         }
+        // Proactively prefetch T-10m pre-call briefs whenever an upcoming calendar
+        // meeting enters the 10-minute window or changes on calendar sync.
+        const PREP_PREFETCH_LEAD_MS: i64 = 10 * 60 * 1_000;
+        const PREP_PREFETCH_GRACE_MS: i64 = 5 * 60 * 1_000;
+        for meeting in &self.meetings {
+            if meeting.start_ms >= now_ms - PREP_PREFETCH_GRACE_MS
+                && meeting.start_ms <= now_ms + PREP_PREFETCH_LEAD_MS
+            {
+                crate::slippy::meetings::live::prefetch_upcoming(
+                    meeting.title.clone(),
+                    meeting.attendees.clone(),
+                    meeting.start_ms.max(0) as u64,
+                );
+            }
+        }
         if !reminders {
             return;
         }

@@ -124,7 +124,19 @@ pub(super) fn start_recording(local_id: String, title: String) {
     }
     let server_recording_id = crate::slippy::meetings::recording_id_for_local(&local_id)
         .unwrap_or_else(|| local_id.clone());
-    live::start(local_id.clone(), server_recording_id, title);
+    let (attendees, occurrence_start_ms) = crate::meeting::root()
+        .ok()
+        .and_then(|root| crate::meeting::read_manifest(&root.join(&local_id)).ok())
+        .and_then(|manifest| manifest.calendar)
+        .map(|cal| (cal.attendees, cal.scheduled_start_ms))
+        .unwrap_or_default();
+    live::start(
+        local_id.clone(),
+        server_recording_id,
+        title,
+        attendees,
+        occurrence_start_ms,
+    );
     if let Some(handle) = OVERLAY.get() {
         let snap = live::snapshot();
         handle.place(ScreenEdge::Top, BASE_TOP_MARGIN);
