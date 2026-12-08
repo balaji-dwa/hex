@@ -1777,3 +1777,82 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
 
     worker.stop_and_join();
 }
+
+#[test]
+fn reconcile_restarts_the_worker_when_the_backend_origin_changes() {
+    struct SignOutGuard;
+    impl Drop for SignOutGuard {
+        fn drop(&mut self) {
+            super::sign_out();
+            sync::reconcile_with(None, false, || {}, || Err(AuthError::Storage));
+            wait_until("origin guard worker stop", || !sync::stopping());
+        }
+    }
+
+    let _guard = SignOutGuard;
+    let dir_a = TempDir::new();
+    let dir_b = TempDir::new();
+    let ts_a = "991795815740.000001";
+    let ts_b = "991795815741.000001";
+    let server_a = history_server(Arc::new(Mutex::new(History {
+        tasks: vec![task(ts_a, "waiting", 1)],
+    })));
+    let server_b = history_server(Arc::new(Mutex::new(History {
+        tasks: vec![task(ts_b, "waiting", 1)],
+    })));
+
+    let auth_a = server_a.client(&dir_a.0);
+    let origin_a = auth_a.origin().to_owned();
+    let auth_a = Mutex::new(Some(auth_a));
+    sync::reconcile_for_origin(
+        Some(MEMBER),
+        Some(&origin_a),
+        true,
+        || {},
+        || auth_a.lock().unwrap().take().ok_or(AuthError::Storage),
+    );
+    wait_until("server_a task loaded", || {
+        super::snapshot().tasks.iter().any(|t| t.ts == ts_a)
+    });
+
+    let auth_b = server_b.client(&dir_b.0);
+    let origin_b = auth_b.origin().to_owned();
+    assert_ne!(origin_a, origin_b);
+    let auth_b = Mutex::new(Some(auth_b));
+    // First reconcile stops the worker pinned to origin_a.
+    sync::reconcile_for_origin(
+        Some(MEMBER),
+        Some(&origin_b),
+        true,
+        || {},
+        || auth_b.lock().unwrap().take().ok_or(AuthError::Storage),
+    );
+    wait_until("old worker stopped", || !sync::stopping());
+    // Next reconcile starts a new worker pinned to origin_b with the same member.
+    sync::reconcile_for_origin(
+        Some(MEMBER),
+        Some(&origin_b),
+        true,
+        || {},
+        || auth_b.lock().unwrap().take().ok_or(AuthError::Storage),
+    );
+    wait_until("server_b task loaded", || {
+        super::snapshot().tasks.iter().any(|t| t.ts == ts_b)
+    });
+}
+
+#[test]
+fn annotation_bundle_text_is_capped_to_the_server_limit_preserving_context() {
+    let long_body = "word ".repeat(3_000) + "🎯".repeat(500).as_str();
+    let marks = "Marks (numbered in drawing order on the image):\n#1 (0:01–0:02): \"fix this\"";
+    let context =
+        "Context:\nPage: https://crm.theslipstreamadvisors.com/deals/acme (v12)\nTarget: #hero";
+    let fitted = super::bundle::fit_text_limit(&long_body, Some(marks), Some(context));
+    assert!(
+        fitted.encode_utf16().count() <= super::client::MAX_TEXT_UTF16,
+        "utf16 len = {}",
+        fitted.encode_utf16().count()
+    );
+    assert!(fitted.ends_with(context));
+    assert!(fitted.contains('…'));
+}

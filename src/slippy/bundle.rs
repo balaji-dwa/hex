@@ -9,7 +9,7 @@ use crate::capture_host::context_probe::{
     CTX_PAGE_TITLE, CTX_PAGE_URL, CTX_SITE_REV, CTX_TARGET_SELECTOR, CTX_TARGET_SUMMARY,
 };
 
-use super::client::{Attachment, Error};
+use super::client::{Attachment, Error, MAX_TEXT_UTF16};
 use super::thread_match::ThreadContextKey;
 
 pub(super) struct BundlePayload {
@@ -21,14 +21,9 @@ pub(super) struct BundlePayload {
 pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
     let manifest = scrawl_capture::bundle::read_manifest(path).map_err(|_| Error::Image)?;
     let base = format_body(&manifest);
-    let mut sections = vec![base];
-    if let Some(marks) = format_strokes_block(&manifest.strokes, &manifest.transcript.words) {
-        sections.push(marks);
-    }
-    if let Some(block) = format_context_block(&manifest.context) {
-        sections.push(block);
-    }
-    let text = sections.join("\n\n");
+    let marks = format_strokes_block(&manifest.strokes, &manifest.transcript.words);
+    let context = format_context_block(&manifest.context);
+    let text = fit_text_limit(&base, marks.as_deref(), context.as_deref());
     let thread_key = ThreadContextKey::from_page(
         manifest.context.get(CTX_PAGE_URL).map(String::as_str),
         manifest
@@ -241,4 +236,63 @@ pub(super) fn format_strokes_block(strokes: &[Stroke], words: &[WordTiming]) -> 
         }
     }
     Some(lines.join("\n"))
+}
+
+/// Joins the annotation body, optional marks block, and optional context block
+/// while capping total length at [`MAX_TEXT_UTF16`] UTF-16 code units so long
+/// annotations are never rejected by Slippy's request-length limit.
+pub(super) fn fit_text_limit(body: &str, marks: Option<&str>, context: Option<&str>) -> String {
+    let mut sections = vec![body];
+    if let Some(marks) = marks {
+        sections.push(marks);
+    }
+    if let Some(context) = context {
+        sections.push(context);
+    }
+    let full = sections.join("\n\n");
+    if full.encode_utf16().count() <= MAX_TEXT_UTF16 {
+        return full;
+    }
+    let tail = context.map(|block| format!("\n\n{block}"));
+    let tail_len = tail.as_deref().map_or(0, utf16_len);
+    let head = match marks {
+        Some(marks) => format!("{body}\n\n{marks}"),
+        None => body.to_owned(),
+    };
+    if let Some(tail) = tail
+        && tail_len + 16 < MAX_TEXT_UTF16
+    {
+        let budget = MAX_TEXT_UTF16 - tail_len;
+        let truncated = truncate_utf16(&head, budget);
+        return format!("{truncated}{tail}");
+    }
+    truncate_utf16(&full, MAX_TEXT_UTF16)
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn truncate_utf16(s: &str, max_units: usize) -> String {
+    if utf16_len(s) <= max_units {
+        return s.to_owned();
+    }
+    let ellipsis = "…";
+    let target = max_units.saturating_sub(utf16_len(ellipsis));
+    let mut units = 0;
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let ch_units = ch.len_utf16();
+        if units + ch_units > target {
+            break;
+        }
+        units += ch_units;
+        end = idx + ch.len_utf8();
+    }
+    let prefix = s[..end].trim_end();
+    if prefix.is_empty() {
+        s[..end].to_owned()
+    } else {
+        format!("{prefix}{ellipsis}")
+    }
 }

@@ -270,7 +270,16 @@ pub(super) fn whoami(origin: &Url, access_token: &str) -> Result<Option<Member>,
         .get(url.as_str())
         .header("Authorization", format!("Bearer {access_token}"))
         .call()
-        .map_err(|_| AuthError::Service)?;
+        .map_err(|error| {
+            tracing::warn!(
+                target: "hex::team_auth",
+                origin = %origin,
+                path = WHOAMI,
+                error = %error,
+                "Team auth whoami failed"
+            );
+            AuthError::Service
+        })?;
     if access_rejected(&response) {
         return Ok(None);
     }
@@ -285,10 +294,16 @@ pub(super) fn whoami_local(origin: &Url) -> Result<Option<Member>, AuthError> {
         return Ok(None);
     }
     let url = join(origin, WHOAMI)?;
-    let response = agent(&url)
-        .get(url.as_str())
-        .call()
-        .map_err(|_| AuthError::Service)?;
+    let response = agent(&url).get(url.as_str()).call().map_err(|error| {
+        tracing::warn!(
+            target: "hex::team_auth",
+            origin = %origin,
+            path = WHOAMI,
+            error = %error,
+            "Team auth local whoami failed"
+        );
+        AuthError::Service
+    })?;
     if access_rejected(&response) {
         return Ok(None);
     }

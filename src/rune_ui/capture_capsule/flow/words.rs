@@ -31,6 +31,12 @@ pub(super) fn plain_reason(error: &str) -> Option<String> {
     if lower.contains("didn't answer in time") || lower.contains("timed out") {
         return Some(tr("OpenCode didn't answer").into());
     }
+    if lower.contains("insufficient storage")
+        || lower.contains("no space left")
+        || lower.contains("disk full")
+    {
+        return Some("Not enough disk space".into());
+    }
     let cause = line.rsplit(": ").next().unwrap_or(line).trim();
     let technical = ["/", "\\", "://", "os error", "error:", "{", "0x"]
         .iter()
@@ -64,6 +70,10 @@ mod tests {
                 None,
             ),
             ("writing the bundle: Permission denied (os error 13)", None),
+            (
+                "The screen recording stopped: capture stream stopped: SCStream error (Insufficient storage for recording): Unknown stream error",
+                Some("Not enough disk space"),
+            ),
         ] {
             assert_eq!(plain_reason(error).as_deref(), plain, "{error}");
         }

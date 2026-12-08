@@ -608,7 +608,7 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
     let mut last_shown = own_windows_recorded.load(Ordering::Acquire);
     let mut last_allowed = crate::ALLOWED_OWN_WINDOW.load(Ordering::Acquire);
     let initial_excluded = hidden(last_shown);
-    let (mut recording, mut filter_and_config, shot_edge) = objc2::rc::autoreleasepool(|_| {
+    let (mut recording, mut filter_and_config, mut shot_edge) = objc2::rc::autoreleasepool(|_| {
         let content = shareable_content();
         let recording = match (content.as_ref(), video_output_path) {
             (Some(content), Some(path)) => {
@@ -623,7 +623,11 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                 ) {
                     Ok(started) => Some(started),
                     Err(error) => {
-                        record_failure(error);
+                        if sample_candidates && is_recoverable_recording_error(&error) {
+                            scrawl_log(format!("{error}; continuing annotation without video"));
+                        } else {
+                            record_failure(error);
+                        }
                         None
                     }
                 }
@@ -664,10 +668,28 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         if let Some((ref mut rec, _)) = recording
             && let Err(error) = rec.health()
         {
-            let message = format!("The screen recording stopped: {error}");
-            scrawl_log(&message);
-            record_failure(message);
-            break;
+            let error_text = error.to_string();
+            if sample_candidates
+                && filter_and_config.is_some()
+                && is_recoverable_recording_error(&error_text)
+            {
+                scrawl_log(format!(
+                    "The screen recording stopped ({error_text}); continuing annotation without video"
+                ));
+                if let Some((rec, _)) = recording.take() {
+                    drop(rec.cancel());
+                }
+                shot_edge = CANDIDATE_EDGE_NO_VIDEO;
+                if let Some((_, ref mut config)) = filter_and_config {
+                    *config = sck_config(&sampler_target, shot_edge);
+                }
+                thread_urgent.store(true, Ordering::Release);
+            } else {
+                let message = format!("The screen recording stopped: {error_text}");
+                scrawl_log(&message);
+                record_failure(message);
+                break;
+            }
         }
         objc2::rc::autoreleasepool(|_| {
             let shown = own_windows_recorded.load(Ordering::Acquire);
@@ -751,6 +773,17 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
             )
         })
     })
+}
+
+/// Whether a `ScreenCaptureKit` recording-output error is limited to video storage
+/// (so an annotation can safely drop `recording.mp4` and keep capturing screenshots,
+/// ink strokes, and audio instead of aborting mid-annotation).
+fn is_recoverable_recording_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("insufficient storage")
+        || lower.contains("no space left")
+        || lower.contains("not enough space")
+        || lower.contains("disk full")
 }
 
 fn shareable_content() -> Option<SCShareableContent> {
@@ -1097,5 +1130,21 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(path, Some(PathBuf::from("/bin/sleep")));
+    }
+
+    #[test]
+    fn storage_errors_are_recoverable_video_failures_and_permission_errors_are_not() {
+        assert!(is_recoverable_recording_error(
+            "capture stream stopped: SCStream error (Insufficient storage for recording): Unknown stream error"
+        ));
+        assert!(is_recoverable_recording_error(
+            "Could not start the screen recording: No space left on device"
+        ));
+        assert!(!is_recoverable_recording_error(
+            "capture stream stopped: SCStream error (User declined TCCs): denied"
+        ));
+        assert!(!is_recoverable_recording_error(
+            "capture stream stopped: Unknown stream error"
+        ));
     }
 }

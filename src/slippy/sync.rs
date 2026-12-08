@@ -55,6 +55,7 @@ struct Service {
 
 pub(super) struct Worker {
     member: String,
+    origin: String,
     pub(super) handle: Handle,
     thread: JoinHandle<()>,
 }
@@ -182,23 +183,40 @@ pub(crate) fn sign_out() {
 }
 
 /// Starts the worker for `member`, or stops it when there is none (signed
-/// out, the lab off, or another account).
+/// out, the lab off, another account, or a switched backend origin).
 pub(crate) fn reconcile(member: Option<&str>, pane: bool, wake: impl Fn() + Send + Sync + 'static) {
-    reconcile_with(member, pane, wake, AuthClient::configured);
+    let origin = crate::team_auth::effective_origin_normalized();
+    reconcile_for_origin(
+        member,
+        origin.as_deref(),
+        pane,
+        wake,
+        AuthClient::configured,
+    );
 }
 
+#[cfg(test)]
 pub(super) fn reconcile_with(
     member: Option<&str>,
     pane: bool,
     wake: impl Fn() + Send + Sync + 'static,
     auth: impl FnOnce() -> Result<AuthClient, AuthError>,
 ) {
+    reconcile_for_origin(member, None, pane, wake, auth);
+}
+
+pub(super) fn reconcile_for_origin(
+    member: Option<&str>,
+    expected_origin: Option<&str>,
+    pane: bool,
+    wake: impl Fn() + Send + Sync + 'static,
+    auth: impl FnOnce() -> Result<AuthClient, AuthError>,
+) {
     let mut service = SERVICE.lock().unwrap();
-    if service
-        .worker
-        .as_ref()
-        .is_some_and(|worker| Some(worker.member.as_str()) != member)
-    {
+    if service.worker.as_ref().is_some_and(|worker| {
+        Some(worker.member.as_str()) != member
+            || expected_origin.is_some_and(|origin| worker.origin != origin)
+    }) {
         service.stop();
     }
     if service
@@ -511,6 +529,7 @@ impl Worker {
             wake,
             cache: DiskCache::new(auth.cache_dir(member)),
         });
+        let origin = auth.origin().to_owned();
         let (commands, receiver) = mpsc::channel();
         let worker_member = member.to_owned();
         let worker_shared = shared.clone();
@@ -531,6 +550,7 @@ impl Worker {
             })?;
         Ok(Self {
             member: member.into(),
+            origin,
             handle: Handle { shared, commands },
             thread,
         })
@@ -564,7 +584,11 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
     // Ask now, not at the first send: a two-second answer would otherwise
     // post before the permission prompt was answered.
     super::notify::authorize();
-    tracing::info!(target: "hex::slippy", "Slippy worker started");
+    tracing::info!(
+        target: "hex::slippy",
+        origin = client.auth.origin(),
+        "Slippy worker started"
+    );
     let mut cursor = Cursor::load(path);
     let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
@@ -692,6 +716,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                         tracing::warn!(
                             target: "hex::slippy",
                             origin = ?origin_kind,
+                            backend = client.auth.origin(),
                             error = ?error,
                             ms,
                             "Slippy task submit failed"

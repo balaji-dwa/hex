@@ -7,6 +7,7 @@ use crate::team_auth::{AuthError, Client as AuthClient};
 const TASKS: &str = "/api/hex/tasks";
 const JSON_BYTES: u64 = 16 * 1024 * 1024;
 pub(super) const FILE_BYTES: u64 = 12 * 1024 * 1024;
+pub(super) const MAX_TEXT_UTF16: usize = 12_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -285,7 +286,7 @@ fn task_path(ts: &str) -> Result<String, Error> {
 
 fn request_text(text: &str) -> Result<&str, Error> {
     let text = text.trim();
-    if text.is_empty() || text.encode_utf16().count() > 12_000 {
+    if text.is_empty() || text.encode_utf16().count() > MAX_TEXT_UTF16 {
         return Err(Error::Text);
     }
     Ok(text)

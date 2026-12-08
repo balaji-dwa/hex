@@ -45,6 +45,14 @@ pub(crate) fn effective_origin() -> String {
     DEFAULT_ORIGIN.into()
 }
 
+/// Resolves the active backend origin normalized as a canonical URL string
+/// matching [`Client::origin`], or `None` if the configured origin is invalid.
+pub(crate) fn effective_origin_normalized() -> Option<String> {
+    oauth::origin(&effective_origin())
+        .ok()
+        .map(|url| url.to_string())
+}
+
 fn cache_loopback_member(origin: &Url, sub: &str) {
     if let Ok(mut slot) = LOOPBACK_MEMBER.lock() {
         *slot = Some((origin.as_str().to_owned(), sub.to_owned()));
@@ -184,7 +192,6 @@ impl Client {
         oauth::is_loopback(&self.origin)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn origin(&self) -> &str {
         self.origin.as_str()
     }
@@ -352,7 +359,16 @@ impl Client {
                         .send(body),
                     None => agent.get(url.as_str()).call(),
                 }
-                .map_err(|_| AuthError::Service)?;
+                .map_err(|error| {
+                    tracing::warn!(
+                        target: "hex::team_auth",
+                        origin = %self.origin,
+                        path,
+                        error = %error,
+                        "Team auth loopback request failed"
+                    );
+                    AuthError::Service
+                })?;
                 check_cancelled(cancelled)?;
                 if oauth::access_rejected(&response) {
                     return Err(AuthError::Refresh);
@@ -379,7 +395,16 @@ impl Client {
                     .header("Authorization", bearer)
                     .call(),
             }
-            .map_err(|_| AuthError::Service)
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "hex::team_auth",
+                    origin = %self.origin,
+                    path,
+                    error = %error,
+                    "Team auth request failed"
+                );
+                AuthError::Service
+            })
         };
         let response = send(&session)?;
         if !oauth::access_rejected(&response) {

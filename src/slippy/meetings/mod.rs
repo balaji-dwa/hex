@@ -29,6 +29,7 @@ static ENROLLMENT_PAUSED: AtomicBool = AtomicBool::new(false);
 
 struct Worker {
     member: String,
+    origin: String,
     cancelled: Arc<AtomicBool>,
     signal: SyncSender<()>,
     done: Receiver<Option<AuthError>>,
@@ -128,9 +129,13 @@ pub(crate) fn reconcile(
     member: Option<&str>,
     wake_ui: Arc<dyn Fn() + Send + Sync>,
 ) -> Option<AuthError> {
+    let expected_origin = crate::team_auth::effective_origin_normalized();
     let mut current = WORKER.lock().unwrap();
     if let Some(worker) = current.as_ref() {
-        let same = member == Some(worker.member.as_str());
+        let same = member == Some(worker.member.as_str())
+            && expected_origin
+                .as_deref()
+                .is_none_or(|origin| origin == worker.origin);
         if !same {
             worker.stop();
         }
@@ -154,6 +159,7 @@ pub(crate) fn reconcile(
 impl Worker {
     fn start(member: &str, wake_ui: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         let auth = Client::configured().ok()?;
+        let origin = auth.origin().to_owned();
         let outbox = Outbox::for_account(&root()?, auth.origin(), member);
         let meetings = crate::meeting::root().ok()?;
         let member = member.to_owned();
@@ -183,6 +189,7 @@ impl Worker {
             .ok()?;
         Some(Self {
             member,
+            origin,
             cancelled,
             signal,
             done,
