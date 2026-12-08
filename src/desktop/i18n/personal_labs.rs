@@ -5,7 +5,7 @@
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Fn for Slippy", "Fn pour Slippy"),
+    ("Slippy HUD", "Slippy HUD"),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", "Appuyez sur Option+Fn pour ouvrir vos conversations Slippy, maintenez pour un aperçu"),
     ("Team sign-in", "Connexion à l’équipe"),
     ("Sign in with your team Google account to sync Hex context later", "Connectez-vous avec le compte Google de votre équipe pour synchroniser le contexte de Hex ultérieurement"),
@@ -54,7 +54,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("No chats", "Aucune conversation"),
     ("Open Slippy chat", "Ouvrir la conversation Slippy"),
     ("Open Slippy chats", "Ouvrir les conversations Slippy"),
-    ("Fn Fn to reply", "Fn Fn pour répondre"),
     ("New Slippy request", "Nouvelle demande à Slippy"),
     ("New request", "Nouvelle demande"),
     ("Waiting on your reply", "En attente de votre réponse"),
@@ -66,7 +65,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Fn for Slippy", "Fn para Slippy"),
+    ("Slippy HUD", "Slippy HUD"),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", "Pressione Option+Fn para abrir suas conversas no Slippy ou mantenha pressionado para espiar"),
     ("Team sign-in", "Login da equipe"),
     ("Sign in with your team Google account to sync Hex context later", "Entre com a conta do Google da sua equipe para sincronizar o contexto do Hex mais tarde"),
@@ -115,7 +114,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("No chats", "Nenhuma conversa"),
     ("Open Slippy chat", "Abrir conversa do Slippy"),
     ("Open Slippy chats", "Abrir conversas do Slippy"),
-    ("Fn Fn to reply", "Fn Fn para responder"),
     ("New Slippy request", "Nova solicitação ao Slippy"),
     ("New request", "Nova solicitação"),
     ("Waiting on your reply", "Aguardando sua resposta"),
@@ -127,7 +125,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Fn for Slippy", "Fn для Slippy"),
+    ("Slippy HUD", "Slippy HUD"),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", "Нажмите Option+Fn, чтобы открыть чаты Slippy, или удерживайте для предпросмотра"),
     ("Team sign-in", "Вход в команду"),
     ("Sign in with your team Google account to sync Hex context later", "Войдите в аккаунт Google своей команды, чтобы позже синхронизировать контекст Hex"),
@@ -176,7 +174,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("No chats", "Нет чатов"),
     ("Open Slippy chat", "Открыть чат Slippy"),
     ("Open Slippy chats", "Открыть чаты Slippy"),
-    ("Fn Fn to reply", "Fn Fn для ответа"),
     ("New Slippy request", "Новый запрос к Slippy"),
     ("New request", "Новый запрос"),
     ("Waiting on your reply", "Ожидает вашего ответа"),
@@ -189,7 +186,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Fn for Slippy", "Fn a Slippyhez"),
+    ("Slippy HUD", "Slippy HUD"),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", "Nyomd meg az Option+Fn-t a Slippy-beszélgetésekhez, tartsd lenyomva az előnézethez"),
     ("Team sign-in", "Csapatbejelentkezés"),
     ("Sign in with your team Google account to sync Hex context later", "Jelentkezzen be a csapata Google-fiókjával, hogy később szinkronizálhassa a Hex kontextusát"),
@@ -238,7 +235,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("No chats", "Nincsenek beszélgetések"),
     ("Open Slippy chat", "Slippy-beszélgetés megnyitása"),
     ("Open Slippy chats", "Slippy-beszélgetések megnyitása"),
-    ("Fn Fn to reply", "Fn Fn a válaszhoz"),
     ("New Slippy request", "Új kérés a Slippynek"),
     ("New request", "Új kérés"),
     ("Waiting on your reply", "A válaszodra vár"),
@@ -250,7 +246,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Fn for Slippy", "Slippy için Fn"),
+    ("Slippy HUD", "Slippy HUD"),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", "Slippy sohbetlerini açmak için Option+Fn'ye bas, göz atmak için basılı tut"),
     ("Team sign-in", "Ekip oturumu"),
     ("Sign in with your team Google account to sync Hex context later", "Hex bağlamını daha sonra eşitlemek için ekibinizin Google hesabıyla oturum açın"),
@@ -299,7 +295,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("No chats", "Sohbet yok"),
     ("Open Slippy chat", "Slippy sohbetini aç"),
     ("Open Slippy chats", "Slippy sohbetlerini aç"),
-    ("Fn Fn to reply", "Yanıtlamak için Fn Fn"),
     ("New Slippy request", "Yeni Slippy isteği"),
     ("New request", "Yeni istek"),
     ("Waiting on your reply", "Yanıtın bekleniyor"),
@@ -338,7 +333,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("No chats", ["Brak rozmów", "暂无聊天", "チャットはありません", "Keine Chats", "No hay chats", "Чатів немає"]),
     ("Open Slippy chat", ["Otwórz rozmowę Slippy", "打开 Slippy 聊天", "Slippy のチャットを開く", "Slippy-Chat öffnen", "Abrir chat de Slippy", "Відкрити чат Slippy"]),
     ("Open Slippy chats", ["Otwórz rozmowy Slippy", "打开 Slippy 聊天列表", "Slippy のチャット一覧を開く", "Slippy-Chats öffnen", "Abrir chats de Slippy", "Відкрити чати Slippy"]),
-    ("Fn Fn to reply", ["Fn Fn, aby odpowiedzieć", "Fn Fn 回复", "Fn Fn で返信", "Fn Fn zum Antworten", "Fn Fn para responder", "Fn Fn для відповіді"]),
     ("New Slippy request", ["Nowe żądanie do Slippy", "新建 Slippy 请求", "Slippy への新しい依頼", "Neue Slippy-Anfrage", "Nueva solicitud a Slippy", "Новий запит до Slippy"]),
     ("New request", ["Nowe żądanie", "新建请求", "新しい依頼", "Neue Anfrage", "Nueva solicitud", "Новий запит"]),
     ("Waiting on your reply", ["Czeka na Twoją odpowiedź", "等待你的回复", "あなたの返信を待っています", "Wartet auf deine Antwort", "Esperando tu respuesta", "Очікує на вашу відповідь"]),

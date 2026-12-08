@@ -391,7 +391,7 @@ pub(crate) fn apply(settings: &LabsSettings) {
     {
         crate::dictation::audio::notify_policy_changed();
         crate::audio::airpods_stereo::reconcile();
-        if !fn_slippy_enabled() {
+        if !slippy_hud_enabled() {
             crate::rune_ui::labs::slippy::hud::revoke();
         }
     }
@@ -455,18 +455,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fn_slippy_settings_default_off_and_require_a_dev_macos_build() {
+    fn slippy_hud_settings_default_off_and_require_a_dev_macos_build() {
         let mut settings = crate::app_settings::AppSettings {
             labs: serde_json::from_str("{}").unwrap(),
             ..Default::default()
         };
-        assert!(!fn_slippy(&settings));
-        let feature = crate::labs::Feature::FnSlippy;
+        assert!(!slippy_hud(&settings));
+        let feature = crate::labs::Feature::SlippyHud;
         feature.set(&mut settings, true);
-        assert_eq!(fn_slippy(&settings), cfg!(target_os = "macos"));
+        assert_eq!(slippy_hud(&settings), cfg!(target_os = "macos"));
         assert!(!feature.audience().reaches(false));
         assert!(feature.audience().reaches(true));
         assert_eq!(feature.oses(), &[crate::labs::Os::Macos]);
+
+        let migrated: crate::app_settings::LabsSettings =
+            serde_json::from_str(r#"{"fn_slippy": true}"#).unwrap();
+        assert!(migrated.slippy_hud);
     }
 
     #[test]

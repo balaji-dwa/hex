@@ -5,7 +5,7 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
-    ("Fn for Slippy", ["Fn dla Slippy", "Slippy 的 Fn 键", "Slippy 用の Fn キー", "Fn für Slippy", "Fn para Slippy", "Fn для Slippy"]),
+    ("Slippy HUD", ["Slippy HUD", "Slippy HUD", "Slippy HUD", "Slippy HUD", "Slippy HUD", "Slippy HUD"]),
     ("Tap Option+Fn to open your Slippy chats, hold to peek", ["Naciśnij Option+Fn, aby otworzyć czaty Slippy, lub przytrzymaj, aby podejrzeć", "按一下 Option+Fn 打开 Slippy 聊天，按住即可预览", "Option+Fn を 1 回押して Slippy チャットを開き、長押しで確認", "Option+Fn drücken, um Slippy-Chats zu öffnen, gedrückt halten für Vorschau", "Pulsa Option+Fn para abrir tus chats de Slippy o mantén pulsado para verlos", "Натисніть Option+Fn, щоб відкрити чати Slippy, або утримуйте для перегляду"]),
     ("Team sign-in", ["logowanie zespołu", "团队登录", "チームへのサインイン", "Team-Anmeldung", "Inicio de sesión del equipo", "Вхід до команди"]),
     ("Sign in with your team Google account to sync Hex context later", ["Zaloguj się na zespołowe konto Google, by w przyszłości synchronizować kontekst Hex", "使用团队 Google 帐号登录，以便日后同步 Hex 上下文", "チームの Google アカウントでサインインして、後で Hex のコンテキストを同期", "Melde dich mit dem Google-Konto deines Teams an, um den Hex-Kontext später zu synchronisieren", "Inicia sesión con la cuenta de Google de tu equipo para sincronizar el contexto de Hex más adelante", "Увійдіть з обліковим записом Google своєї команди, щоб згодом синхронізувати контекст Hex"]),

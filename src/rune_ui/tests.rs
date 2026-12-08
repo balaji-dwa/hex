@@ -4539,13 +4539,6 @@ impl Drop for Goldens {
     }
 }
 
-#[test]
-fn fn_slippy_card_goldens() {
-    for dark in [true, false] {
-        check_golden("mac-labs-fn-slippy", dark, PANE_SIZE);
-    }
-}
-
 /// Every pane in both appearances; General at its full height.
 #[test]
 fn goldens() {

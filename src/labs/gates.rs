@@ -18,13 +18,13 @@ pub(crate) fn team_auth_for_recording() -> bool {
 }
 
 #[cfg(test)]
-pub(crate) fn fn_slippy(settings: &AppSettings) -> bool {
-    Feature::FnSlippy.enabled_under(settings, crate::policy::Policy::current())
+pub(crate) fn slippy_hud(settings: &AppSettings) -> bool {
+    Feature::SlippyHud.enabled_under(settings, crate::policy::Policy::current())
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn fn_slippy_enabled() -> bool {
-    feature_on(Feature::FnSlippy)
+pub(crate) fn slippy_hud_enabled() -> bool {
+    feature_on(Feature::SlippyHud)
 }
 
 /// Live text: provisional words beside the HUD (read as each dictation starts).
