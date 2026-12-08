@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::meeting::{MeetingSource, TranscriptEntry};
-use crate::team_auth::Client;
+use crate::team_auth::{Client, now_ms};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(800);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +68,7 @@ pub(crate) enum CardKind {
 pub(crate) struct LiveCard {
     pub seq: u64,
     pub kind: CardKind,
+    #[allow(dead_code)]
     pub label: String,
     pub question: Option<String>,
     pub text: String,
@@ -120,6 +121,7 @@ struct EventsResponseWire {
 struct TurnWire {
     id: String,
     start_ms: u64,
+    end_ms: u64,
     speaker: String,
     text: String,
 }
@@ -135,6 +137,10 @@ struct TurnRequestWire {
     prep: Option<PrepSheet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_started_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -163,7 +169,7 @@ enum Command {
 }
 
 struct Session {
-    recording_id: String,
+    local_id: String,
     tx: Sender<Command>,
     cancelled: Arc<AtomicBool>,
 }
@@ -191,10 +197,11 @@ pub(crate) fn snapshot() -> Snapshot {
         .unwrap_or_default()
 }
 
-pub(crate) fn start(recording_id: String, title: String) {
+pub(crate) fn start(local_id: String, recording_id: String, title: String) {
     stop();
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
+    let recording_started_ms = now_ms();
     let (tx, rx) = mpsc::channel();
     {
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -210,7 +217,7 @@ pub(crate) fn start(recording_id: String, title: String) {
         });
     }
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Session {
-        recording_id: recording_id.clone(),
+        local_id,
         tx,
         cancelled,
     });
@@ -218,7 +225,15 @@ pub(crate) fn start(recording_id: String, title: String) {
 
     let _ = std::thread::Builder::new()
         .name("hex-live-meeting".into())
-        .spawn(move || run_worker(recording_id, title, rx, worker_cancelled));
+        .spawn(move || {
+            run_worker(
+                recording_id,
+                recording_started_ms,
+                title,
+                rx,
+                worker_cancelled,
+            )
+        });
 }
 
 pub(crate) fn stop() {
@@ -240,9 +255,9 @@ pub(crate) fn retitle(title: String) {
     wake();
 }
 
-pub(crate) fn push_entries(recording_id: &str, entries: Arc<[TranscriptEntry]>) {
+pub(crate) fn push_entries(local_id: &str, entries: Arc<[TranscriptEntry]>) {
     if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-        && session.recording_id == recording_id
+        && session.local_id == local_id
     {
         let _ = session.tx.send(Command::Entries(entries));
     }
@@ -302,6 +317,7 @@ fn resolve_member(client: &Client, cancelled: &AtomicBool) -> Option<String> {
 
 fn run_worker(
     recording_id: String,
+    recording_started_ms: u64,
     mut title: String,
     rx: mpsc::Receiver<Command>,
     cancelled: Arc<AtomicBool>,
@@ -370,6 +386,8 @@ fn run_worker(
                         ask: None,
                         prep,
                         cancel_task_id: None,
+                        sent_at_ms: Some(now_ms()),
+                        recording_started_ms: Some(recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
@@ -394,6 +412,8 @@ fn run_worker(
                         ask: Some(question),
                         prep,
                         cancel_task_id: None,
+                        sent_at_ms: Some(now_ms()),
+                        recording_started_ms: Some(recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
@@ -414,6 +434,8 @@ fn run_worker(
                         ask: None,
                         prep: None,
                         cancel_task_id: Some(task_id),
+                        sent_at_ms: Some(now_ms()),
+                        recording_started_ms: Some(recording_started_ms),
                     },
                     &mut cursor,
                     &mut seen_seqs,
@@ -449,6 +471,7 @@ fn build_turns(slice: &[TranscriptEntry], offset: usize) -> Vec<TurnWire> {
             Some(TurnWire {
                 id: format!("t{}", offset + i + 1),
                 start_ms: entry.start_ms,
+                end_ms: entry.end_ms,
                 speaker,
                 text: text.to_owned(),
             })

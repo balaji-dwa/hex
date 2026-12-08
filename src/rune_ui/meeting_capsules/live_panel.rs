@@ -118,16 +118,18 @@ pub(super) fn set_pill_clearance(extra_height: f32) {
     }
 }
 
-pub(super) fn start_recording(recording_id: String, title: String) {
+pub(super) fn start_recording(local_id: String, title: String) {
     if !crate::labs::team_auth_for_recording() {
         return;
     }
-    live::start(recording_id.clone(), title);
+    let server_recording_id = crate::slippy::meetings::recording_id_for_local(&local_id)
+        .unwrap_or_else(|| local_id.clone());
+    live::start(local_id.clone(), server_recording_id, title);
     if let Some(handle) = OVERLAY.get() {
         let snap = live::snapshot();
         handle.place(ScreenEdge::Top, BASE_TOP_MARGIN);
         handle.update(move |panel, _| {
-            panel.recording_id = Some(recording_id);
+            panel.recording_id = Some(local_id);
             panel.assistant_open = true;
             panel.transcript_open = true;
             panel.tab = Tab::Live;
@@ -520,27 +522,23 @@ fn card_row(card: &LiveCard, rated: Option<bool>, p: Paint) -> El {
             move |m| m.rate_card(seq, false),
         ));
 
-    let mut item = col().key(format!("live-card-{seq}")).gap(3.0).child(
-        row()
-            .key(format!("card-hd-{seq}"))
-            .center_y()
-            .justify_between()
-            .child(
-                text(card.label.clone())
-                    .font(p.k.ty.text_xsmall)
-                    .color(match card.kind {
-                        CardKind::Whisper => p.accent(),
-                        CardKind::Answer => p.text(),
-                        CardKind::Finding | CardKind::PdfReady => p.success(),
-                    }),
-            )
-            .child(feedback_controls),
-    );
+    let mut item = col().key(format!("live-card-{seq}")).gap(4.0);
+    if matches!(card.kind, CardKind::PdfReady) {
+        item = item.child(
+            text("Brief ready")
+                .font(p.k.ty.text_xsmall)
+                .color(p.success()),
+        );
+    }
     if let Some(question) = &card.question {
         item = item.child(
             text(question.clone())
                 .font(p.k.ty.text_xsmall)
-                .color(p.faint())
+                .color(if matches!(card.kind, CardKind::Finding) {
+                    p.success()
+                } else {
+                    p.faint()
+                })
                 .max_lines(2)
                 .wrap(),
         );
@@ -551,15 +549,26 @@ fn card_row(card: &LiveCard, rated: Option<bool>, p: Paint) -> El {
             .color(p.text())
             .wrap(),
     );
+
+    let mut footer = row()
+        .key(format!("card-ft-{seq}"))
+        .center_y()
+        .justify_between()
+        .gap(6.0);
     if !card.sources.is_empty() {
-        item = item.child(
+        footer = footer.child(
             text(card.sources.join(" · "))
                 .font(p.k.ty.text_xsmall)
                 .color(p.faint())
-                .truncate(),
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
         );
+    } else {
+        footer = footer.child(el().grow(1.0));
     }
-    item
+    footer = footer.child(feedback_controls);
+    item.child(footer)
 }
 
 fn feedback_chip(

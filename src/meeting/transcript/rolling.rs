@@ -58,6 +58,7 @@ pub(super) struct RollingWorker<'a, M> {
     pub(super) model: M,
     pub(super) model_failed: bool,
     floor_transitions: FloorTransitions,
+    fast_live: bool,
     microphone_shown_ms: u64,
     names: LiveNames,
     view_cache: RollingViewCache,
@@ -92,6 +93,16 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
         names: LiveNames,
         floor_transitions: FloorTransitions,
     ) -> Self {
+        Self::with_options(directory, model, names, floor_transitions, false)
+    }
+
+    pub(super) fn with_options(
+        directory: &'a Path,
+        model: M,
+        names: LiveNames,
+        floor_transitions: FloorTransitions,
+        fast_live: bool,
+    ) -> Self {
         Self {
             directory,
             tracks: [None, None],
@@ -100,6 +111,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             model,
             model_failed: false,
             floor_transitions,
+            fast_live,
             microphone_shown_ms: 0,
             names,
             view_cache: RollingViewCache::default(),
@@ -130,6 +142,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             &mut self.envelope,
             incomplete,
             &self.floor_transitions,
+            self.fast_live,
             packet,
         );
     }
@@ -339,11 +352,12 @@ pub(super) fn run_rolling(
     floor_transitions: FloorTransitions,
 ) -> RollingOutcome {
     crate::transcription::background_priority::deprioritize_background_thread();
-    let mut worker = RollingWorker::with_floor_transitions(
+    let mut worker = RollingWorker::with_options(
         directory,
         ChunkModel::new(selection.clone()),
         names,
         floor_transitions,
+        crate::labs::team_auth_for_recording(),
     );
     loop {
         let mut disconnected = false;
@@ -440,6 +454,7 @@ pub(super) fn ingest(
         envelope,
         incomplete,
         &FloorTransitions::default(),
+        false,
         packet,
     );
 }
@@ -450,6 +465,7 @@ fn ingest_with_transitions(
     envelope: &mut EchoEnvelope,
     incomplete: &[AtomicBool; 2],
     floor_transitions: &FloorTransitions,
+    fast_live: bool,
     packet: AudioPacket,
 ) {
     let index = source_index(packet.source);
@@ -461,7 +477,11 @@ fn ingest_with_transitions(
             failed: resampler.is_none(),
             resampler,
             sample_rate: packet.sample_rate,
-            chunker: Chunker::new(packet.source),
+            chunker: if fast_live {
+                Chunker::new_fast_live(packet.source)
+            } else {
+                Chunker::new(packet.source)
+            },
             floor_transitions: if packet.source == MeetingSource::System {
                 floor_transitions.clone()
             } else {

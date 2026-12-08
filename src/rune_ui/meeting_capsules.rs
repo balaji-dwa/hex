@@ -676,7 +676,7 @@ impl Pill {
             let mut reader = meeting::TranscriptReader::default();
             let mut radar_session = meeting::radar::RadarSession::new();
             while pill.records(&id) {
-                std::thread::sleep(Duration::from_millis(350));
+                std::thread::sleep(Duration::from_millis(200));
                 if pill.reconcile().as_ref() != Some(&id) {
                     continue;
                 }

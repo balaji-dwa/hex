@@ -21,6 +21,12 @@ const CHUNK_TARGET: usize = RATE * 6;
 /// overlapped hard cut.
 const CHUNK_MAX: usize = RATE * 14;
 pub(in crate::meeting) const CHUNK_OVERLAP: usize = RATE * 2;
+/// Low-latency live-assistant profile: cuts on the first natural pause after
+/// 3 s and caps continuous speech at a 6 s breath valley instead of 14 s.
+const LIVE_CHUNK_MIN: usize = RATE * 2;
+const LIVE_CHUNK_TARGET: usize = RATE * 3;
+const LIVE_CHUNK_MAX: usize = RATE * 6;
+const LIVE_CHUNK_OVERLAP: usize = RATE * 3 / 2;
 const MIN_TAIL: usize = RATE * 3 / 10;
 /// Minimum width of a soft breath valley (8 frames = 160 ms, matching Silero
 /// `MIN_SPEECH_MS` and ignoring 60 ms intra-word stop closures).
@@ -154,6 +160,10 @@ pub(in crate::meeting) struct Chunker {
     buffer_start: usize,
     chunk_start: usize,
     overlap: usize,
+    chunk_min: usize,
+    chunk_target: usize,
+    chunk_max: usize,
+    chunk_overlap: usize,
     segmenter: PauseSegmenter,
     pauses: VecDeque<usize>,
     handoffs: VecDeque<(usize, bool)>,
@@ -171,11 +181,37 @@ impl Chunker {
     /// while the track's own recent level says it is quiet; the system track
     /// is transcribed as it plays.
     pub(in crate::meeting) fn new(source: MeetingSource) -> Self {
+        Self::with_limits(source, CHUNK_MIN, CHUNK_TARGET, CHUNK_MAX, CHUNK_OVERLAP)
+    }
+
+    /// Low-latency live rolling profile (`2 s` min, `3 s` pause target, `6 s`
+    /// soft-valley ceiling) for active in-call assistant sessions.
+    pub(in crate::meeting) fn new_fast_live(source: MeetingSource) -> Self {
+        Self::with_limits(
+            source,
+            LIVE_CHUNK_MIN,
+            LIVE_CHUNK_TARGET,
+            LIVE_CHUNK_MAX,
+            LIVE_CHUNK_OVERLAP,
+        )
+    }
+
+    fn with_limits(
+        source: MeetingSource,
+        chunk_min: usize,
+        chunk_target: usize,
+        chunk_max: usize,
+        chunk_overlap: usize,
+    ) -> Self {
         Self {
             buffer: Vec::new(),
             buffer_start: 0,
             chunk_start: 0,
             overlap: 0,
+            chunk_min,
+            chunk_target,
+            chunk_max,
+            chunk_overlap,
             segmenter: PauseSegmenter::for_meeting(),
             pauses: VecDeque::new(),
             handoffs: VecDeque::new(),
@@ -250,9 +286,15 @@ impl Chunker {
         let chunk = self.rest(MIN_TAIL);
         let level = std::mem::take(&mut self.level);
         let source = self.source;
+        let (chunk_min, chunk_target, chunk_max, chunk_overlap) = (
+            self.chunk_min,
+            self.chunk_target,
+            self.chunk_max,
+            self.chunk_overlap,
+        );
         *self = Self {
             level,
-            ..Self::new(source)
+            ..Self::with_limits(source, chunk_min, chunk_target, chunk_max, chunk_overlap)
         };
         chunk
     }
@@ -289,13 +331,13 @@ impl Chunker {
     fn next_chunk(&mut self) -> Option<Chunk> {
         let start = self.chunk_start;
         let end = self.end();
-        self.pauses.retain(|&cut| cut >= start + CHUNK_MIN);
-        let limit = start + CHUNK_MAX;
+        self.pauses.retain(|&cut| cut >= start + self.chunk_min);
+        let limit = start + self.chunk_max;
         let preferred = self
             .pauses
             .iter()
             .copied()
-            .find(|&cut| cut >= start + CHUNK_TARGET && cut <= limit.min(end));
+            .find(|&cut| cut >= start + self.chunk_target && cut <= limit.min(end));
         let (cut, next_overlap) = if let Some(cut) = self.next_handoff_cut(start, end, limit) {
             (cut, 0)
         } else if let Some(cut) = preferred {
@@ -303,7 +345,7 @@ impl Chunker {
         } else if end >= limit {
             self.quiet_cut(start, limit)
                 .or_else(|| self.pauses.iter().copied().rfind(|&cut| cut <= limit))
-                .map_or((limit, CHUNK_OVERLAP), |cut| (cut, 0))
+                .map_or((limit, self.chunk_overlap), |cut| (cut, 0))
         } else {
             return None;
         };
@@ -446,7 +488,7 @@ impl Chunker {
             .iter()
             .map(|frame| frame_db(frame))
             .collect();
-        if dbs.len() < CHUNK_MAX / FRAME {
+        if dbs.len() < self.chunk_max / FRAME {
             return None;
         }
         let mut sorted = dbs.clone();
@@ -457,7 +499,7 @@ impl Chunker {
         }
         let ceiling_db = speech_db - VALLEY_DROP_DB;
         let mut best: Option<((i32, i32), usize)> = None;
-        let mut idx = CHUNK_TARGET / FRAME;
+        let mut idx = self.chunk_target / FRAME;
         while idx < dbs.len() {
             if dbs[idx] > ceiling_db {
                 idx += 1;
@@ -502,4 +544,30 @@ fn step_energy(samples: &[f32]) -> f32 {
 
 fn frame_db(frame: &[f32]) -> f32 {
     10.0 * step_energy(frame).max(1e-18).log10()
+}
+
+#[cfg(test)]
+mod fast_live_tests {
+    use super::*;
+
+    #[test]
+    fn fast_live_chunker_cuts_continuous_speech_within_6s() {
+        let mut standard = Chunker::new(MeetingSource::Microphone);
+        let mut fast = Chunker::new_fast_live(MeetingSource::Microphone);
+        let tone: Vec<f32> = (0..RATE * 7)
+            .map(|i| 0.25 * (i as f32 * 0.12).sin())
+            .collect();
+        let std_chunks = standard.push(&tone);
+        let fast_chunks = fast.push(&tone);
+        assert!(
+            std_chunks.is_empty(),
+            "standard chunker waits past 7s without a pause"
+        );
+        assert_eq!(
+            fast_chunks.len(),
+            1,
+            "fast_live chunker must emit a chunk within 6s on continuous speech"
+        );
+        assert!(fast_chunks[0].samples.len() <= LIVE_CHUNK_MAX);
+    }
 }

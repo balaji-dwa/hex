@@ -55,6 +55,28 @@ pub(crate) fn enroll(manifest: &MeetingManifest) {
     }
 }
 
+/// Returns the server-side `recording_id` (UUIDv4) enrolled for `local_id`,
+/// so live turns, compiled research briefs, and the final meeting upload all
+/// share the exact same `recording_id`.
+pub(crate) fn recording_id_for_local(local_id: &str) -> Option<String> {
+    let root = root()?;
+    let auth = Client::configured().ok()?;
+    let member = auth.stored_member_sub();
+    for path in outbox::records_for_meeting(&root, local_id) {
+        let Ok(record) = Record::load(&path) else {
+            continue;
+        };
+        if record.marker.origin == auth.origin()
+            && member
+                .as_deref()
+                .is_none_or(|sub| record.marker.member_sub == sub)
+        {
+            return Some(record.marker.recording_id);
+        }
+    }
+    None
+}
+
 /// Freeze the exact bytes while publishing Complete, before local edits can
 /// change them. Recovery uses the same path. No transcript is stored here.
 pub(crate) fn freeze(directory: &Path, manifest: &MeetingManifest) {
