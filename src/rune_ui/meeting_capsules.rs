@@ -62,6 +62,8 @@ mod dock;
 mod handoff;
 #[cfg(all(test, target_os = "macos"))]
 mod lifetime_tests;
+#[cfg(target_os = "macos")]
+mod live_panel;
 mod offer;
 #[path = "meeting_capsules/offer/surface.rs"]
 mod offer_surface;
@@ -543,6 +545,8 @@ pub(crate) fn show_in_recordings(shown: bool) {
         panel.set_exclude_from_capture(!shown);
         pill.set_exclude_from_capture(!shown);
     }
+    #[cfg(target_os = "macos")]
+    live_panel::show_in_recordings(shown);
 }
 
 pub(crate) struct MeetingCapsules {
@@ -669,6 +673,10 @@ impl Pill {
                     }
                 };
                 let radar_update = radar_session.observe(&id, &entries, changed);
+                #[cfg(target_os = "macos")]
+                if changed {
+                    live_panel::update_entries(&id, Arc::clone(&entries));
+                }
                 if !changed && radar_update.is_none() {
                     continue;
                 }
@@ -846,6 +854,8 @@ impl MeetingCapsules {
         });
         #[cfg(hex_capture)]
         let _ = MEETING_CAPSULES.set((panel.clone(), pill.handle.clone()));
+        #[cfg(target_os = "macos")]
+        live_panel::install(app);
         Self {
             panel,
             host: Default::default(),
@@ -909,12 +919,15 @@ impl MeetingCapsules {
                 c.stir(tx);
             }),
             ControllerEvent::RecordingStarted {
+                id,
                 title,
                 automatic,
                 app,
                 application,
                 ..
             } => {
+                #[cfg(target_os = "macos")]
+                live_panel::start_recording(id.clone(), title.clone());
                 if *automatic && !crate::app_settings::meeting_indicator_enabled() {
                     // Nothing else on screen would say a recording began.
                     self.show_panel(
@@ -958,20 +971,31 @@ impl MeetingCapsules {
                 });
             }
             ControllerEvent::Finished(manifest) => {
+                #[cfg(target_os = "macos")]
+                live_panel::stop_recording();
                 self.finish_meeting(manifest);
             }
             // Nothing to show: the meeting it would have offered was trashed
             // as it finished. `advance_handoff` already dismissed the pill.
-            ControllerEvent::Discarded(_) => {}
+            ControllerEvent::Discarded(_) => {
+                #[cfg(target_os = "macos")]
+                live_panel::stop_recording();
+            }
             ControllerEvent::NotesFinished(manifest) => {
                 let manifest = manifest.clone();
                 let panel = self.handle_for(&manifest.id);
                 panel.update(move |capsule, _| capsule.refresh_ready(manifest));
             }
             ControllerEvent::NotesProgress(id) => self.notes_progress(id),
-            ControllerEvent::Retitled { .. }
-            | ControllerEvent::SourceWarning { .. }
-            | ControllerEvent::Failed { .. }
+            ControllerEvent::Retitled { title } => {
+                #[cfg(target_os = "macos")]
+                live_panel::retitle(title.clone());
+            }
+            ControllerEvent::Failed { .. } => {
+                #[cfg(target_os = "macos")]
+                live_panel::stop_recording();
+            }
+            ControllerEvent::SourceWarning { .. }
             | ControllerEvent::ImportFailed { .. }
             | ControllerEvent::TranscriptEditFailed { .. }
             | ControllerEvent::Chapters(_) => {}

@@ -757,9 +757,19 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         )
 }
 
-/// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
+/// The open recording's rows: its header, Stop, any notice, optional Radar mute, optional Live assistant toggle, and the copies.
 fn rows_height(shown: &Recording) -> f32 {
-    open_height_without_notice() + super::radar::mute_row_height() + notice_height(shown)
+    let live_h = {
+        #[cfg(target_os = "macos")]
+        {
+            super::live_panel::toggle_row_height()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0.0
+        }
+    };
+    open_height_without_notice() + super::radar::mute_row_height() + live_h + notice_height(shown)
 }
 
 /// The open recording's height: its rows and the foot under them.
@@ -1097,8 +1107,17 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
             .into_iter()
             .collect();
+        #[cfg(target_os = "macos")]
+        let live_h = {
+            if let Some(row) = super::live_panel::toggle_row(p, capsule, open) {
+                action_rows.push(row);
+            }
+            super::live_panel::toggle_row_height()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let live_h = 0.0;
         action_rows.extend(copy_rows(p, capsule, true, true));
-        let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
+        let rows_box = COPIES_HEIGHT + super::radar::mute_row_height() + live_h;
         let rows = col()
             .key("rows")
             .absolute(

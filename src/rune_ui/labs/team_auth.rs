@@ -7,15 +7,19 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use rune::{El, Tx, row, text};
+use rune::{El, TextEdit, Tx, col, row, text};
+use rune_kit::TextInput;
 use url::Url;
 
 use super::super::{
     Ui,
     controls::{self, ButtonKind, Paint},
 };
+use crate::app_settings::LOCAL_TEAM_AUTH_ORIGIN;
 use crate::desktop::i18n::{tr, tr_fill};
-use crate::team_auth::{AuthError, AuthState, Client, REFRESH_WINDOW_MS, RefreshOutcome, now_ms};
+use crate::team_auth::{
+    AuthError, AuthState, Client, REFRESH_WINDOW_MS, RefreshOutcome, now_ms, valid_origin,
+};
 
 const RETRY_DELAY_MS: u64 = 15_000;
 
@@ -27,6 +31,8 @@ pub(in crate::rune_ui) struct Card {
     checked: bool,
     next_refresh: Option<u64>,
     job: Option<Job>,
+    origin_draft: TextEdit,
+    origin_synced: bool,
 }
 
 impl Default for Card {
@@ -39,6 +45,8 @@ impl Default for Card {
             checked: false,
             next_refresh: None,
             job: None,
+            origin_draft: TextEdit::default(),
+            origin_synced: false,
         }
     }
 }
@@ -232,6 +240,15 @@ impl Card {
 
 pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     let enabled = ui.live() && crate::labs::team_auth(&ui.settings);
+    if !ui.lab_store.team_auth.origin_synced {
+        let initial = if ui.settings.labs.team_auth_origin.trim().is_empty() {
+            LOCAL_TEAM_AUTH_ORIGIN.to_owned()
+        } else {
+            ui.settings.labs.team_auth_origin.trim().to_owned()
+        };
+        ui.lab_store.team_auth.origin_draft = TextEdit::new(initial);
+        ui.lab_store.team_auth.origin_synced = true;
+    }
     let changed = ui.lab_store.team_auth.poll(enabled, tx);
     // Slippy follows the session: started, stopped, or its account changed.
     #[cfg(target_os = "macos")]
@@ -239,6 +256,25 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     #[cfg(target_os = "macos")]
     let changed = poll_meeting_uploads(ui, enabled) | changed;
     changed
+}
+
+fn switch_backend_origin(ui: &mut Ui, tx: &mut Tx, next_origin: String) {
+    let trimmed = next_origin.trim().to_owned();
+    if !valid_origin(&trimmed) {
+        return;
+    }
+    let _ = ui.update(|settings| settings.labs.team_auth_origin = trimmed.clone());
+    if !trimmed.is_empty() {
+        ui.lab_store.team_auth.origin_draft = TextEdit::new(trimmed);
+    }
+    ui.lab_store.team_auth.origin_synced = true;
+    ui.lab_store.team_auth.disable();
+    #[cfg(target_os = "macos")]
+    {
+        crate::slippy::sign_out();
+        crate::slippy::meetings::stop();
+    }
+    start(ui, tx, Action::Check);
 }
 
 #[cfg(target_os = "macos")]
@@ -350,55 +386,144 @@ pub(super) fn body(ui: &Ui, p: Paint) -> El {
     if ui.lab_store.team_auth.job.is_some()
         && !matches!(ui.lab_store.team_auth.state, AuthState::SigningIn { .. })
     {
-        return strip.child(status(tr("Checking team session…")));
-    }
-    let sign_in = || {
-        controls::button(
-            p,
-            "team-auth-sign-in",
-            tr("Sign in with Google"),
-            ButtonKind::Secondary,
-            |ui, tx| start(ui, tx, Action::SignIn),
-        )
-    };
-    match &ui.lab_store.team_auth.state {
-        AuthState::SignedOut => {
-            if let Some(error) = ui.lab_store.team_auth.error {
-                strip = strip.child(status(tr(error.message())));
+        strip = strip.child(status(tr("Checking team session…")));
+    } else {
+        let sign_in = || {
+            controls::button(
+                p,
+                "team-auth-sign-in",
+                tr("Sign in with Google"),
+                ButtonKind::Secondary,
+                |ui, tx| start(ui, tx, Action::SignIn),
+            )
+        };
+        match &ui.lab_store.team_auth.state {
+            AuthState::SignedOut => {
+                if let Some(error) = ui.lab_store.team_auth.error {
+                    strip = strip.child(status(tr(error.message())));
+                }
+                strip = strip.child(sign_in());
             }
-            strip = strip.child(sign_in());
-        }
-        AuthState::SigningIn { .. } => {
-            strip = strip
-                .child(status(tr("Finish sign-in in your browser…")))
-                .child(controls::button(
-                    p,
-                    "team-auth-cancel",
-                    tr("Cancel"),
-                    ButtonKind::Secondary,
-                    |ui, _| {
-                        if let Some(job) = &ui.lab_store.team_auth.job {
-                            job.cancel.store(true, Ordering::Release);
-                        }
-                    },
-                ));
-        }
-        AuthState::SignedIn { email, .. } => {
-            strip = strip
-                .child(status(&tr_fill("Signed in as {}", email)))
-                .child(controls::button(
-                    p,
-                    "team-auth-sign-out",
-                    tr("Sign out"),
-                    ButtonKind::Secondary,
-                    |ui, tx| start(ui, tx, Action::SignOut),
-                ));
-        }
-        AuthState::NeedsReauth { reason, .. } => {
-            strip = strip.child(status(tr(reason))).child(sign_in());
+            AuthState::SigningIn { .. } => {
+                strip = strip
+                    .child(status(tr("Finish sign-in in your browser…")))
+                    .child(controls::button(
+                        p,
+                        "team-auth-cancel",
+                        tr("Cancel"),
+                        ButtonKind::Secondary,
+                        |ui, _| {
+                            if let Some(job) = &ui.lab_store.team_auth.job {
+                                job.cancel.store(true, Ordering::Release);
+                            }
+                        },
+                    ));
+            }
+            AuthState::SignedIn { email, .. } => {
+                strip = strip
+                    .child(status(&tr_fill("Signed in as {}", email)))
+                    .child(controls::button(
+                        p,
+                        "team-auth-sign-out",
+                        tr("Sign out"),
+                        ButtonKind::Secondary,
+                        |ui, tx| start(ui, tx, Action::SignOut),
+                    ));
+            }
+            AuthState::NeedsReauth { reason, .. } => {
+                strip = strip.child(status(tr(reason))).child(sign_in());
+            }
         }
     }
-    strip
+    let env_origin = std::env::var("HEX_TEAM_AUTH_ORIGIN")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let saved_origin = ui.settings.labs.team_auth_origin.trim();
+    let is_local = !saved_origin.is_empty();
+    let mut backend = row()
+        .key("team-auth-backend")
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            text("Backend")
+                .key("team-auth-backend-label")
+                .font(controls::DESCRIPTION)
+                .color(p.muted()),
+        )
+        .child(controls::button(
+            p,
+            "team-auth-backend-prod",
+            "Production",
+            if is_local {
+                ButtonKind::Secondary
+            } else {
+                ButtonKind::Primary
+            },
+            |ui, tx| switch_backend_origin(ui, tx, String::new()),
+        ))
+        .child(controls::button(
+            p,
+            "team-auth-backend-local",
+            "Local",
+            if is_local {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            },
+            |ui, tx| {
+                let target = {
+                    let draft = ui.lab_store.team_auth.origin_draft.text.trim();
+                    if !draft.is_empty() && valid_origin(draft) {
+                        draft.to_owned()
+                    } else {
+                        LOCAL_TEAM_AUTH_ORIGIN.to_owned()
+                    }
+                };
+                switch_backend_origin(ui, tx, target);
+            },
+        ));
+    if is_local {
+        let draft_trimmed = ui.lab_store.team_auth.origin_draft.text.trim();
+        let draft_valid = !draft_trimmed.is_empty() && valid_origin(draft_trimmed);
+        let draft_changed = draft_trimmed != saved_origin;
+        backend = backend.child(
+            TextInput::new(&ui.lab_store.team_auth.origin_draft)
+                .placeholder(LOCAL_TEAM_AUTH_ORIGIN)
+                .width(Some(190.0))
+                .invalid(!draft_valid)
+                .on_edit(|ui: &mut Ui| &mut ui.lab_store.team_auth.origin_draft)
+                .build(p.k)
+                .key("team-auth-origin-input"),
+        );
+        if draft_valid && draft_changed {
+            backend = backend.child(controls::button(
+                p,
+                "team-auth-origin-apply",
+                "Apply",
+                ButtonKind::Secondary,
+                |ui, tx| {
+                    let target = ui.lab_store.team_auth.origin_draft.text.trim().to_owned();
+                    switch_backend_origin(ui, tx, target);
+                },
+            ));
+        }
+    }
+    let mut stack = col()
+        .key("team-auth-stack")
+        .gap(8.0)
+        .child(strip)
+        .child(backend);
+    if let Some(origin) = env_origin {
+        stack = stack.child(
+            text(format!("HEX_TEAM_AUTH_ORIGIN={origin}"))
+                .key("team-auth-env-note")
+                .font(controls::DESCRIPTION)
+                .color(p.muted()),
+        );
+    }
+    stack
 }
 
 #[cfg(test)]

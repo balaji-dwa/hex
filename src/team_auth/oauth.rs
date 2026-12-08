@@ -274,6 +274,28 @@ pub(super) fn whoami(origin: &Url, access_token: &str) -> Result<Option<Member>,
     if access_rejected(&response) {
         return Ok(None);
     }
+    decode_member(response)
+}
+
+/// Checks `/api/hex/whoami` on a local loopback server without an OAuth Bearer
+/// token. Returns `Ok(None)` when the server demands auth (401/Access redirect),
+/// preserving full OAuth flows against loopback mock servers.
+pub(super) fn whoami_local(origin: &Url) -> Result<Option<Member>, AuthError> {
+    if !is_loopback(origin) {
+        return Ok(None);
+    }
+    let url = join(origin, WHOAMI)?;
+    let response = agent(&url)
+        .get(url.as_str())
+        .call()
+        .map_err(|_| AuthError::Service)?;
+    if access_rejected(&response) {
+        return Ok(None);
+    }
+    decode_member(response)
+}
+
+fn decode_member(response: Response<Body>) -> Result<Option<Member>, AuthError> {
     let member: Member = decode(response, AuthError::Verification)?;
     if member.principal != "member"
         || member.sub.trim().is_empty()
@@ -318,7 +340,7 @@ fn endpoint(value: &str, allow_http: bool) -> Result<Url, AuthError> {
     Ok(url)
 }
 
-fn is_loopback(url: &Url) -> bool {
+pub(super) fn is_loopback(url: &Url) -> bool {
     url.host_str() == Some("127.0.0.1")
 }
 

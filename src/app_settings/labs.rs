@@ -394,6 +394,11 @@ pub struct LabsSettings {
     pub api_timestamps: bool,
     /// Team sign-in (macOS Dev lab).
     pub team_auth: bool,
+    /// Optional custom backend origin for Team sign-in / Slippy / Meetings
+    /// (for example `http://127.0.0.1:8788` for local testing). Empty uses
+    /// production `https://hex.theslipstreamadvisors.com`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub team_auth_origin: String,
     /// Slippy HUD on Option+Fn (macOS Dev lab).
     #[serde(alias = "fn_slippy")]
     pub slippy_hud: bool,
@@ -490,6 +495,9 @@ pub struct LabsSettings {
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
 }
+
+/// Default loopback origin offered by Labs › Team sign-in for local backend tests.
+pub const LOCAL_TEAM_AUTH_ORIGIN: &str = "http://127.0.0.1:8788";
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
 pub const UNLOAD_IDLE_MINUTES: [u32; 4] = [5, 15, 30, 60];
@@ -675,6 +683,7 @@ impl Default for LabsSettings {
             api_processing: false,
             api_timestamps: false,
             team_auth: false,
+            team_auth_origin: String::new(),
             slippy_hud: false,
             speakers_only: false,
             app_model_switching: false,

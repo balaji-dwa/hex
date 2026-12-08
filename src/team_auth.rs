@@ -16,9 +16,58 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use session::StoredSession;
 use url::Url;
 
-const DEFAULT_ORIGIN: &str = "https://hex.theslipstreamadvisors.com";
+pub(crate) const DEFAULT_ORIGIN: &str = "https://hex.theslipstreamadvisors.com";
 static REFRESH: Mutex<()> = Mutex::new(());
+static LOOPBACK_MEMBER: Mutex<Option<(String, String)>> = Mutex::new(None);
 pub(crate) const REFRESH_WINDOW_MS: u64 = 60_000;
+
+/// Returns whether a custom Team sign-in backend origin is valid (or empty for
+/// the default production origin).
+pub(crate) fn valid_origin(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty() || oauth::origin(trimmed).is_ok()
+}
+
+/// Resolves the active backend origin: `HEX_TEAM_AUTH_ORIGIN` env override,
+/// then the saved Labs setting (`labs.team_auth_origin`), then production.
+pub(crate) fn effective_origin() -> String {
+    if let Ok(env) = std::env::var("HEX_TEAM_AUTH_ORIGIN") {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let saved = crate::labs::team_auth_origin();
+    let trimmed = saved.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    DEFAULT_ORIGIN.into()
+}
+
+fn cache_loopback_member(origin: &Url, sub: &str) {
+    if let Ok(mut slot) = LOOPBACK_MEMBER.lock() {
+        *slot = Some((origin.as_str().to_owned(), sub.to_owned()));
+    }
+}
+
+fn clear_loopback_member(origin: &Url) {
+    if let Ok(mut slot) = LOOPBACK_MEMBER.lock()
+        && slot
+            .as_ref()
+            .is_some_and(|(saved, _)| saved == origin.as_str())
+    {
+        *slot = None;
+    }
+}
+
+fn cached_loopback_member(origin: &Url) -> Option<String> {
+    LOOPBACK_MEMBER.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|(saved, _)| saved == origin.as_str())
+            .map(|(_, sub)| sub.clone())
+    })
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum AuthState {
@@ -109,8 +158,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn configured() -> Result<Self, AuthError> {
         let store = session::path().map_err(|_| AuthError::Storage)?;
-        let origin =
-            std::env::var("HEX_TEAM_AUTH_ORIGIN").unwrap_or_else(|_| DEFAULT_ORIGIN.into());
+        let origin = effective_origin();
         Self::new(
             store,
             &origin,
@@ -132,6 +180,10 @@ impl Client {
         })
     }
 
+    pub(crate) fn is_loopback(&self) -> bool {
+        oauth::is_loopback(&self.origin)
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn origin(&self) -> &str {
         self.origin.as_str()
@@ -141,11 +193,16 @@ impl Client {
     /// runs on the recorder's thread.
     #[cfg(target_os = "macos")]
     pub(crate) fn stored_member_sub(&self) -> Option<String> {
-        let session = self.load().ok()??;
-        (session.access_expires_at_ms.is_none_or(|at| at > now_ms())
-            && !session.access_token.is_empty()
-            && !session.member_sub.is_empty())
-        .then_some(session.member_sub)
+        if let Some(session) = self.load().ok().flatten() {
+            return (session.access_expires_at_ms.is_none_or(|at| at > now_ms())
+                && !session.access_token.is_empty()
+                && !session.member_sub.is_empty())
+            .then_some(session.member_sub);
+        }
+        if self.is_loopback() {
+            return cached_loopback_member(&self.origin);
+        }
+        None
     }
 
     pub(crate) fn sign_in(
@@ -154,6 +211,16 @@ impl Client {
         open: impl FnOnce(&Url) -> io::Result<()>,
     ) -> Result<AuthState, AuthError> {
         check_cancelled(cancelled)?;
+        if self.is_loopback()
+            && let Some(member) = oauth::whoami_local(&self.origin)?
+        {
+            cache_loopback_member(&self.origin, &member.sub);
+            return Ok(AuthState::SignedIn {
+                email: member.email,
+                member_sub: member.sub,
+                expires_at_ms: None,
+            });
+        }
         let cached = self.load()?;
         let session = oauth::sign_in(
             &self.origin,
@@ -175,6 +242,17 @@ impl Client {
     ) -> Result<RefreshOutcome, AuthError> {
         check_cancelled(cancelled)?;
         let Some(mut session) = self.load()? else {
+            if self.is_loopback() {
+                if let Some(member) = oauth::whoami_local(&self.origin)? {
+                    cache_loopback_member(&self.origin, &member.sub);
+                    return Ok(RefreshOutcome::Complete(AuthState::SignedIn {
+                        email: member.email,
+                        member_sub: member.sub,
+                        expires_at_ms: None,
+                    }));
+                }
+                clear_loopback_member(&self.origin);
+            }
             return Ok(RefreshOutcome::Complete(AuthState::SignedOut));
         };
         let result = self.whoami(&mut session, cancelled);
@@ -252,10 +330,6 @@ impl Client {
             return Err(AuthError::Configuration);
         }
         check_cancelled(cancelled)?;
-        let mut session = self.load_member(member_sub)?;
-        if refresh_due(&session) {
-            session = self.refresh(&session, cancelled)?;
-        }
         let (agent, seconds) = if body.is_some() {
             (&self.posts, 45)
         } else {
@@ -263,6 +337,34 @@ impl Client {
         };
         let agent = agent
             .get_or_init(|| oauth::agent_with_timeout(&self.origin, Duration::from_secs(seconds)));
+        let session = match self.load_member(member_sub) {
+            Ok(session) => session,
+            Err(_)
+                if self.is_loopback()
+                    && self.load()?.is_none()
+                    && cached_loopback_member(&self.origin).as_deref() == Some(member_sub) =>
+            {
+                check_cancelled(cancelled)?;
+                let response = match body {
+                    Some(body) => agent
+                        .post(url.as_str())
+                        .header("Content-Type", "application/json")
+                        .send(body),
+                    None => agent.get(url.as_str()).call(),
+                }
+                .map_err(|_| AuthError::Service)?;
+                check_cancelled(cancelled)?;
+                if oauth::access_rejected(&response) {
+                    return Err(AuthError::Refresh);
+                }
+                return Ok(response);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut session = session;
+        if refresh_due(&session) {
+            session = self.refresh(&session, cancelled)?;
+        }
         let send = |session: &StoredSession| {
             check_cancelled(cancelled)?;
             let bearer = format!("Bearer {}", session.access_token);
@@ -342,7 +444,10 @@ impl Client {
 
     pub(crate) fn sign_out(&self) -> Result<AuthState, AuthError> {
         let _refresh = REFRESH.lock().map_err(|_| AuthError::Storage)?;
-        session::clear_session(&self.store).map_err(|_| AuthError::Storage)?;
+        clear_loopback_member(&self.origin);
+        if !self.is_loopback() || self.load().ok().flatten().is_some() {
+            session::clear_session(&self.store).map_err(|_| AuthError::Storage)?;
+        }
         Ok(AuthState::SignedOut)
     }
 

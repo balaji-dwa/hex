@@ -1,5 +1,6 @@
 //! Uploads live recordings that started with a verified team session.
 
+pub(crate) mod live;
 mod outbox;
 mod wire;
 

@@ -1,0 +1,665 @@
+//! Native non-activating macOS overlay for the Slippy Live Meeting Assistant:
+//! - Main rounded dark glass card docked directly below the top-right recording pill
+//!   with `Live` | `Brief` tabs on the left and a clean `×` close button on the right.
+//! - Detached `LIVE TRANSCRIPT` rounded glass card `8px` underneath with its own `×` close button.
+
+use std::sync::{Arc, OnceLock};
+
+use rune::{
+    Align, Anim, Color, Cursor, Cx, El, Key, KeyEvent, KeyPolicy, OverlayHandle, OverlayInput,
+    OverlayOptions, OverlaySpec, ScreenEdge, ScrollSpec, Shadow, SystemMaterial, TextEdit, Tx, col,
+    el, row, text, text_input,
+};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
+use rune_theme_opencode::icons::CLOSE_SMALL;
+
+use super::Capsule;
+use super::metrics::{
+    CAPSULE_INSET, MENU_BAR, PANEL_RADIUS, REST_HEIGHT, ROW_GAP, ROW_HEIGHT, WINDOW_MARGIN,
+};
+use crate::meeting::{MeetingSource, TranscriptEntry};
+use crate::rune_ui::controls::{CAPSULE, Paint, status_dot};
+use crate::slippy::meetings::live::{self, CardKind, LiveCard, Snapshot};
+
+const LIVE_PANEL_WIDTH: f32 = 348.0;
+const LIVE_WINDOW_WIDTH: f32 = LIVE_PANEL_WIDTH + 2.0 * CAPSULE_INSET;
+const LIVE_WINDOW_HEIGHT: f32 = 560.0;
+const FEED_MAX_HEIGHT: f32 = 250.0;
+const BRIEF_MAX_HEIGHT: f32 = 290.0;
+const DETACHED_GAP: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Tab {
+    #[default]
+    Live,
+    Brief,
+}
+
+#[derive(Default)]
+pub(super) struct LivePanel {
+    recording_id: Option<String>,
+    open: bool,
+    transcript_open: bool,
+    tab: Tab,
+    draft: TextEdit,
+    entries: Arc<[TranscriptEntry]>,
+    snapshot: Snapshot,
+    hide: Option<Arc<dyn Fn() + Send + Sync>>,
+    show: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+static OVERLAY: OnceLock<OverlayHandle<LivePanel>> = OnceLock::new();
+
+pub(super) fn install<S: 'static>(app: &mut rune::App<S>) {
+    let spec = OverlaySpec {
+        name: "Hex live meeting",
+        size: (LIVE_WINDOW_WIDTH, LIVE_WINDOW_HEIGHT),
+        edge: ScreenEdge::Top,
+        margin: WINDOW_MARGIN + MENU_BAR + REST_HEIGHT + 8.0,
+        align: Align::End,
+        inset: WINDOW_MARGIN,
+        interactive: true,
+        view,
+    }
+    .options(OverlayOptions {
+        keys: KeyPolicy::OnDemand,
+        input: OverlayInput::Regions,
+        exclude_from_capture: {
+            #[cfg(hex_capture)]
+            {
+                !crate::capture_host::own_windows_recorded()
+            }
+            #[cfg(not(hex_capture))]
+            {
+                true
+            }
+        },
+        ..Default::default()
+    })
+    .release_gpu_when_hidden();
+
+    let handle = app.overlay(spec, LivePanel::default());
+    let hide_h = handle.clone();
+    let show_h = handle.clone();
+    handle.update(move |panel, _| {
+        panel.hide = Some(Arc::new(move || hide_h.hide()));
+        panel.show = Some(Arc::new(move || show_h.show()));
+    });
+
+    let notify_h = handle.clone();
+    live::set_notifier(Arc::new(move || {
+        let next = live::snapshot();
+        notify_h.update(move |panel, _| {
+            panel.snapshot = next;
+        });
+    }));
+
+    let _ = OVERLAY.set(handle);
+}
+
+#[cfg(hex_capture)]
+pub(super) fn show_in_recordings(shown: bool) {
+    if let Some(handle) = OVERLAY.get() {
+        handle.set_exclude_from_capture(!shown);
+    }
+}
+
+pub(super) fn start_recording(recording_id: String, title: String) {
+    if !crate::labs::team_auth_for_recording() {
+        return;
+    }
+    live::start(recording_id.clone(), title);
+    if let Some(handle) = OVERLAY.get() {
+        let snap = live::snapshot();
+        handle.update(move |panel, _| {
+            panel.recording_id = Some(recording_id);
+            panel.open = true;
+            panel.transcript_open = true;
+            panel.tab = Tab::Live;
+            panel.draft.clear();
+            panel.entries = Arc::from([]);
+            panel.snapshot = snap;
+        });
+        handle.show();
+    }
+}
+
+pub(super) fn retitle(title: String) {
+    if !crate::labs::team_auth_for_recording() {
+        return;
+    }
+    live::retitle(title);
+}
+
+pub(super) fn update_entries(recording_id: &str, entries: Arc<[TranscriptEntry]>) {
+    if !crate::labs::team_auth_for_recording() {
+        return;
+    }
+    live::push_entries(recording_id, Arc::clone(&entries));
+    if let Some(handle) = OVERLAY.get() {
+        let id = recording_id.to_owned();
+        handle.update(move |panel, _| {
+            if panel.recording_id.as_deref() == Some(id.as_str()) {
+                panel.entries = entries;
+            }
+        });
+    }
+}
+
+pub(super) fn stop_recording() {
+    live::stop();
+    if let Some(handle) = OVERLAY.get() {
+        handle.update(|panel, _| {
+            panel.recording_id = None;
+            panel.open = false;
+            panel.transcript_open = false;
+            panel.draft.clear();
+            panel.entries = Arc::from([]);
+            panel.snapshot = Snapshot::default();
+        });
+        handle.hide();
+    }
+}
+
+pub(super) fn toggle_row_height() -> f32 {
+    if crate::labs::team_auth_for_recording() {
+        ROW_HEIGHT + ROW_GAP
+    } else {
+        0.0
+    }
+}
+
+pub(super) fn toggle_row(p: Paint, capsule: &Capsule, open: bool) -> Option<El> {
+    if !crate::labs::team_auth_for_recording() {
+        return None;
+    }
+    let presence = capsule.action_presence(1).opacity;
+    Some(super::panel::panel_row(
+        p,
+        "live-assistant-toggle",
+        &crate::rune_ui::icons::SPARKLES_OUTLINE,
+        "Live assistant",
+        None,
+        true,
+        false,
+        open,
+        presence,
+        |_, _| toggle_open(),
+    ))
+}
+
+pub(super) fn toggle_open() {
+    if !crate::labs::team_auth_for_recording() {
+        return;
+    }
+    if let Some(handle) = OVERLAY.get() {
+        handle.update(|panel, _| {
+            if panel.recording_id.is_none() {
+                return;
+            }
+            if panel.open {
+                panel.open = false;
+                if let Some(hide) = &panel.hide {
+                    hide();
+                }
+            } else {
+                panel.open = true;
+                panel.transcript_open = true;
+                if let Some(show) = &panel.show {
+                    show();
+                }
+            }
+        });
+    }
+}
+
+impl LivePanel {
+    fn close_all(&mut self) {
+        self.open = false;
+        if let Some(hide) = &self.hide {
+            hide();
+        }
+    }
+
+    fn close_transcript(&mut self) {
+        self.transcript_open = false;
+    }
+
+    fn submit_ask(&mut self) {
+        let question = self.draft.text.trim().to_owned();
+        if question.is_empty() || self.snapshot.asking {
+            return;
+        }
+        self.draft.clear();
+        live::ask(question);
+    }
+}
+
+fn glass_card(p: Paint, key: &'static str) -> El {
+    let border = p.text().alpha(0.10);
+    let contact = Shadow::core_animation(0.0, 1.0, 2.0, Color::BLACK.alpha(0.32));
+    let ambient = Shadow::core_animation(0.0, 12.0, 22.0, Color::BLACK.alpha(0.38));
+    col()
+        .key(key)
+        .w(LIVE_PANEL_WIDTH)
+        .radius(PANEL_RADIUS)
+        .continuous_corners()
+        .clip_rounded(PANEL_RADIUS)
+        .system_material(SystemMaterial::Glass)
+        .fill(p.k.c.bg_base.alpha(0.90))
+        .border(p.hair, border)
+        .box_shadow(contact)
+        .box_shadow(ambient)
+        .hit()
+}
+
+fn divider(p: Paint) -> El {
+    el().w_full()
+        .h(p.hair)
+        .fill(p.text().alpha(0.09))
+        .a11y_hidden()
+}
+
+fn view(panel: &LivePanel, cx: &mut Cx<LivePanel>) -> El {
+    let p = Paint::new(true, cx.env().scale);
+    cx.foreground(p.text());
+    if !panel.open {
+        return col().key("live-panel-hidden");
+    }
+
+    let mut stack = col()
+        .key("live-panel-root")
+        .w_full()
+        .h_full()
+        .padding(CAPSULE_INSET)
+        .items_end()
+        .justify_start()
+        .gap(DETACHED_GAP)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .child(main_card(panel, p));
+
+    if panel.transcript_open {
+        stack = stack.child(transcript_card(panel, p));
+    }
+
+    stack
+}
+
+fn main_card(panel: &LivePanel, p: Paint) -> El {
+    let header = row()
+        .key("live-header")
+        .px(12.0)
+        .py(8.0)
+        .center_y()
+        .justify_between()
+        .child(
+            row()
+                .key("live-tabs")
+                .gap(4.0)
+                .center_y()
+                .child(tab_button(
+                    p,
+                    "tab-live",
+                    "Live",
+                    panel.tab == Tab::Live,
+                    |m| {
+                        m.tab = Tab::Live;
+                    },
+                ))
+                .child(tab_button(
+                    p,
+                    "tab-brief",
+                    "Brief",
+                    panel.tab == Tab::Brief,
+                    |m| {
+                        m.tab = Tab::Brief;
+                    },
+                )),
+        )
+        .child(
+            IconButton::new(&CLOSE_SMALL)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Close")
+                .on_press(|m: &mut LivePanel| m.close_all())
+                .build(p.k)
+                .key("live-close"),
+        );
+
+    let body = match panel.tab {
+        Tab::Live => live_tab(panel, p),
+        Tab::Brief => brief_tab(panel, p),
+    };
+
+    glass_card(p, "live-main-card")
+        .child(header)
+        .child(divider(p))
+        .child(body)
+}
+
+fn tab_button(
+    p: Paint,
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    on_press: impl Fn(&mut LivePanel) + 'static,
+) -> El {
+    let mut tab = row()
+        .key(key)
+        .h(26.0)
+        .px(10.0)
+        .radius(CAPSULE.inner(6.0))
+        .center_y()
+        .role("tab")
+        .label(label)
+        .cursor(Cursor::Pointer)
+        .child(
+            text(label)
+                .font(if active { p.k.ty.ui_medium } else { p.k.ty.ui })
+                .color(if active { p.text() } else { p.muted() }),
+        )
+        .on_press(on_press);
+    if active {
+        tab = tab.fill(p.text().alpha(0.11));
+    } else {
+        tab = tab.hover(p.text().alpha(0.06));
+    }
+    tab
+}
+
+fn live_tab(panel: &LivePanel, p: Paint) -> El {
+    let mut feed = col()
+        .key("live-feed")
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
+        .max_h(FEED_MAX_HEIGHT)
+        .scroll(ScrollSpec { stick_bottom: true });
+
+    if panel.snapshot.cards.is_empty() {
+        let empty = if panel.snapshot.title.is_empty() {
+            "Listening for pricing terms, calculations, and questions…"
+        } else {
+            "Listening to the call. Ask anything below or wait for live notes."
+        };
+        feed = feed.child(
+            text(empty)
+                .key("live-empty")
+                .font(p.k.ty.text_small)
+                .color(p.faint())
+                .wrap(),
+        );
+    } else {
+        for card in &panel.snapshot.cards {
+            feed = feed.child(card_row(card, p));
+        }
+    }
+
+    if let Some(error) = &panel.snapshot.error {
+        feed = feed.child(
+            text(error.clone())
+                .key("live-error")
+                .font(p.k.ty.text_xsmall)
+                .color(p.warning())
+                .wrap(),
+        );
+    }
+
+    let mut content = col().key("live-tab-body").child(feed);
+
+    if !panel.snapshot.active_tasks.is_empty() {
+        content = content.child(divider(p));
+        let mut tasks = col().key("live-tasks").px(12.0).py(8.0).gap(6.0);
+        for task in &panel.snapshot.active_tasks {
+            let task_id = task.id.clone();
+            let status_label = if task.status == "stabilizing" {
+                "Watching"
+            } else {
+                "Running"
+            };
+            tasks = tasks.child(
+                row()
+                    .key(format!("task-{}", task.id))
+                    .gap(8.0)
+                    .center_y()
+                    .child(status_dot(p.accent()))
+                    .child(
+                        text(format!("Slippy · {} ({status_label})", task.topic))
+                            .font(p.k.ty.text_xsmall)
+                            .color(p.muted())
+                            .truncate()
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |_: &mut LivePanel| {
+                                live::cancel_task(task_id.clone());
+                            })
+                            .build(p.k)
+                            .key(format!("task-cancel-{}", task.id)),
+                    ),
+            );
+        }
+        content = content.child(tasks);
+    }
+
+    content = content.child(divider(p)).child(composer_row(panel, p));
+    content
+}
+
+fn card_row(card: &LiveCard, p: Paint) -> El {
+    let mut item = col().key(format!("live-card-{}", card.seq)).gap(3.0).child(
+        text(card.label.clone())
+            .font(p.k.ty.text_xsmall)
+            .color(match card.kind {
+                CardKind::Whisper => p.accent(),
+                CardKind::Answer => p.text(),
+                CardKind::Finding | CardKind::PdfReady => p.success(),
+            }),
+    );
+    if let Some(question) = &card.question {
+        item = item.child(
+            text(question.clone())
+                .font(p.k.ty.text_xsmall)
+                .color(p.faint())
+                .max_lines(2)
+                .wrap(),
+        );
+    }
+    item.child(
+        text(card.text.clone())
+            .font(p.k.ty.text_small)
+            .color(p.text())
+            .wrap(),
+    )
+}
+
+fn composer_row(panel: &LivePanel, p: Paint) -> El {
+    let can_ask = !panel.draft.text.trim().is_empty() && !panel.snapshot.asking;
+    let field = text_input(&panel.draft, p.k.ty.text_small)
+        .key("live-ask-input")
+        .w_full()
+        .color(p.text())
+        .placeholder("Ask about the call or send to Slippy…", p.faint())
+        .caret(p.text(), p.k.selection())
+        .label("Ask Slippy")
+        .disabled(panel.snapshot.asking)
+        .on_edit(|m: &mut LivePanel| &mut m.draft)
+        .on_input_key(|m: &mut LivePanel, event: &KeyEvent, tx: &mut Tx| {
+            if event.key == Key::Enter && event.mods == rune::Mods::default() {
+                if !tx.key_repeat() {
+                    m.submit_ask();
+                }
+                return true;
+            }
+            false
+        });
+
+    let ask_btn = Button::new(if panel.snapshot.asking { "…" } else { "Ask" })
+        .variant(if can_ask {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Neutral
+        })
+        .control_size(ControlSize::Small)
+        .disabled(!can_ask)
+        .on_press(|m: &mut LivePanel| m.submit_ask())
+        .build(p.k)
+        .key("live-ask-submit");
+
+    row()
+        .key("live-composer")
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(col().grow(1.0).shrink().min_w(0.0).py(2.0).child(field))
+        .child(ask_btn)
+}
+
+fn brief_tab(panel: &LivePanel, p: Paint) -> El {
+    let mut body = col()
+        .key("live-brief-body")
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .max_h(BRIEF_MAX_HEIGHT)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+
+    if panel.snapshot.prep_loading && panel.snapshot.prep.is_none() {
+        body = body.child(
+            text("Loading pre-call brief…")
+                .font(p.k.ty.text_small)
+                .color(p.faint()),
+        );
+    } else if let Some(prep) = &panel.snapshot.prep {
+        body = body.child(
+            row()
+                .key("brief-title-row")
+                .center_y()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(prep.title.clone())
+                        .font(p.k.ty.ui_medium)
+                        .color(p.text())
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Refresh")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(|_: &mut LivePanel| live::refresh_prep())
+                        .build(p.k)
+                        .key("brief-refresh"),
+                ),
+        );
+        for (idx, bullet) in prep.bullets.iter().enumerate() {
+            body = body.child(
+                col()
+                    .key(format!("brief-b-{idx}"))
+                    .gap(2.0)
+                    .child(
+                        text(bullet.section.clone())
+                            .font(p.k.ty.text_xsmall)
+                            .color(p.faint()),
+                    )
+                    .child(
+                        text(bullet.text.clone())
+                            .font(p.k.ty.text_small)
+                            .color(p.text())
+                            .wrap(),
+                    ),
+            );
+        }
+    } else {
+        body = body.child(
+            row()
+                .key("brief-missing-row")
+                .center_y()
+                .justify_between()
+                .child(
+                    text("No pre-call brief yet.")
+                        .font(p.k.ty.text_small)
+                        .color(p.faint()),
+                )
+                .child(
+                    Button::new("Load brief")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(|_: &mut LivePanel| live::refresh_prep())
+                        .build(p.k)
+                        .key("brief-load"),
+                ),
+        );
+    }
+
+    body
+}
+
+fn transcript_card(panel: &LivePanel, p: Paint) -> El {
+    let header = row()
+        .key("live-transcript-header")
+        .px(12.0)
+        .py(6.0)
+        .center_y()
+        .justify_between()
+        .child(
+            text("LIVE TRANSCRIPT")
+                .font(p.k.ty.text_xsmall)
+                .color(p.faint()),
+        )
+        .child(
+            IconButton::new(&CLOSE_SMALL)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Close transcript")
+                .on_press(|m: &mut LivePanel| m.close_transcript())
+                .build(p.k)
+                .key("live-transcript-close"),
+        );
+
+    let mut lines = col().key("live-transcript-lines").px(12.0).py(8.0).gap(5.0);
+
+    let start = panel.entries.len().saturating_sub(4);
+    let tail = &panel.entries[start..];
+    if tail.is_empty() {
+        lines = lines.child(
+            text("Waiting for speech…")
+                .font(p.k.ty.text_xsmall)
+                .color(p.faint()),
+        );
+    } else {
+        for (i, entry) in tail.iter().enumerate() {
+            let speaker = match entry.source {
+                MeetingSource::Microphone => "You".to_owned(),
+                MeetingSource::System => match entry.speaker {
+                    Some(ref id) => format!("Speaker {id}"),
+                    None => "Remote".to_owned(),
+                },
+            };
+            let secs = entry.start_ms / 1_000;
+            let ts = format!("{:02}:{:02}", secs / 60, secs % 60);
+            lines = lines.child(
+                text(format!("{ts} {speaker}: {}", entry.text.trim()))
+                    .key(format!("live-tr-{i}"))
+                    .font(p.k.ty.text_xsmall)
+                    .color(p.muted())
+                    .max_lines(2)
+                    .wrap(),
+            );
+        }
+    }
+
+    glass_card(p, "live-transcript-card")
+        .child(header)
+        .child(divider(p))
+        .child(lines)
+}

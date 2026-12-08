@@ -17,6 +17,16 @@ pub(crate) fn team_auth_for_recording() -> bool {
     feature_on(Feature::TeamAuth)
 }
 
+/// Saved Team sign-in backend origin override (empty means production).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn team_auth_origin() -> String {
+    ensure_loaded();
+    TEAM_AUTH_ORIGIN
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 #[cfg(test)]
 pub(crate) fn slippy_hud(settings: &AppSettings) -> bool {
     Feature::SlippyHud.enabled_under(settings, crate::policy::Policy::current())

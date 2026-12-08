@@ -212,6 +212,9 @@ static MEETING_AUDIO_SOURCE_CHOICE: LazyLock<RwLock<crate::meeting::audio_source
 static MEETING_RADAR_TERMS: LazyLock<RwLock<Vec<String>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
+/// Optional Team sign-in backend origin override (empty uses production).
+static TEAM_AUTH_ORIGIN: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(String::new()));
+
 pub(super) fn ensure_loaded() {
     if LOADED.load(Ordering::Acquire) {
         return;
@@ -329,6 +332,13 @@ fn store_meeting_radar_terms(terms: &[String]) {
         .unwrap_or_else(|error| error.into_inner()) = crate::meeting::radar::normalize_terms(terms);
 }
 
+/// Records the saved custom backend origin for Labs › Team sign-in.
+fn store_team_auth_origin(origin: &str) {
+    *TEAM_AUTH_ORIGIN
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = origin.trim().to_owned();
+}
+
 fn store_all(settings: &LabsSettings) {
     let policy = crate::policy::Policy::current();
     let reaches = |feature: Feature| {
@@ -355,6 +365,7 @@ fn store_all(settings: &LabsSettings) {
     store_dictation_style_choice(settings.dictation_style_choice);
     store_meeting_audio_source_choice(settings.meeting_audio_source_choice.clone());
     store_meeting_radar_terms(&settings.meeting_radar_terms);
+    store_team_auth_origin(&settings.team_auth_origin);
     for (slot, word) in BANK.iter().zip(bank.0) {
         slot.store(word, Ordering::Release);
     }
