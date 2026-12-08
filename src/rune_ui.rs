@@ -543,6 +543,8 @@ pub(crate) struct Ui {
     /// A scene showing the Paste Last picker over the window.
     #[cfg(all(target_os = "macos", hex_capture))]
     paste_preview: paste_picker::Preview,
+    #[cfg(target_os = "macos")]
+    slippy_hud_preview: Option<labs::slippy::hud::SlippyHud>,
     capture: Capture,
     vocabulary: vocabulary::VocabularyEditor,
     /// The model the service was last seen preparing, and since when.
@@ -693,6 +695,8 @@ impl Ui {
             build_preview: None,
             #[cfg(all(target_os = "macos", hex_capture))]
             paste_preview: paste_picker::Preview::default(),
+            #[cfg(target_os = "macos")]
+            slippy_hud_preview: None,
             capture: Capture::Idle,
             vocabulary,
             preparing: None,
@@ -1457,6 +1461,10 @@ fn leave_hidden_pane(ui: &mut Ui) -> bool {
 // View
 
 fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
+    #[cfg(target_os = "macos")]
+    if let Some(hud) = labs::slippy::hud::fixture_view(ui, cx) {
+        return hud;
+    }
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
     let p = Paint::new(dark, cx.env().scale);
     // The native title bar takes the window's background and light/dark mode,

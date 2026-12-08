@@ -17,6 +17,16 @@ pub(crate) fn team_auth_for_recording() -> bool {
     feature_on(Feature::TeamAuth)
 }
 
+#[cfg(test)]
+pub(crate) fn fn_slippy(settings: &AppSettings) -> bool {
+    Feature::FnSlippy.enabled_under(settings, crate::policy::Policy::current())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn fn_slippy_enabled() -> bool {
+    feature_on(Feature::FnSlippy)
+}
+
 /// Live text: provisional words beside the HUD (read as each dictation starts).
 pub fn live_text() -> bool {
     feature_on(Feature::LiveText)

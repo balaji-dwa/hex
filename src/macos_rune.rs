@@ -948,6 +948,7 @@ impl Pump {
         if let Some(published) = self.runtime.published() {
             self.planner.tick(&published.settings);
         }
+        crate::rune_ui::labs::slippy::hud::tick();
         while let Ok(event) = self.indicator_events.try_recv() {
             indicator.handle(event);
         }

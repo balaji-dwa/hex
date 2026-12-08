@@ -394,6 +394,8 @@ pub struct LabsSettings {
     pub api_timestamps: bool,
     /// Team sign-in (macOS Dev lab).
     pub team_auth: bool,
+    /// Fn gestures for Slippy (macOS Dev lab).
+    pub fn_slippy: bool,
     /// "While dictating" applies only while the default output is speakers;
     /// headphones are left alone.
     pub speakers_only: bool,
@@ -672,6 +674,7 @@ impl Default for LabsSettings {
             api_processing: false,
             api_timestamps: false,
             team_auth: false,
+            fn_slippy: false,
             speakers_only: false,
             app_model_switching: false,
             model_switch_shortcut: false,

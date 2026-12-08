@@ -391,6 +391,9 @@ pub(crate) fn apply(settings: &LabsSettings) {
     {
         crate::dictation::audio::notify_policy_changed();
         crate::audio::airpods_stereo::reconcile();
+        if !fn_slippy_enabled() {
+            crate::rune_ui::labs::slippy::hud::revoke();
+        }
     }
     #[cfg(target_os = "linux")]
     if !airpods_direct_capture() {
@@ -450,6 +453,21 @@ pub fn log_launch() {
 mod tests {
     use super::cli::resolve;
     use super::*;
+
+    #[test]
+    fn fn_slippy_settings_default_off_and_require_a_dev_macos_build() {
+        let mut settings = crate::app_settings::AppSettings {
+            labs: serde_json::from_str("{}").unwrap(),
+            ..Default::default()
+        };
+        assert!(!fn_slippy(&settings));
+        let feature = crate::labs::Feature::FnSlippy;
+        feature.set(&mut settings, true);
+        assert_eq!(fn_slippy(&settings), cfg!(target_os = "macos"));
+        assert!(!feature.audience().reaches(false));
+        assert!(feature.audience().reaches(true));
+        assert_eq!(feature.oses(), &[crate::labs::Os::Macos]);
+    }
 
     #[test]
     fn graduated_features_answer_by_name() {

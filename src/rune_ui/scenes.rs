@@ -936,6 +936,22 @@ pub(super) const SCENES: &[Scene] = &[
         ui.pane = Pane::HudLab;
     }),
     ("mac-labs", labs_with_some_on),
+    #[cfg(target_os = "macos")]
+    ("slippy-hud", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::fixture(false));
+    }),
+    #[cfg(target_os = "macos")]
+    ("slippy-hud-peek", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::fixture(true));
+    }),
+    ("mac-labs-fn-slippy", |ui| {
+        *ui = mac_fixture();
+        ui.labs_open = true;
+        ui.settings.labs.fn_slippy = true;
+        ui.lab_store.search = rune::TextEdit::new(crate::labs::Feature::FnSlippy.title());
+    }),
     // Where hex://labs/live-text lands: its group's chip.
     ("mac-labs-link", |ui| {
         *ui = mac_fixture();

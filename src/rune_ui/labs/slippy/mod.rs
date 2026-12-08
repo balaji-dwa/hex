@@ -1,12 +1,20 @@
 pub(crate) mod capsule;
 mod dictation_pill;
+pub(crate) mod hud;
+mod hud_gesture;
+mod hud_view;
 mod pane;
 mod shortcut;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dictation_pill::{install, offer_dictation};
+pub(crate) use dictation_pill::offer_dictation;
+
+pub(crate) fn install(app: &mut rune::App<Ui>) {
+    dictation_pill::install(app);
+    hud::install(app);
+}
 pub(in crate::rune_ui) use pane::{Data, open_link, poll, view};
 pub(crate) use shortcut::{Key, key};
 

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ const PREWARM_LIMIT: usize = 12;
 /// before it notifies with what the detail has.
 const LAG_RETRIES: u8 = 3;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HUD_WAKE: OnceLock<fn()> = OnceLock::new();
 static SERVICE: Mutex<Service> = Mutex::new(Service {
     worker: None,
     stopping: None,
@@ -68,6 +69,7 @@ struct Shared {
     cancelled: AtomicBool,
     reauth: AtomicBool,
     pane: AtomicBool,
+    hud_open: AtomicBool,
     state: Mutex<State>,
     wake: Wake,
     cache: DiskCache,
@@ -131,6 +133,7 @@ enum Command {
     Stop,
     /// A timed poll: the selected thread is asked again only once it moved.
     Poll,
+    ViewerClosed,
     /// The Refresh button: the selected thread is asked again regardless.
     Refresh,
     Select,
@@ -145,8 +148,19 @@ pub(crate) fn active() -> bool {
 
 fn deactivate() {
     ACTIVE.store(false, Ordering::Release);
+    crate::rune_ui::labs::slippy::hud::revoke();
     #[cfg(all(target_os = "macos", not(test)))]
     super::stop_shared();
+}
+
+pub(crate) fn watch_hud(wake: fn()) {
+    let _ = HUD_WAKE.set(wake);
+}
+
+pub(crate) fn set_hud_open(open: bool) {
+    if let Ok(handle) = handle() {
+        handle.set_view_open(&handle.shared.hud_open, open);
+    }
 }
 
 pub(crate) fn handle() -> Result<Handle, Error> {
@@ -214,10 +228,9 @@ pub(super) fn reconcile_with(
         }
     }
     if let Some(worker) = &service.worker {
-        let was_open = worker.handle.shared.pane.swap(pane, Ordering::AcqRel);
-        if pane && !was_open {
-            let _ = worker.handle.send(Command::Poll);
-        }
+        worker
+            .handle
+            .set_view_open(&worker.handle.shared.pane, pane);
     }
 }
 
@@ -243,6 +256,20 @@ impl Service {
 }
 
 impl Handle {
+    fn set_view_open(&self, viewer: &AtomicBool, open: bool) {
+        if viewer.swap(open, Ordering::AcqRel) == open {
+            return;
+        }
+        if open {
+            if self.shared.hud_open.load(Ordering::Acquire) {
+                self.shared.update(|_| {});
+            }
+            let _ = self.send(Command::Poll);
+        } else if !self.shared.viewed() {
+            let _ = self.send(Command::ViewerClosed);
+        }
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         let state = self.shared.state.lock().unwrap();
         let mut tasks: Vec<_> = state.tasks.values().cloned().collect();
@@ -423,14 +450,36 @@ impl Shared {
         let mut state = self.state.lock().unwrap();
         if !self.cancelled.load(Ordering::Acquire) {
             f(&mut state);
+            if self.hud_open.load(Ordering::Acquire)
+                && state.selection.is_none()
+                && let Some(ts) = state
+                    .tasks
+                    .values()
+                    .max_by_key(|task| (task.status.working(), task.updated_at, &task.ts))
+                    .map(|task| task.ts.clone())
+            {
+                state.detail = state.details.get(&ts).cloned().map(Ok);
+                state.selection = Some(ts);
+            }
             state.version = state.version.wrapping_add(1);
             drop(state);
-            (self.wake)();
+            self.wake_views();
         }
     }
 
+    fn wake_views(&self) {
+        (self.wake)();
+        if let Some(wake) = HUD_WAKE.get() {
+            wake();
+        }
+    }
+
+    fn viewed(&self) -> bool {
+        self.pane.load(Ordering::Acquire) || self.hud_open.load(Ordering::Acquire)
+    }
+
     fn interval(&self) -> Duration {
-        if self.pane.load(Ordering::Acquire)
+        if self.viewed()
             || self
                 .state
                 .lock()
@@ -457,6 +506,7 @@ impl Worker {
             cancelled: AtomicBool::new(false),
             reauth: AtomicBool::new(false),
             pane: AtomicBool::new(pane),
+            hud_open: AtomicBool::new(false),
             state: Mutex::default(),
             wake,
             cache: DiskCache::new(auth.cache_dir(member)),
@@ -568,6 +618,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 poll(shared, client, path, &mut cursor);
                 detail(shared, client, matches!(command, Command::Refresh));
             }
+            Command::ViewerClosed => {}
             Command::Select => detail(shared, client, false),
             Command::Preview => preview(shared, client),
             Command::Submit(prepare, answer) => {
@@ -831,7 +882,7 @@ fn finish(shared: &Shared, result: Result<Task, Error>, answer: Answer) {
         Err(error) => report(shared, *error),
     }
     let _ = answer.send(result);
-    (shared.wake)();
+    shared.wake_views();
 }
 
 fn report(shared: &Shared, error: Error) {
@@ -860,7 +911,7 @@ fn report(shared: &Shared, error: Error) {
 /// list's task (unless `force`), else a fresh one. A transient failure
 /// keeps the kept detail on screen.
 fn detail(shared: &Shared, client: &Client, force: bool) {
-    if !shared.pane.load(Ordering::Acquire) {
+    if !shared.viewed() {
         return;
     }
     let (ts, kept) = {
@@ -1300,7 +1351,7 @@ fn settle(
         if !notify {
             return;
         }
-        if state.selection.as_deref() != Some(&task.ts) || !shared.pane.load(Ordering::Acquire) {
+        if state.selection.as_deref() != Some(&task.ts) || !shared.viewed() {
             state.unread.insert(task.ts.clone());
         }
     });

@@ -844,6 +844,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::Planner, Some(Pane::Planner.icon())));
         rows.push(row(Feature::TeamAuth, None));
+        rows.push(row(Feature::FnSlippy, None));
     }
     // The picker is a Mac gesture and History; elsewhere neither exists.
     if caps.os == super::platform::Os::Macos {
@@ -1098,6 +1099,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::ApiProcessing => "lab-api-processing",
         Feature::ApiTimestamps => "lab-api-timestamps",
         Feature::TeamAuth => "lab-team-auth",
+        Feature::FnSlippy => "lab-fn-slippy",
         Feature::SpeakersOnly => "lab-speakers-only",
         Feature::KeepMicrophoneOpen => "lab-keep-microphone-open",
         Feature::VoicePrompt => "lab-voice-prompt",

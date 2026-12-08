@@ -31,6 +31,10 @@ impl Status {
         matches!(self, Self::Queued | Self::Running)
     }
 
+    pub(crate) fn working(self) -> bool {
+        !matches!(self, Self::Done | Self::Failed)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Queued => "Queued",

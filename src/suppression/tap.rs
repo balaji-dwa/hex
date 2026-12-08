@@ -559,6 +559,7 @@ impl TapSet {
             }
         }
         if interrupted {
+            crate::rune_ui::labs::slippy::hud::interrupt();
             send_input(context, InputEvent::TapDisabled, CaptureInstant::ZERO);
         }
     }
@@ -661,4 +662,41 @@ pub(super) fn reenable_disabled_taps(
         }
     }
     tracing::warn!(tap, reason, "macOS disabled the event tap; re-enabled it");
+}
+
+pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
+    use crate::app_settings::{
+        COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+    };
+    use crate::rune_ui::labs::slippy::hud::{self, TapDisposition, TapEvent};
+    use std::time::Instant;
+
+    // SAFETY: the caller supplies a valid flags or keyboard event.
+    let flags = crate::app_settings::normalized_modifier_flags(
+        unsafe { CGEventGetFlags(event) },
+        physical_keys::snapshot(),
+    );
+    let at = Instant::now();
+    let fn_down = flags & FUNCTION_KEY_MASK != 0;
+    let other_mods =
+        flags & (SHIFT_KEY_MASK | CONTROL_KEY_MASK | OPTION_KEY_MASK | COMMAND_KEY_MASK) != 0;
+    let event = if event_type == EVENT_FLAGS_CHANGED {
+        TapEvent::Flags {
+            at,
+            fn_down,
+            other_mods,
+        }
+    } else {
+        TapEvent::Key {
+            at,
+            // SAFETY: the caller supplies a valid key-down or key-up event.
+            code: unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) } as u16,
+            down: event_type == EVENT_KEY_DOWN,
+            // SAFETY: same keyboard event.
+            repeat: unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0,
+            fn_down,
+            other_mods,
+        }
+    };
+    hud::tap_event(event) == TapDisposition::Swallow
 }

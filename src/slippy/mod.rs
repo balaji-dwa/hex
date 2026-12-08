@@ -16,8 +16,12 @@ mod tests;
 pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use chrome_bridge::{start_shared, stop_shared};
-pub(crate) use client::{AttachmentMeta, Detail, Error, Origin, Role, Status, Task, valid_ts};
-pub(crate) use sync::{FileKey, Snapshot, active, handle, reconcile, sign_out, snapshot};
+pub(crate) use client::{
+    AttachmentMeta, Detail, Error, Message, Origin, Role, Status, Task, valid_ts,
+};
+pub(crate) use sync::{
+    FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
+};
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;

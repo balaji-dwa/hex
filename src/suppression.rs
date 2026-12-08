@@ -707,6 +707,7 @@ unsafe extern "C" fn event_callback(
         crate::middle_mouse_dictation::reset();
         #[cfg(hex_capture)]
         crate::screenshots::reset_tap();
+        crate::rune_ui::labs::slippy::hud::interrupt();
         send_input(context, InputEvent::TapDisabled, CaptureInstant::ZERO);
         return event;
     }
@@ -765,6 +766,14 @@ unsafe extern "C" fn event_callback(
             let at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
             crate::caps_lock_dictation::alpha_shift(shift, at);
         }
+    }
+    if matches!(
+        event_type,
+        EVENT_FLAGS_CHANGED | EVENT_KEY_DOWN | EVENT_KEY_UP
+    ) && crate::rune_ui::labs::slippy::hud::is_active()
+        && tap::slippy_hud_tap(event_type, event)
+    {
+        return ptr::null_mut();
     }
     #[cfg(hex_capture)]
     let screenshot_swallows = match screenshot_tap(event_type, event) {
