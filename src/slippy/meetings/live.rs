@@ -50,9 +50,6 @@ pub(crate) struct PrepSheet {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActiveTask {
     pub id: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub kind: String,
     pub topic: String,
     pub status: String,
 }
@@ -69,8 +66,6 @@ pub(crate) enum CardKind {
 pub(crate) struct LiveCard {
     pub seq: u64,
     pub kind: CardKind,
-    #[allow(dead_code)]
-    pub label: String,
     pub question: Option<String>,
     pub text: String,
     pub sources: Vec<String>,
@@ -738,21 +733,9 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
             if text.is_empty() {
                 return None;
             }
-            let label = match ev
-                .payload
-                .get("category")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-            {
-                "math" => "Math",
-                "context" => "Context",
-                "web" => "Web",
-                _ => "Live note",
-            };
             Some(LiveCard {
                 seq: ev.seq,
                 kind: CardKind::Whisper,
-                label: label.into(),
                 question: None,
                 text,
                 sources: extract_sources(&ev.payload),
@@ -772,7 +755,6 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
             Some(LiveCard {
                 seq: ev.seq,
                 kind: CardKind::Answer,
-                label: "Answer".into(),
                 question,
                 text,
                 sources: extract_sources(&ev.payload),
@@ -799,7 +781,6 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
                     Some(LiveCard {
                         seq: ev.seq,
                         kind: CardKind::Finding,
-                        label: "Slippy".into(),
                         question: topic,
                         text,
                         sources: Vec::new(),
@@ -814,7 +795,6 @@ fn wire_event_to_card(ev: LiveEventWire) -> Option<LiveCard> {
                     Some(LiveCard {
                         seq: ev.seq,
                         kind: CardKind::PdfReady,
-                        label: "Brief PDF".into(),
                         question: None,
                         text: format!("{filename} ready (attaches to #meeting-notes)"),
                         sources: Vec::new(),
