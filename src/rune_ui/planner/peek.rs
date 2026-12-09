@@ -90,14 +90,22 @@ impl HoldPreviewGate {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+enum OptionGesture {
+    #[default]
+    Idle,
+    Pressed(crate::audio::CaptureInstant),
+    Dirty,
+}
+
 /// Pure state machine observing raw input edges to detect a clean single tap of
 /// Option alone (< 280 ms, no other modifier, key, or mouse click), optionally
 /// waiting out the double-tap window so double-tap dictation lock never flashes.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct OptionTapDetector {
-    pressed_at: Option<crate::audio::CaptureInstant>,
-    contaminated: bool,
+    gesture: OptionGesture,
     pending_tap_at: Option<crate::audio::CaptureInstant>,
 }
 
@@ -105,8 +113,8 @@ pub(crate) struct OptionTapDetector {
 impl OptionTapDetector {
     /// Observes one modifier/key/mouse event. Returns `true` immediately on a
     /// clean Option-alone tap when `defer_for_double_tap` is false; when true,
-    /// arms `pending_tap_at` for [`Self::poll_deferred`] and cancels it if any
-    /// second Option press or other input arrives within `DOUBLE_TAP_DEFER`.
+    /// arms `pending_tap_at` for [`Self::poll_deferred`] and cancels it if a
+    /// second Option press arrives within `DOUBLE_TAP_DEFER`.
     pub(crate) fn observe(
         &mut self,
         event: crate::suppression::InputEvent,
@@ -128,23 +136,24 @@ impl OptionTapDetector {
             InputEvent::Flags(flags) => {
                 let mods = flags & RELEVANT_MODS;
                 if mods == OPTION_KEY_MASK {
-                    // A second Option press during the double-tap window cancels any
-                    // pending single-tap toggle (the user is double-tapping to lock dictation).
-                    if self.pending_tap_at.is_some() {
+                    if self
+                        .pending_tap_at
+                        .is_some_and(|at| now.duration_since(at) < DOUBLE_TAP_DEFER)
+                    {
                         self.pending_tap_at = None;
-                        self.contaminated = true;
-                        self.pressed_at = None;
+                        self.gesture = OptionGesture::Dirty;
                         return false;
                     }
-                    if self.pressed_at.is_none() && !self.contaminated {
-                        self.pressed_at = Some(now);
+                    if matches!(self.gesture, OptionGesture::Idle) {
+                        self.gesture = OptionGesture::Pressed(now);
                     }
                     false
                 } else if mods == 0 {
-                    let tapped = self.pressed_at.take().is_some_and(|started| {
-                        !self.contaminated && now.duration_since(started) < OPTION_TAP_MAX
-                    });
-                    self.contaminated = false;
+                    let tapped = matches!(
+                        std::mem::replace(&mut self.gesture, OptionGesture::Idle),
+                        OptionGesture::Pressed(started)
+                            if now.duration_since(started) < OPTION_TAP_MAX
+                    );
                     if tapped {
                         if defer_for_double_tap {
                             self.pending_tap_at = Some(now);
@@ -156,16 +165,19 @@ impl OptionTapDetector {
                         false
                     }
                 } else {
-                    self.pending_tap_at = None;
-                    self.contaminated = true;
-                    self.pressed_at = None;
+                    self.gesture = OptionGesture::Dirty;
                     false
                 }
             }
-            _ => {
+            InputEvent::TapDisabled => {
+                self.gesture = OptionGesture::Idle;
                 self.pending_tap_at = None;
-                self.contaminated = true;
-                self.pressed_at = None;
+                false
+            }
+            InputEvent::Key { .. } | InputEvent::PhysicalKeyDown { .. } | InputEvent::MouseDown => {
+                if matches!(self.gesture, OptionGesture::Pressed(_)) {
+                    self.gesture = OptionGesture::Dirty;
+                }
                 false
             }
         }
@@ -1130,6 +1142,103 @@ mod tests {
         assert!(!detector.poll_deferred(at(4_350), false));
         assert!(detector.poll_deferred(at(4_400), false));
         assert!(!detector.poll_deferred(at(4_500), false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn option_tap_works_on_first_press_after_typing_clicking_or_tap_disable() {
+        use crate::app_settings::{FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK};
+        use crate::audio::CaptureInstant;
+        use crate::suppression::{HidClock, HidTiming, InputEvent};
+
+        let at = |ms: u64| CaptureInstant::ZERO + Duration::from_millis(ms);
+        let mut detector = OptionTapDetector::default();
+
+        assert!(!detector.observe(
+            InputEvent::PhysicalKeyDown {
+                code: 0,
+                timing: HidTiming {
+                    raw: 0,
+                    clock: HidClock::Arrival,
+                    received_at: at(0),
+                },
+            },
+            at(0),
+            false,
+        ));
+        assert!(!detector.observe(
+            InputEvent::Key {
+                code: 0,
+                down: true,
+                flags: 0,
+            },
+            at(5),
+            false,
+        ));
+        assert!(!detector.observe(
+            InputEvent::Key {
+                code: 0,
+                down: false,
+                flags: 0,
+            },
+            at(60),
+            false,
+        ));
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(200), false));
+        assert!(
+            detector.observe(InputEvent::Flags(0), at(290), false),
+            "first Option tap after normal typing must toggle"
+        );
+
+        assert!(!detector.observe(InputEvent::MouseDown, at(500), false));
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(700), false));
+        assert!(
+            detector.observe(InputEvent::Flags(0), at(790), false),
+            "first Option tap after mouse click must toggle"
+        );
+
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(1_000), true));
+        assert!(!detector.observe(InputEvent::Flags(0), at(1_080), true));
+        assert!(!detector.observe(InputEvent::MouseDown, at(1_150), true));
+        assert!(!detector.observe(
+            InputEvent::Key {
+                code: 0,
+                down: true,
+                flags: 0,
+            },
+            at(1_200),
+            true,
+        ));
+        assert!(
+            detector.poll_deferred(at(1_380), false),
+            "non-Option input during double-tap defer must not cancel the pending tap"
+        );
+
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(2_000), false));
+        assert!(!detector.observe(InputEvent::TapDisabled, at(2_040), false));
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(2_500), false));
+        assert!(
+            detector.observe(InputEvent::Flags(0), at(2_590), false),
+            "Option tap after TapDisabled must toggle"
+        );
+
+        assert!(!detector.observe(InputEvent::Flags(SHIFT_KEY_MASK), at(3_000), false));
+        assert!(!detector.observe(
+            InputEvent::Flags(SHIFT_KEY_MASK | OPTION_KEY_MASK),
+            at(3_030),
+            false,
+        ));
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(3_060), false));
+        assert!(!detector.observe(InputEvent::Flags(0), at(3_100), false));
+
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(3_500), false));
+        assert!(!detector.observe(
+            InputEvent::Flags(OPTION_KEY_MASK | FUNCTION_KEY_MASK),
+            at(3_530),
+            false,
+        ));
+        assert!(!detector.observe(InputEvent::Flags(OPTION_KEY_MASK), at(3_560), false));
+        assert!(!detector.observe(InputEvent::Flags(0), at(3_600), false));
     }
 
     #[cfg(target_os = "macos")]
