@@ -7,6 +7,7 @@ mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
 mod sync;
+mod telemetry;
 mod thread_match;
 
 #[cfg(test)]
@@ -45,6 +46,7 @@ pub(crate) fn send_annotation_bundle(
             text: payload.text,
             files: vec![payload.attachment],
             thread_key: payload.thread_key,
+            encode_ms: Some(payload.encode_ms),
         })
     })
 }

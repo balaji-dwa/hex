@@ -16,6 +16,7 @@ pub(super) struct BundlePayload {
     pub text: String,
     pub attachment: Attachment,
     pub thread_key: Option<ThreadContextKey>,
+    pub encode_ms: f64,
 }
 
 pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
@@ -45,6 +46,7 @@ pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
         .as_ref()
         .and_then(|info| info.crops.first())
         .map(|c| c.rect(&manifest.target.frame));
+    let encode_started = std::time::Instant::now();
     let attachment = candidates
         .into_iter()
         .flatten()
@@ -73,10 +75,12 @@ pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
             super::image::attachment(super::image::Kind::Annotation, &upload_bytes).ok()
         })
         .ok_or(Error::Image)?;
+    let encode_ms = super::telemetry::duration_ms(encode_started.elapsed());
     Ok(BundlePayload {
         text,
         attachment,
         thread_key,
+        encode_ms,
     })
 }
 
