@@ -21,7 +21,7 @@ use crate::dictation::service::{
 use crate::dictation::{DictationClip, Finish, POST_RELEASE_TAIL};
 use crate::feedback::{self, Tone};
 use crate::parakeet::{DictationWorker, TranscriptionTarget, WorkerEvent};
-use crate::suppression::{DictationHotkey, DiscardCause, HotkeyAction, InputMonitor, TapPolicy};
+use crate::suppression::{DictationHotkey, HotkeyAction, InputMonitor, TapPolicy};
 
 #[cfg(hex_capture)]
 pub(crate) mod cancelled_words;
@@ -37,7 +37,10 @@ mod stop_phrase;
 
 use capture_actions::{control_dictation, handle_hotkey_action, paste_last};
 use context_watch::ContextWatch;
-use events::handle_dictation_event;
+use events::{
+    CaptureEnd, emit_engine_state, emit_state, end_capture, fail_capture, handle_dictation_event,
+    report_capture_end,
+};
 #[cfg(hex_capture)]
 use guards::paste_picker_paused;
 use guards::{Release, WarmRelease, capture_boundary, capture_refusal, paste_last_refusal};
@@ -1121,12 +1124,16 @@ pub fn listen(
         let capture_escape = false;
         // A held Hold capture takes Escape once it is past the hold threshold;
         // Toggle's cancel key (and Caps Lock / extra rows' cancel keys) is
-        // Hex's only while its recording runs. During a programmatic capture
-        // the listener ignores every key, so the policy claims nothing.
+        // Hex's only while its recording runs. A YOLO Return waiting out its
+        // window keeps the Escape meant to cancel it away from the app in
+        // front, so that Escape never closes a modal or aborts a turn there.
+        // During a programmatic capture the listener ignores every key, so the
+        // policy claims nothing.
         input_monitor.set_tap_policy(TapPolicy::for_listener(
             programmatic.is_some(),
             capture_escape,
             hotkeys.takes_escape(CaptureInstant::now()),
+            crate::dictation::yolo_mode::return_pending(),
             hotkeys.recording_cancel(),
         ));
         if received_worker_event {
@@ -1404,95 +1411,6 @@ fn cancel_programmatic_capture(
             outcome: TerminalOutcome::Cancelled,
         },
     );
-    Ok(())
-}
-
-fn fail_capture(
-    message: String,
-    worker: &DictationWorker,
-    device: &str,
-    events: &mut EventLog,
-    indicator: DictationSink<'_>,
-) -> Result<()> {
-    feedback::play(Tone::Error);
-    events.dictation(DictationPhase::Failed(message.clone()), "")?;
-    indicator.send(DictationIndicatorEvent::Failed {
-        message: Some(message),
-    });
-    emit_engine_state(events, false, worker, device)
-}
-
-#[derive(Clone, Copy)]
-enum CaptureEnd {
-    /// The capture never became a dictation; no feedback tone.
-    Discarded(Option<DiscardCause>),
-    /// The capture ended unfinished: the cancel shortcut, or Hex itself
-    /// when its shortcuts were suspended or the event tap was lost.
-    Cancelled,
-}
-
-/// Cancels the active capture before reporting the ending.
-fn end_capture(
-    end: CaptureEnd,
-    dictation: &DictationAudio,
-    device: &str,
-    events: &mut EventLog,
-    indicator: DictationSink<'_>,
-) -> Result<()> {
-    dictation.cancel()?;
-    report_capture_end(end, device, events, indicator)
-}
-
-fn report_capture_end(
-    end: CaptureEnd,
-    device: &str,
-    events: &mut EventLog,
-    indicator: DictationSink<'_>,
-) -> Result<()> {
-    let indicator_event = match end {
-        CaptureEnd::Discarded(cause) => {
-            events.discarded_dictation(cause.map(DiscardCause::as_str))?;
-            DictationIndicatorEvent::Discarded
-        }
-        CaptureEnd::Cancelled => {
-            events.dictation(DictationPhase::Cancelled, "")?;
-            DictationIndicatorEvent::Cancelled
-        }
-    };
-    indicator.send(indicator_event);
-    emit_state(events, false, device)
-}
-
-fn emit_state(events: &mut EventLog, suppressed: bool, device: &str) -> Result<()> {
-    emit_voice_state(events, suppressed, false, device)
-}
-
-fn emit_engine_state(
-    events: &mut EventLog,
-    capturing: bool,
-    worker: &DictationWorker,
-    device: &str,
-) -> Result<()> {
-    emit_voice_state(events, capturing, worker.is_busy(), device)
-}
-
-fn emit_voice_state(
-    events: &mut EventLog,
-    capturing: bool,
-    transcribing: bool,
-    device: &str,
-) -> Result<()> {
-    events.emit(&VoiceEvent::State {
-        timestamp_ms: now_ms(),
-        state: if capturing {
-            VoiceState::Dictating
-        } else if transcribing {
-            VoiceState::Transcribing
-        } else {
-            VoiceState::Listening
-        },
-        device: device.into(),
-    })?;
     Ok(())
 }
 
@@ -2100,15 +2018,18 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_or_a_held_dictation_claims_escape() {
+    fn a_capture_a_held_dictation_or_a_yolo_return_claims_escape() {
         // The capture picker would otherwise claim Escape that the listener
         // then ignores during a programmatic dictation.
-        assert!(!TapPolicy::for_listener(true, true, false, None).takes_escape());
-        assert!(!TapPolicy::for_listener(true, false, true, None).takes_escape());
-        assert!(TapPolicy::for_listener(false, true, false, None).takes_escape());
-        assert!(TapPolicy::for_listener(false, false, true, None).takes_escape());
+        assert!(!TapPolicy::for_listener(true, true, false, true, None).takes_escape());
+        assert!(!TapPolicy::for_listener(true, false, true, false, None).takes_escape());
+        assert!(TapPolicy::for_listener(false, true, false, false, None).takes_escape());
+        assert!(TapPolicy::for_listener(false, false, true, false, None).takes_escape());
+        // A YOLO Return waiting to fire keeps the Escape that would cancel it
+        // away from the app in front.
+        assert!(TapPolicy::for_listener(false, false, false, true, None).takes_escape());
         // A hands-free dictation never takes Escape from the app (#786).
-        assert!(!TapPolicy::for_listener(false, false, false, None).takes_escape());
+        assert!(!TapPolicy::for_listener(false, false, false, false, None).takes_escape());
     }
 
     #[test]

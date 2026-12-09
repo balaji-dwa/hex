@@ -1,71 +1,6 @@
 //! The finished capsule's lines, and the routing helpers behind them.
 use super::*;
 
-/// State of the inline post-send `Always…` rule configurator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AlwaysConfig {
-    pub(crate) rule_match: RuleMatch,
-    /// For website matches with a subpath: true = subpath, false = whole site.
-    pub(crate) use_subpath: bool,
-    pub(crate) session_id: String,
-    pub(crate) session_name: String,
-    /// `(target_folder, display_name)` when the target session's project folder is known.
-    pub(crate) project_dir: Option<(String, String)>,
-    /// True = specific session (`ses_…`), false = project folder's newest session.
-    pub(crate) to_session: bool,
-}
-
-impl AlwaysConfig {
-    pub(crate) fn new(
-        rule_match: RuleMatch,
-        session_id: String,
-        session_name: String,
-        directory: Option<&str>,
-    ) -> Self {
-        let use_subpath = match &rule_match {
-            RuleMatch::Site {
-                default_subpath, ..
-            } => *default_subpath,
-            _ => false,
-        };
-        let project_dir = directory
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| {
-                let path = std::path::Path::new(dir);
-                let target = shorten_home(path);
-                let display = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| target.clone());
-                (target, display)
-            });
-        Self {
-            rule_match,
-            use_subpath,
-            session_id,
-            session_name,
-            project_dir,
-            to_session: true,
-        }
-    }
-
-    /// The `(RuleKind, key, target)` that clicking `Save rule` persists.
-    pub(crate) fn save_spec(&self) -> (scrawl_capture::RuleKind, String, String) {
-        let (kind, key) = self.rule_match.rule_key(self.use_subpath);
-        let target = if self.to_session {
-            self.session_id.clone()
-        } else {
-            self.project_dir
-                .as_ref()
-                .map(|(path, _)| path.clone())
-                .unwrap_or_else(|| self.session_id.clone())
-        };
-        (kind, key, target)
-    }
-}
-
 /// The permission helper as the finished capsule draws it: what's needed
 /// and why in one line, and the one thing to do about it.
 pub(super) fn permission_done(need: CaptureNeed, grant: Grant) -> Done {
@@ -111,6 +46,9 @@ pub(super) fn permission_lines(need: CaptureNeed, grant: Grant) -> Done {
 
 pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
     match phase {
+        // The `Always…` configurator keeps the capsule up while Kit picks
+        // its rule's scope, whether or not the pointer is on it.
+        Phase::Routed(routed) if routed.always.is_some() => None,
         Phase::Routed(r)
             if !r.delivered
                 && !r.taken_back
@@ -504,6 +442,8 @@ pub(super) fn offered_again(route: Route, from: &Dest, too_late: bool, now: f64)
         delivered: false,
         sending: false,
         queued: false,
+        always: None,
+        rule_saved: false,
     })
 }
 
@@ -535,14 +475,21 @@ pub(super) fn lone_back(from: &Dest, now: f64) -> Routed {
         delivered: false,
         sending: false,
         queued: false,
+        always: None,
+        rule_saved: false,
     }
 }
 
-pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
-    // A rule's Undo stops its send, so it lasts until the router posts it:
-    // the ring counts the router's hold, and Undo goes once the send has.
+pub(super) fn routed_done(routed: &Routed, rule_match: Option<&RuleMatch>, now: f64) -> Done {
+    // Before it goes, a rule's ring counts the router's hold; once the
+    // router acknowledges the send, Undo keeps a full undo_s() window of its
+    // own (the router took `routed.at` then).
     let going = routed.delivered || routed.sending;
-    let window = send_hold_s();
+    let window = if routed.delivered {
+        undo_s()
+    } else {
+        send_hold_s()
+    };
     let countdown = (!going && now - routed.at < window).then_some(routed.at + window);
     let base = match &routed.route {
         // Sent nowhere, it waits for a pick: a click on Send to… reopens the list.
@@ -557,32 +504,52 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
                 },
             )
         },
-        Route::Rule { to, by, .. } => Done {
-            strong_text: true,
-            // Never the model's name in the capsule: a confident pick reads
-            // "Smart", a rule "Rule".
-            why: (!routed.delivered).then(|| {
-                match by {
-                    AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
-                    AutoSendBy::Jev => tr("Smart"),
-                }
-                .into()
-            }),
-            // Jev or the last pick chose it, not a rule: `Always…` turns the
-            // pick into one, as it does after a manual send.
-            always_button: matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick).then_some(false),
-            undo: !going,
-            countdown,
-            window,
-            ..Done::plain(
-                Lead::Check,
-                if routed.delivered {
-                    sent_to(&to.name)
+        Route::Rule { to, by, .. } => {
+            let open = routed.always.is_some();
+            Done {
+                strong_text: true,
+                // Never the model's name in the capsule: a confident pick
+                // reads "Smart", a rule "Rule". Saved from the configurator,
+                // it says that instead.
+                why: if routed.rule_saved {
+                    Some(tr("Rule saved").into())
                 } else {
-                    tr_fill("Sending to {}", &short(&to.name))
+                    (!routed.delivered).then(|| {
+                        match by {
+                            AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
+                            AutoSendBy::Jev => tr("Smart"),
+                        }
+                        .into()
+                    })
                 },
-            )
-        },
+                // Jev or the last pick chose it, not a rule: `Always…` turns
+                // the pick into one, as it does after a manual send. With no
+                // scope to match (a bare `localhost`, an unbundled build)
+                // there is no rule to save, so it never shows.
+                always_button: (rule_match.is_some()
+                    && !routed.rule_saved
+                    && matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick))
+                .then_some(open),
+                always_popover: routed.always.clone(),
+                // Undo stays up while the router is posting (a click still
+                // stops the send), and for a full undo_s() once it went.
+                undo: open || !routed.delivered || now - routed.at < window,
+                // Open, the configurator holds the send: the ring stands
+                // still, as a pick's does. Mid-flight there is nothing left
+                // to count.
+                countdown: (!open && !routed.sending && now - routed.at < window)
+                    .then_some(routed.at + window),
+                window,
+                ..Done::plain(
+                    Lead::Check,
+                    if routed.delivered {
+                        sent_to(&to.name)
+                    } else {
+                        tr_fill("Sending to {}", &short(&to.name))
+                    },
+                )
+            }
+        }
         Route::ResolvingRule { name } => Done {
             strong_text: true,
             why: Some(tr(AutoSendBy::Rule.label()).into()),
@@ -663,8 +630,10 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
             )),
             ..base
         },
+        // Undo, `Always…` and Inspect each take the top line's one action
+        // slot: Inspect waits until the send can no longer be taken back.
         None => Done {
-            inspect: base.split.is_none(),
+            inspect: !base.undo && base.always_button.is_none() && base.split.is_none(),
             ..base
         },
     }

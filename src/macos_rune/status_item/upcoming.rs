@@ -24,17 +24,18 @@ pub(super) fn refresh_upcoming() {
         };
         let labels = rows.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
         let meetings = rows.into_iter().map(|row| row.meeting).collect::<Vec<_>>();
-        let unchanged = {
+        let was_hidden = controller.upcoming_hidden.replace(false);
+        let unchanged = !was_hidden && {
             let current_labels = controller.upcoming_labels.borrow();
             let current_meetings = controller.upcoming_meetings.borrow();
             *current_labels == labels && *current_meetings == meetings
         };
-        controller.upcoming_header.setHidden(false);
-        controller.upcoming_separator.setHidden(false);
-        controller.upcoming_empty.setHidden(!labels.is_empty());
         if unchanged {
             return;
         }
+        controller.upcoming_header.setHidden(false);
+        controller.upcoming_separator.setHidden(false);
+        controller.upcoming_empty.setHidden(!labels.is_empty());
         for (index, item) in controller.upcoming_slots.iter().enumerate() {
             item.setHidden(index >= labels.len());
             if let Some(label) = labels.get(index) {
@@ -51,6 +52,9 @@ pub(super) fn refresh_upcoming() {
 /// Hides the section and forgets what it showed, so showing it again writes
 /// every row anew.
 fn hide_upcoming(controller: &StatusItemController) {
+    if controller.upcoming_hidden.replace(true) {
+        return;
+    }
     controller.upcoming_header.setHidden(true);
     controller.upcoming_empty.setHidden(true);
     controller.upcoming_separator.setHidden(true);
