@@ -16,6 +16,7 @@ impl Feature {
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
             Self::MouseShortcuts => "Mouse shortcuts",
+            Self::CancelAnyMode => "Cancel in any mode",
             Self::PauseBrowser => "Also pause the browser",
             Self::ShareShortcut => "Share dictation shortcut with other apps",
             Self::UnloadIdle => "Free memory when idle",
@@ -25,6 +26,8 @@ impl Feature {
             Self::ReturnToApp => "Return to app",
             Self::SpokenFormatting => "Spoken formatting",
             Self::FillerWords => "Remove filler words",
+            Self::TechWords => "Tech terms",
+            Self::ItalianCleanup => "Clean up Italian",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
             Self::PromptRewrite => "Rewrite as a prompt",
@@ -78,7 +81,7 @@ impl Feature {
             Self::ModesEditor => "Modes editor",
             Self::SkipShortRewrites => "Paste short dictations fast",
             Self::DropTranscribe => "Transcribe dropped audio",
-            Self::PasteLastPicker => "Paste Last picker",
+            Self::KeepCancelledWords => "Keep cancelled words",
             Self::Planner => "Planner",
             Self::TeamAuth => "Team sign-in",
             Self::SlippyHud => "Slippy HUD",
@@ -113,11 +116,18 @@ impl Feature {
             Self::RiseAndFallSounds => "Rise and fall sounds",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
+            Self::DictationMic => "Pick the microphone from the CLI",
+            Self::BackupMicrophone => "Backup microphone",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
+            Self::MeetingTags => "Meeting tags",
+            Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::HorizonTyping => "Type into Omnissa Horizon",
-            Self::CohereSpellings => "Vocabulary for Cohere 2",
+            Self::VocabularySpellings => "Misheard as for every model",
+            Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
+            Self::ShortcutPicksMode => "Each shortcut picks a mode",
+            Self::HistoryActions => "History actions",
         }
     }
 
@@ -142,6 +152,9 @@ impl Feature {
                 "One shortcut swaps dictation to another model and language, and pressing it again swaps back"
             }
             Self::MouseShortcuts => "Use a mouse button, such as a side button, as a shortcut",
+            Self::CancelAnyMode => {
+                "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap"
+            }
             Self::PauseBrowser => {
                 "While dictating with Pause media: YouTube and other tabs, resumed only if Hex paused them"
             }
@@ -166,6 +179,12 @@ impl Feature {
             }
             Self::FillerWords => {
                 "Remove filler words such as um and uh from dictations, without an AI model"
+            }
+            Self::TechWords => {
+                "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub"
+            }
+            Self::ItalianCleanup => {
+                "Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model"
             }
             Self::CleanUpWithAppleIntelligence => {
                 "Fix clearly misheard words and things you correct out loud in each dictation, using Apple Intelligence on this Mac"
@@ -328,8 +347,8 @@ impl Feature {
             Self::DropTranscribe => {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
-            Self::PasteLastPicker => {
-                "Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another."
+            Self::KeepCancelledWords => {
+                "A cancelled dictation keeps what you said in History, labeled Cancelled"
             }
             Self::Planner => {
                 "Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option."
@@ -427,6 +446,12 @@ impl Feature {
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
             }
+            Self::DictationMic => {
+                "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
+            }
+            Self::BackupMicrophone => {
+                "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again."
+            }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
             }
@@ -436,11 +461,26 @@ impl Feature {
             Self::MeetingLifecycleEvents => {
                 "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
             }
+            Self::MeetingTags => {
+                "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown"
+            }
+            Self::MeetingRetranscribe => {
+                "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"
+            }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
             }
-            Self::CohereSpellings => {
-                "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
+            Self::HistoryActions => {
+                "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes"
+            }
+            Self::VocabularySpellings => {
+                "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings"
+            }
+            Self::SoundAlikeVocabulary => {
+                "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same"
+            }
+            Self::ShortcutPicksMode => {
+                "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
             }
         }
     }

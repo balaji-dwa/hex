@@ -20,8 +20,14 @@ row, or that and Hex not set up), the Hex key, Dictate and the bar's Hex mark
 say why in one line instead ("Not enough memory to dictate here", "Download
 English in Hex to dictate", "Finish setting up Hex to dictate") with **Open
 Hex** and ✕, for 8 s, and nothing opens unless Open Hex is tapped
-(`KeyboardDictationBlock`). With a warm session the bar's Hex mark dictates as
-Dictate does; VoiceOver names it for what it does.
+(`KeyboardDictationBlock`). One of those lines is iOS Lockdown Mode: it turns off WebKit's
+`getUserMedia` and Web Audio, which the keyboard's capture needs, so in-keyboard dictation can
+never record there ("Lockdown Mode blocks dictation in the keyboard", Open Hex). No keyboard API
+reports it: the capture page asks its own API as it loads and the answer is kept in the App
+Group (`KeyboardCaptureAvailability`, stamped with the iOS version, since an update may lift or
+add the restriction), so the keyboard hands the dictation to Hex — where dictation uses
+AVAudioEngine and still works — and says why first. With a warm session the bar's Hex mark
+dictates as Dictate does; VoiceOver names it for what it does.
 In-keyboard dictation listens from touch-down, so a tap's or hold's first
 words are kept; moving
 more than 10 pt first opens the style menu, dropping that capture; releasing over a row picks it, and releasing elsewhere leaves
@@ -133,6 +139,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+  Typing insights lists the words you fix most so any pair can be edited or
+  removed on its own without erasing everything.
 - **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
   words space leaves alone and reads your slips as ("moonquikl" becomes "moonquill"),
   10,000 at most. A word gets there two ways. Kept over an autocorrection (tapping what
@@ -754,6 +762,11 @@ dictation is in the language the space bar shows, in the iPhone's region where A
 `KeyboardLanguage.dictationLanguage`; none for Srpski), in the keyboard and in Hex,
 which prepares the new language between dictations (TestFlight build 56: with the
 keyboard on Español, dictation stayed English and Spanish came out "incomprehensible").
+Hex reads the App Group's language and engine switches (`EngineSettings`: Multilingual, the
+14-language model) again each time it comes to the front (`followEngineSettings`), not only
+in a warm session or a keyboard handoff: a launch before the iPhone's first unlock reads
+them all as off, and German then stayed on an English reading until the language was
+switched away and back in Settings.
 Spanish is the iPhone's Spanish, not always Spain's: a region Apple has keeps it
 (es-CL on a Chilean phone), es-419, es-CO and any other Latin American or United
 States region is es-US, then es-MX, plain `es` and no Spanish preferred language
@@ -1094,8 +1107,14 @@ keeps every key whole and in place, and beyond that the keycaps and the gaps bet
 Dictating no longer grows the keyboard. On the iPhone Duo (`KeyboardPosture`,
 model `iPhone19,4`) iOS sets third-party keyboards in an inset platter with a band
 of its own above them, so the strip has no gap there, and the keys follow Apple's
-for each screen: 56 pt rows folded, 59.7 pt unfolded and turned, 51.7 pt unfolded
-upright, starting as far in from the screen's side as Apple's. Folded, the cover
+for each screen: 56 pt rows folded, 63.7 pt unfolded upright (49.6 pt keycaps on 14.1 pt
+gaps) and 55.1 pt unfolded and turned (41.7 pt on 13.4 pt), starting as far in from the
+screen's side as Apple's. The unfolded rows are Apple's, from #3683's screenshots beside
+its keyboard on a Duo (iOS 27.3): 637, 701, 764.7 and 828.3 pt down the 951 pt screen, and
+441.3, 496.7, 551.7 and 606.7 on the 669 pt one. Hex drew 59.7 and 51.7 pt rows, a row 3.3
+and 4 pt short, its keyboard 17 and 7 pt shorter with every row under Apple's. Row 4 stands
+3.3 pt (upright) and 4 pt (turned) above where iOS ends Hex's view, so the rows land on
+Apple's lines counted up from the bottom. Folded, the cover
 screen was measured beside Apple's keyboard on a Duo: its keycaps start 18.5 pt in
 (54.5 px of 1375 at 2.95 px per point), and row 4 stands on row 3's columns: 123
 from the edge to a gap before z, the globe on z (without it, space starts there),
@@ -1203,6 +1222,30 @@ punctuation puts both on row 1 are unchanged. Off, every layout is key for key t
 was. Unit tests only (`KeyboardLayoutTests`, `FullKeyboardEngineTests`): no CI compiles the
 iOS targets, and no physical iPhone run checks it.
 
+## Numbers on row 1 (full keyboard, iPhone, Settings › Labs)
+
+Off by default
+(`experiments.rowOneNumbers`, App Group). With it on, an iPhone's top-row letters carry 1 to
+0, in their columns (q 1 … p 0), upright only (the phone's turned keys are 32 pt, too short for a label and its
+digit), with nothing on rows 2 and 3 and nothing on the 123 and #+= pages: the digits only, where a docked iPad's key flicks carry symbols too. A finger that
+goes down on a top-row letter and then more down than across starts a flick
+(`FullKeyboardEngine.moveFlick`): the touch keeps its key (no slide onto the row below, no
+swipe) and its pull is tracked, 8 pt to start, 18 pt more to the middle. Letting go at or
+past half way types the digit, which is inserted as typed (nothing corrects it) and counts as
+typing for shift and auto-capitalization; short of half way, or pulled back up, the letter goes
+in. A long press that opened the accent menu first doesn't swallow the pull: pulling straight
+down closes the callout and flicks the digit (`AccentCatalog`'s options still open on a still
+hold, and sliding left or right still picks one). The letter keeps its own label and place at
+the key's size; the digit sits 10.5 pt below the keycap's top at 10.5 pt and comes down to the
+middle at 20 pt as the letter fades, and with Reduce Motion it takes the letter's place at once
+past half way. Row 1 has to be ten letters: Deutsch (`ü` makes it eleven), Русский,
+Українська and Ελληνικά have none. A docked iPad keeps Settings › Keyboard › Key flicks and
+its own rows; the Duo folded, the floating iPad, the number pad and the dictation bar draw
+the same keys either way. Off, every key is exactly the one it was. Unit tests only
+(`KeyboardLayoutTests.testIPhoneRowOneNumbersAreTheTopRowsDigitsOnly`,
+`FullKeyboardEngineTests.testPhoneRowOneNumbers`): no CI compiles the iOS targets, no simulator
+or iPhone run checks the drawing, and the callout-then-pull case is the engine's only.
+
 ## Word suggestions (full keyboard)
 
 The strip above the keys shows the words the engine
@@ -1267,8 +1310,8 @@ key. Apple's split follows its own Split Keyboard preference, which a keyboard e
 can't read, so Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator
 has Apple's off until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs ›
 Join the keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`,
-App Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
-51.7 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
+App Group) draws one joined keyboard there instead: unfoldedWide's own 41.7 pt rows on
+a 55.1 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
 from its screen's, with the iPhone's portrait bottom row (123 and the globe to z's
 right edge, the emoji key on x's column when the globe shows, space after them,
 return from m). Off, nothing changes.
@@ -1327,12 +1370,17 @@ the 11- and 13-inch's tab, caps lock and extra keys are a later step), counted f
 screen's bottom, where iPadOS leaves 20 pt empty under a third-party keyboard (3 pt under
 Apple's). Which way up comes from the keyboard's width against the screen, not the size
 classes, which an iPad keeps regular either way. Above the rows the strip is Apple's 44 pt
-bar with the words centred, and above it 44 pt stay clear, as the dictation bar keeps them:
-iPadOS always adds its own 55 pt bar above a docked keyboard (undo, redo, paste; empty in
-Windowed Apps), and in some apps it draws that bar over the keyboard's top instead (Notes on
-an iPad mini, iPadOS 26.6, TestFlight). So Hex is taller than Apple's (353 against 282 pt
-on the mini and 11-inch upright). Docked, the labels keep their upright sizes turned, and
-keys show no balloons, as Apple's don't.
+bar with the words centred, and above it 44 pt stay clear on iPadOS 26 only, as the
+dictation bar keeps them: iPadOS always adds its own 55 pt bar above a docked keyboard
+(undo, redo, paste; empty in Windowed Apps), and on iPadOS 26 some apps draw that bar over
+the keyboard's top instead (Notes on an iPad mini, iPadOS 26.6, TestFlight), so Hex kept the
+room clear there. iPadOS 27 draws the bar above the keyboard: Safari on an 11-inch iPad Pro
+(iPadOS 27.2.1, #3744) put it in the platter's own band and Hex's 44 pt sat empty, on top of
+its empty strip and the gap under it, which is the "very high empty space above the keys"
+the issue reports. So KeyboardMetrics.padKeepsShortcutBarClear keeps the room on 26 and drops
+it on 27, where Hex is Apple's height: the rows are counted up from the view's bottom, so
+every key stays exactly where it was and only the space above the strip goes. Docked, the
+labels keep their upright sizes turned, and keys show no balloons, as Apple's don't.
 Floating (iPadOS makes every keyboard 320 pt wide, with no bar above and its own globe and
 dictation band below), Hex is Apple's floating keyboard: 26 × 38.25 pt keys on a 54.3 pt
 pitch, 35.5 pt shift and delete, 123, space and return on row 3's columns, and the strip
@@ -1393,7 +1441,11 @@ space, however far it goes, as on Apple's (black box, iOS 27.2: taps of 60 to 15
 sliding 8 to 24 pt, and slides of 40 pt in 150 ms, all typed one); a slide of 10 pt used
 to start the trackpad at once and type nothing (TestFlight build 56: "missing the space
 key"). With two or more languages such a slide is a language swipe (Keyboard languages,
-above). In a rollover space keeps its place: a key going down while the space bar is
+above). Settings › Labs › Hold space to dictate (off by default, `experiments.holdSpaceDictates`,
+App Group) makes that same still hold start a dictation instead of the trackpad — the hold the
+Hex key's own does — and letting go types no space, as the trackpad's does; a slide before the
+hold is still a language swipe and a tap is still a space. On an iPhone the space bar has no
+language list to fall back to, so those are the two things a hold can do. In a rollover space keeps its place: a key going down while the space bar is
 still held types the space first, as a held letter's does. The
 full keyboard's trackpad moves as Apple's does (black box, iOS 27.2): the finger drags a
 point through the text at the text's own scale, in two dimensions, and the cursor goes to

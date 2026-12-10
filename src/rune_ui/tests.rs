@@ -4553,6 +4553,8 @@ fn goldens() {
             "mac-labs",
             "mac-labs-link",
             "mac-labs-yolo-mode",
+            // Labs › Cancel in any mode: Hold's cancel row (issue 3399).
+            "hold-cancel",
             "output",
             "modes",
             "modes-picker",
@@ -4580,6 +4582,7 @@ fn goldens() {
 
 mod application_picker;
 mod drop_transcribe;
+mod meeting_again;
 mod onboarding_check;
 mod panes;
 

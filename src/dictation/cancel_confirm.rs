@@ -18,8 +18,14 @@ pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(5);
 /// How long a first press waits for the second that cancels.
 pub(crate) const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
-/// The notice beside the HUD while a cancel waits for its second press.
+/// The notice beside the HUD while a cancel waits for its second press and
+/// the recording will be discarded.
 pub(crate) const NOTICE: &str = "Press again to discard this dictation";
+
+/// The same notice while Labs › Keep cancelled words keeps the recording's
+/// words in History. Only that lab keeps them: the Paste Last picker shows
+/// what History holds, and never asks for a cancel's words.
+pub(crate) const KEPT_NOTICE: &str = "Press again to cancel (words stay in History)";
 
 /// One shortcut machine's capture start and waiting first press.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -79,12 +85,22 @@ impl CancelConfirm {
     }
 }
 
+/// The notice a first press shows: truthful about where the words go.
+pub(crate) fn notice() -> &'static str {
+    notice_for(crate::labs::keep_cancelled_words())
+}
+
+/// The notice when cancelled words are, or aren't, kept.
+fn notice_for(kept: bool) -> &'static str {
+    if kept { KEPT_NOTICE } else { NOTICE }
+}
+
 /// Shows the notice for a first press beside the HUD, for
 /// [`CONFIRM_WINDOW`].
 fn ask() {
     tracing::info!("dictation cancel asked for a second press");
     crate::rune_ui::live_text::show_notice(
-        crate::desktop::i18n::tr(NOTICE).to_owned(),
+        crate::desktop::i18n::tr(notice()).to_owned(),
         CONFIRM_WINDOW,
     );
 }
@@ -138,6 +154,16 @@ mod tests {
         confirm.ended();
         confirm.started(at(start, 31.0));
         assert!(confirm.press(at(start, 32.0)), "the new one is short");
+    }
+
+    /// The notice says the words are discarded unless Keep cancelled words
+    /// keeps them, which is off by default, Paste Last picker or not.
+    #[test]
+    fn the_notice_says_words_stay_only_when_the_lab_keeps_them() {
+        assert_eq!(notice_for(false), NOTICE);
+        assert_eq!(notice_for(true), KEPT_NOTICE);
+        let feature = crate::labs::Feature::KeepCancelledWords;
+        assert!(!feature.on(&crate::app_settings::AppSettings::default()));
     }
 
     #[test]

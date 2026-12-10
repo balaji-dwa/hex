@@ -185,7 +185,8 @@ fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
 /// or term list (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
 /// whose spellings are corrected anyway (`spellings_only`: Cohere Transcribe
-/// 2 with Labs › Vocabulary for Cohere 2 on). Parakeet's bias
+/// 2, GigaAM, SenseVoice, or a CTC head with Labs › Misheard as for every
+/// model on). Parakeet's bias
 /// already swaps the exact spelling in the engine.
 fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_only: bool) -> bool {
     kind.takes_vocabulary()
@@ -568,11 +569,11 @@ impl OfflineGgufSession {
         // "sounds like" spelling; a prompt model needs the spelling corrected
         // after the run instead, and a model with no vocabulary slot doesn't
         // get the list at all unless its spellings are corrected anyway
-        // (Cohere Transcribe 2, Labs).
+        // (Labs › Misheard as for every model).
         let correct_spellings = corrects_sounds_like(
             self.vocabulary,
             kind,
-            crate::dictation::vocabulary::corrects_spellings_only(&self.architecture),
+            crate::dictation::vocabulary::corrects_spellings_only(),
         );
         let result = salvage_recoverable_outcome(session.run(samples, &options), kind).map(
             |mut transcript| {
@@ -590,6 +591,15 @@ impl OfflineGgufSession {
                 tidy_cjk_spacing(&mut transcript);
                 if correct_spellings {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
+                }
+                if kind.takes_vocabulary() {
+                    // Labs › Sound-alike vocabulary, for every model.
+                    let language = transcript
+                        .language
+                        .clone()
+                        .or_else(|| options.language.clone())
+                        .unwrap_or_default();
+                    crate::dictation::vocabulary::correct_sound_alikes(&mut transcript, &language);
                 }
                 transcript
             },

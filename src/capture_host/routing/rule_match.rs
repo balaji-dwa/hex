@@ -1,7 +1,8 @@
 //! Rule scoping for the post-send `Always…` configurator and the Auto-send
 //! rules sheet: deciding what a capture can match (a website subpath or whole
-//! site, a terminal's working folder, or a non-general app) without ever
-//! hijacking shared hosts or general-purpose apps.
+//! site, a terminal's working folder, or an app). A rule the user chooses is
+//! always theirs to make: shared hosts still default to a subpath, and a
+//! terminal still offers its folder first, but any app remains ruleable.
 
 use std::path::Path;
 
@@ -41,21 +42,23 @@ pub enum RuleMatch {
         subpath: Option<String>,
         /// Rule key and display text for the whole site (host, plus port when
         /// non-default; a `*.localhost` dev site keeps its bare hostname so the rule
-        /// survives its proxy's port changes).
+        /// survives its proxy's port changes, while a plain loopback site such as
+        /// `127.0.0.1:5295` keeps the exact port since it hosts one project).
         host: String,
         /// Whether the subpath option is selected by default (true on shared
         /// hosts like `github.com` and whenever a subpath exists).
         default_subpath: bool,
     },
-    /// A terminal working in `folder` (never home or `/`, and never the
-    /// terminal app itself, since terminals are general-purpose apps).
+    /// A terminal working in `folder` (never home or `/`; the terminal app
+    /// itself is offered instead when there's no folder to key on).
     Terminal {
         /// Full path saved to `routing.terminals`.
         folder: String,
         /// Short display form (`~/code/acme-web`).
         display: String,
     },
-    /// A non-general-purpose application (e.g. Hex, Xcode, Figma).
+    /// An application (e.g. Hex, Xcode, Figma), including a browser, terminal
+    /// or OpenCode when the capture has no URL or working folder to key on.
     App {
         /// Bundle ID saved to `routing.apps`.
         bundle_id: String,
@@ -150,11 +153,13 @@ pub fn rule_match_with_dev_build(
     if let Some(url) = url
         && let Some(parsed) = routing::parse_url(url)
     {
-        if parsed.is_loopback() {
-            // A dev proxy (`portless`, Nexus) serves every app on one port and rotates the
-            // apps' own ports, so a `*.localhost` rule is its bare hostname. Plain
-            // `localhost`, IP hosts, and other loopback names still teach no rule.
-            let host = routing::localhost_rule_key(&parsed.host)?;
+        // A dev proxy (`portless`, Nexus) serves every app on one port and rotates the
+        // apps' own ports, so a `*.localhost` rule is its bare hostname. Plain `localhost`,
+        // IP hosts, and other loopback names run any project on a fixed port, so the user's
+        // explicit rule keeps that port (`127.0.0.1:5295`, `localhost:4325`, `[::1]:8080`):
+        // it is theirs to make, and it only ever comes from `Always…` or a saved
+        // `routing.sites` rule — 2-pick learning still never keys a plain loopback host.
+        if let Some(host) = routing::localhost_rule_key(&parsed.host) {
             return Some(RuleMatch::Site {
                 subpath: None,
                 host,
@@ -171,9 +176,6 @@ pub fn rule_match_with_dev_build(
         });
     }
     if let Some(id) = bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
-        if policy::is_general_app(id) {
-            return None;
-        }
         let name = app_name
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -192,7 +194,8 @@ pub fn rule_match_with_dev_build(
     })
 }
 
-/// Computes the host and optional subpath rule keys for a non-loopback URL.
+/// Computes the host and optional subpath rule keys for a URL that isn't a bare
+/// `*.localhost` dev-proxy route (a loopback site keeps its port here).
 fn site_scope(url: &str, parsed: &routing::WebUrl) -> RuleMatch {
     let default_port = if parsed.scheme == "https" { 443 } else { 80 };
     let host_only = if parsed.host.contains(':') {
@@ -334,18 +337,71 @@ mod tests {
                 default_subpath: false,
             })
         );
-        // Plain localhost and loopback IPs run any project, so they never teach a rule.
-        assert_eq!(
-            rule_match(Some("http://localhost:3000/"), None, None, None),
-            None
+    }
+
+    #[test]
+    fn a_plain_loopback_site_offers_its_host_and_port() {
+        // Plain localhost and loopback IPs run any project, so Hex never learns a rule for
+        // them on its own; the user's explicit `Always…` still keys the exact port.
+        let ipv4 = rule_match(
+            Some("http://127.0.0.1:5295/"),
+            None,
+            Some("com.brave.Browser"),
+            Some("Brave Browser"),
         );
         assert_eq!(
-            rule_match(Some("http://127.0.0.1:3000/"), None, None, None),
-            None
+            ipv4,
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "127.0.0.1:5295".into(),
+                default_subpath: false,
+            })
         );
         assert_eq!(
-            rule_match(Some("http://[::1]:3000/"), None, None, None),
-            None
+            ipv4.unwrap().rule_key(false),
+            (RuleKind::Site, "127.0.0.1:5295".into())
+        );
+        // A dev server's own subpath is offered beside the whole site, like any other site.
+        let localhost = rule_match(
+            Some("http://localhost:4325/hex/annotate/"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            localhost,
+            Some(RuleMatch::Site {
+                subpath: Some("localhost:4325/hex/".into()),
+                host: "localhost:4325".into(),
+                default_subpath: true,
+            })
+        );
+        let localhost = localhost.unwrap();
+        assert_eq!(
+            localhost.rule_key(false),
+            (RuleKind::Site, "localhost:4325".into())
+        );
+        assert_eq!(
+            localhost.rule_key(true),
+            (RuleKind::Site, "localhost:4325/hex/".into())
+        );
+        // IPv6 hosts keep their brackets in the key, and a non-default port stays on it.
+        assert_eq!(
+            rule_match(Some("http://[::1]:8080/tasks"), None, None, None),
+            Some(RuleMatch::Site {
+                subpath: Some("[::1]:8080/tasks/".into()),
+                host: "[::1]:8080".into(),
+                default_subpath: true,
+            })
+        );
+        // The default port is left off, as for any other site.
+        assert_eq!(
+            rule_match(Some("http://localhost/"), None, None, None),
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "localhost".into(),
+                default_subpath: false,
+            })
         );
     }
 
@@ -372,7 +428,7 @@ mod tests {
     const GHOSTTY: &str = "com.mitchellh.ghostty";
 
     #[test]
-    fn terminal_offers_working_folder_and_never_general_terminal_app() {
+    fn terminal_offers_working_folder_then_the_app_itself() {
         let dir = PathBuf::from(TERMINAL_FOLDER);
         let m = rule_match(None, Some(&dir), Some(GHOSTTY), Some("Ghostty"));
         assert_eq!(
@@ -382,34 +438,54 @@ mod tests {
                 display: TERMINAL_FOLDER.into(),
             })
         );
-        // Ghostty at the home folder or a filesystem root yields no rule at all
-        // (never "any Ghostty window").
+        // Ghostty at the home folder or a filesystem root has no folder to key on,
+        // so the app itself is offered: an explicit "any Ghostty window" rule is
+        // the user's to make (it's still never learned on their behalf).
         let root_term = rule_match(
             None,
             Some(Path::new(ROOT_FOLDER)),
             Some(GHOSTTY),
             Some("Ghostty"),
         );
-        assert_eq!(root_term, None);
+        assert_eq!(
+            root_term,
+            Some(RuleMatch::App {
+                bundle_id: GHOSTTY.into(),
+                name: "Ghostty".into(),
+            })
+        );
     }
 
     #[test]
-    fn non_general_app_offers_app_while_general_app_without_context_offers_none() {
-        let app = rule_match(None, None, Some("anomaly.hex"), Some("Hex"));
+    fn every_app_offers_an_app_rule() {
+        // Kit's own apps, and the general-purpose apps a user may still choose to
+        // rule explicitly: the capture has no URL or working folder, so the app is
+        // the only thing left to key on.
+        for (id, name) in [
+            ("anomaly.hex", "Hex"),
+            ("com.apple.finder", "Finder"),
+            ("com.tinyspeck.slackmacgap", "Slack"),
+            ("com.brave.Browser", "Brave Browser"),
+            ("com.mitchellh.ghostty", "Ghostty"),
+            ("ai.opencode.desktop", "OpenCode"),
+            ("anomaly.opencode-rune", "OpenCode Rune"),
+        ] {
+            assert_eq!(
+                rule_match(None, None, Some(id), Some(name)),
+                Some(RuleMatch::App {
+                    bundle_id: id.into(),
+                    name: name.into(),
+                }),
+                "{id}"
+            );
+        }
+        // The app's own name stands in when the capture didn't name it.
         assert_eq!(
-            app,
+            rule_match(None, None, Some("anomaly.opencode-rune"), None),
             Some(RuleMatch::App {
-                bundle_id: "anomaly.hex".into(),
-                name: "Hex".into(),
+                bundle_id: "anomaly.opencode-rune".into(),
+                name: "anomaly.opencode-rune".into(),
             })
-        );
-        assert_eq!(
-            rule_match(None, None, Some("com.apple.finder"), Some("Finder")),
-            None
-        );
-        assert_eq!(
-            rule_match(None, None, Some("com.tinyspeck.slackmacgap"), Some("Slack")),
-            None
         );
     }
 
@@ -444,7 +520,8 @@ mod tests {
             policy::terminal_rule(&root, &saved),
             Some((root.display().to_string(), PathBuf::from("ses_rune")))
         );
-        // A real bundle ID still offers an app rule; a general-purpose app offers none.
+        // A bundle ID offers an app rule, even for a general-purpose app: the
+        // checkout is only the last resort when there is no app to key on.
         assert_eq!(
             rule_match_with_dev_build(None, None, Some("anomaly.hex"), Some(&root), None),
             Some(RuleMatch::App {
@@ -460,7 +537,10 @@ mod tests {
                 Some(&root),
                 Some("Ghostty")
             ),
-            None
+            Some(RuleMatch::App {
+                bundle_id: "com.mitchellh.ghostty".into(),
+                name: "Ghostty".into(),
+            })
         );
         // The home folder or `/` never becomes a rule.
         let home = crate::app_paths::home_dir().unwrap();

@@ -25,6 +25,7 @@ pub(super) fn drain_planner_cancel(
             HotkeyAction::Cancel,
             false,
             None,
+            None,
             input.captured_through(),
             input,
             worker,
@@ -85,6 +86,9 @@ pub(super) fn handle_hotkey_action(
     action: HotkeyAction,
     raw: bool,
     print: Option<PrintReply>,
+    // Labs › Each shortcut picks a mode: the mode the shortcut that started
+    // this capture names, if any.
+    picked_mode: Option<String>,
     action_at: CaptureInstant,
     dictation: &DictationAudio,
     worker: &DictationWorker,
@@ -117,7 +121,7 @@ pub(super) fn handle_hotkey_action(
             worker.set_started_by_shortcut(true);
             // The press started a capture, but it may still be provisional:
             // no page is read until the capture is held past its threshold.
-            context.begin();
+            context.begin(picked_mode);
             // The tone confirms the press at once; a chord or short tap
             // retracts it. A released microphone confirms only once it
             // delivers audio, and its output opens only then: opening a slow
@@ -326,6 +330,7 @@ pub(super) fn control_dictation(
     action: CaptureAction,
     print: Option<PrintReply>,
     raw: bool,
+    microphone: Option<String>,
     other_recording: bool,
     suspended: bool,
     hotkeys: &mut Hotkeys,
@@ -337,7 +342,7 @@ pub(super) fn control_dictation(
     release: &mut Release,
 ) -> Result<ControlReply> {
     let recording = hotkeys.any_recording();
-    let device = input.device_name();
+    let mut device = input.device_name();
     let start = match action {
         CaptureAction::Start => true,
         CaptureAction::Stop => false,
@@ -348,6 +353,7 @@ pub(super) fn control_dictation(
             handle_hotkey_action(
                 HotkeyAction::CancelShortcut,
                 false,
+                None,
                 None,
                 input.captured_through(),
                 input,
@@ -376,7 +382,25 @@ pub(super) fn control_dictation(
             if let Some(refusal) = capture_refusal(other_recording, suspended) {
                 return Ok(refusal);
             }
+            let pinned = microphone.is_some();
+            if let Some(microphone) = microphone {
+                match input.pin_microphone(Some(microphone.clone()))? {
+                    None => {
+                        return Ok(ControlReply::error(
+                            "busy",
+                            "the microphone is in use; try again once it is free",
+                        ));
+                    }
+                    // A stream on another device closed for this capture,
+                    // so it starts as a press on a released microphone does.
+                    Some(cold) => release.press |= cold,
+                }
+                device = microphone;
+            }
             if !hotkeys.dictation.lock() {
+                if pinned {
+                    input.pin_microphone(None)?;
+                }
                 return Ok(ControlReply::error(
                     "busy",
                     "the dictation shortcut is held; release it and try again",
@@ -386,6 +410,7 @@ pub(super) fn control_dictation(
             let accepted = handle_hotkey_action(
                 HotkeyAction::Start,
                 raw,
+                None,
                 None,
                 capture_boundary(input, release.press),
                 input,
@@ -406,14 +431,26 @@ pub(super) fn control_dictation(
                 context.intend();
                 crate::rune_ui::planner::macos::on_dictation_intentional();
                 make_control_capture_intentional(input, release.press)?;
+                let from = if pinned {
+                    format!(" from {device}")
+                } else {
+                    String::new()
+                };
                 if let Some(print) = print {
                     // However this recording ends, its text comes back here.
                     hotkeys.keep_print(print);
-                    ControlReply::done("Recording; the transcript comes back here when it ends")
+                    ControlReply::done(format!(
+                        "Recording{from}; the transcript comes back here when it ends"
+                    ))
                 } else {
-                    ControlReply::done("Recording; `hex dictation stop` or the shortcut finishes")
+                    ControlReply::done(format!(
+                        "Recording{from}; `hex dictation stop` or the shortcut finishes"
+                    ))
                 }
             } else {
+                if pinned {
+                    input.pin_microphone(None)?;
+                }
                 hotkeys.suspend(Shortcut::Dictation);
                 ControlReply::error("busy", "the microphone is busy; try again")
             }
@@ -485,7 +522,8 @@ pub(super) fn paste_last(
 ) -> Result<ControlReply> {
     let reply = match worker.paste_last() {
         #[cfg(hex_capture)]
-        Ok(()) if crate::paste::recent::enabled() => ControlReply::done("Pasting the latest item"),
+        Ok(()) => ControlReply::done("Pasting the latest item"),
+        #[cfg(not(hex_capture))]
         Ok(()) => ControlReply::done("Pasting the last dictation"),
         Err(error) => {
             feedback::play(Tone::Error);

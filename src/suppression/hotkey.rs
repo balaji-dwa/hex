@@ -1,6 +1,11 @@
 //! The dictation shortcut state machine: hold, double-tap lock, Toggle,
 //! chord discards, stale-key recovery, and the chord breaker.
 
+mod helpers;
+
+use self::helpers::{
+    MODIFIER_SIDE_MASKS, is_return_key, modifier_mask, trigger_is_physically_down,
+};
 use super::*;
 
 use crate::caps_lock_dictation::{CapsAction, CapsState, press_action};
@@ -229,6 +234,9 @@ pub struct DictationHotkey {
     /// Cancel works in every trigger mode, not only under Toggle: an extra
     /// dictation shortcut has its own mode and always takes its cancel key.
     cancel_in_any_mode: bool,
+    /// A held capture takes the cancel shortcut by its key alone, with the
+    /// trigger's modifiers still down (Labs › Cancel in any mode).
+    cancel_by_key_while_held: bool,
     /// Labs › Middle mouse dictation: Escape cancels this machine's
     /// hands-free capture in every trigger mode, and the tap keeps it from
     /// the app in front.
@@ -294,6 +302,7 @@ impl DictationHotkey {
             double_tap_only: false,
             toggle: false,
             cancel_in_any_mode: false,
+            cancel_by_key_while_held: false,
             escape_cancels_lock: false,
             tap_or_hold: TAP_OR_HOLD,
             double_tap_modifiers: DOUBLE_TAP_MODIFIERS,
@@ -337,6 +346,17 @@ impl DictationHotkey {
         (self.is_recording() && (self.toggle || self.cancel_in_any_mode))
             .then_some(self.cancel)
             .flatten()
+    }
+
+    /// Whether a key press is the cancel shortcut: exactly, or by its key
+    /// alone while a held capture has the trigger's modifiers down (Labs ›
+    /// Cancel in any mode).
+    fn cancel_pressed(&self, cancel: RuntimeHotkey, code: u16, flags: u64) -> bool {
+        cancel.matches_key_press(code, flags)
+            || (self.cancel_by_key_while_held
+                && !self.toggle
+                && matches!(self.state, State::Recording { .. })
+                && cancel.key_code == Some(code))
     }
 
     /// Hold mode's cancel: Escape while the shortcut is still held, once the
@@ -460,9 +480,21 @@ impl DictationHotkey {
     }
 
     /// Whether this machine takes its cancel shortcut in every trigger mode,
-    /// as an extra dictation shortcut does.
+    /// and, while a capture is held, by its key alone with the trigger's
+    /// modifiers down (Labs › Cancel in any mode).
     pub fn set_cancel_in_any_mode(&mut self, enabled: bool) {
         self.cancel_in_any_mode = enabled;
+        self.cancel_by_key_while_held = enabled;
+    }
+
+    /// The cancel shortcut a held capture takes by its key alone, for the tap
+    /// to keep from the app in front.
+    pub fn held_cancel(&self) -> Option<RuntimeHotkey> {
+        (self.cancel_by_key_while_held
+            && !self.toggle
+            && matches!(self.state, State::Recording { .. }))
+        .then_some(self.cancel)
+        .flatten()
     }
 
     /// Whether Escape cancels a hands-free capture in every trigger mode
@@ -634,12 +666,24 @@ impl DictationHotkey {
         let locked = matches!(self.state, State::Locked);
         let key_codes: Vec<u16> = self.held.key_codes().copied().collect();
         // A system shortcut such as Command-Tab swallows its key's release.
-        tracing::warn!(
-            key_count = self.held.key_count(),
-            key_codes = ?key_codes,
-            locked,
-            "resynchronized stale input tracking after neutral keyboard"
-        );
+        // That resync is routine when no capture records and none of the
+        // stranded keys is this shortcut's own trigger: the app switcher's Tab
+        // or another app's chord, left on an idle machine. A stuck trigger key
+        // or modifier, and any repair while a capture records, stays a warning.
+        if self.routine_recovery(locked, stale_modifiers, &key_codes) {
+            tracing::debug!(
+                key_count = self.held.key_count(),
+                key_codes = ?key_codes,
+                "resynchronized stale input tracking after neutral keyboard"
+            );
+        } else {
+            tracing::warn!(
+                key_count = self.held.key_count(),
+                key_codes = ?key_codes,
+                locked,
+                "resynchronized stale input tracking after neutral keyboard"
+            );
+        }
         self.held.recover(sampled_flags);
         // The scan is not atomic, so it rebuilds the held modifiers but is no
         // neutral evidence for keys whose delayed edges may still arrive.
@@ -655,6 +699,18 @@ impl DictationHotkey {
         self.recovery_updated_keys.clear();
     }
 
+    /// Whether repairing the stranded keys is routine bookkeeping rather than
+    /// a stuck shortcut: an idle machine, no latched modifier, and none of its
+    /// own trigger key left behind.
+    fn routine_recovery(&self, locked: bool, stale_modifiers: bool, key_codes: &[u16]) -> bool {
+        !locked
+            && !stale_modifiers
+            && matches!(self.state, State::Idle { .. })
+            && !key_codes
+                .iter()
+                .any(|&code| self.binding.key_code == Some(code))
+    }
+
     #[cfg(test)]
     fn wait_for_release_with_state(&mut self, now: CaptureInstant, flags: u64, key_down: bool) {
         self.suspend();
@@ -665,6 +721,24 @@ impl DictationHotkey {
         if flags & HOTKEY_MODIFIERS_MASK != 0 || !self.held.keys_empty() {
             self.state = State::Dirty;
         }
+    }
+
+    /// Forgets the keys and modifiers this machine tracked, as when its Lab
+    /// turns off. A recording in progress is left alone: the listener cancels
+    /// that through its own `stop_caps_lock`.
+    pub fn forget_tracked_input(&mut self) {
+        self.held.clear();
+        self.stale_keys_neutral_since = None;
+        self.chord_break_at = None;
+        self.modifier_history.flags = 0;
+        self.function_modifier.1 = None;
+    }
+
+    /// The keys this machine still tracks as held, for tests that check a
+    /// machine which takes no input never accumulates them.
+    #[cfg(test)]
+    pub fn tracked_key_codes(&self) -> Vec<u16> {
+        self.held.key_codes().copied().collect()
     }
 
     // Suspended shortcut matching must still observe releases of previously held keys.
@@ -933,7 +1007,7 @@ impl DictationHotkey {
             } = event
             && self
                 .cancel
-                .is_some_and(|cancel| cancel.matches_key_press(code, flags))
+                .is_some_and(|cancel| self.cancel_pressed(cancel, code, flags))
         {
             if !self.cancel_confirmed() {
                 return None;
@@ -1395,71 +1469,6 @@ impl DictationHotkey {
                 _ => false,
             }
         })
-    }
-}
-
-/// Return and the keypad's Enter.
-const RETURN_KEY_CODES: [u16; 2] = [36, 76];
-
-fn is_return_key(event: InputEvent) -> bool {
-    matches!(
-        event,
-        InputEvent::Key { code, .. } | InputEvent::PhysicalKeyDown { code, .. }
-            if RETURN_KEY_CODES.contains(&code)
-    )
-}
-
-/// Each modifier key's device flag, left and right.
-const MODIFIER_SIDE_MASKS: [u64; 8] = {
-    use crate::app_settings::{
-        LEFT_COMMAND_MASK, LEFT_CONTROL_MASK, LEFT_OPTION_MASK, LEFT_SHIFT_MASK,
-        RIGHT_COMMAND_MASK, RIGHT_CONTROL_MASK, RIGHT_OPTION_MASK, RIGHT_SHIFT_MASK,
-    };
-    [
-        LEFT_CONTROL_MASK,
-        RIGHT_CONTROL_MASK,
-        LEFT_OPTION_MASK,
-        RIGHT_OPTION_MASK,
-        LEFT_SHIFT_MASK,
-        RIGHT_SHIFT_MASK,
-        LEFT_COMMAND_MASK,
-        RIGHT_COMMAND_MASK,
-    ]
-};
-
-/// The device-independent flag bits of `modifiers`, either side.
-fn modifier_mask(modifiers: crate::app_settings::HotkeyModifiers) -> u64 {
-    use crate::app_settings::{
-        COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
-    };
-    [
-        (modifiers.control.is_some(), CONTROL_KEY_MASK),
-        (modifiers.option.is_some(), OPTION_KEY_MASK),
-        (modifiers.shift.is_some(), SHIFT_KEY_MASK),
-        (modifiers.command.is_some(), COMMAND_KEY_MASK),
-        (modifiers.function, FUNCTION_KEY_MASK),
-    ]
-    .into_iter()
-    .filter(|(held, _)| *held)
-    .fold(0, |mask, (_, bit)| mask | bit)
-}
-
-fn trigger_is_physically_down(binding: RuntimeHotkey) -> bool {
-    // Unit tests never read the real keyboard: a key held while they run must
-    // not change their outcome, and the first HID query can deadlock in a
-    // process without a window-server session.
-    if cfg!(test) {
-        return false;
-    }
-    // HID state reflects the physical keyboard. Combined-session state can
-    // remain latched after synthetic events or application switching.
-    // SAFETY: These are pure system queries with a documented state id.
-    unsafe {
-        !binding.is_empty()
-            && binding.exact_modifiers(CGEventSourceFlagsState(HID_SYSTEM_STATE))
-            && binding
-                .key_code
-                .is_none_or(|code| input_is_down(HID_SYSTEM_STATE, code))
     }
 }
 
