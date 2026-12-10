@@ -203,7 +203,50 @@ fn peek(hud: &SlippyHud, p: Paint) -> El {
 }
 
 fn thread(hud: &SlippyHud, p: Paint, dark: bool) -> El {
+    let user_bg = if dark {
+        p.text().alpha(0.08)
+    } else {
+        p.accent().alpha(0.09)
+    };
     let Some(task) = hud.selected().filter(|_| !hud.new_request) else {
+        if let Some(pending_text) = hud.pending_text() {
+            let body = col()
+                .gap(12.0)
+                .child(
+                    col()
+                        .key("message-optimistic-new")
+                        .px(12.0)
+                        .py(8.0)
+                        .radius(p.k.radius.lg)
+                        .fill(user_bg)
+                        .child(text(pending_text).key("body").font(p.row_title()).wrap()),
+                )
+                .child(
+                    text(tr("Sending…"))
+                        .key("live-phase")
+                        .font(p.meta())
+                        .color(p.muted()),
+                );
+            return col()
+                .gap(12.0)
+                .child(
+                    row()
+                        .key("thread-header")
+                        .gap(METRICS.label_gap)
+                        .center_y()
+                        .child(status_dot(p.accent()).key("status-dot").a11y_hidden())
+                        .child(
+                            text(tr("New Slippy request"))
+                                .key("title")
+                                .font(p.title())
+                                .grow(1.0)
+                                .shrink()
+                                .truncate(),
+                        ),
+                )
+                .child(divider(p, dark))
+                .child(scroll_body(p, "conversation-optimistic", body, true));
+        }
         return col()
             .py(12.0)
             .gap(4.0)
@@ -215,12 +258,28 @@ fn thread(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                     .color(p.muted()),
             );
     };
-    let user_bg = if dark {
-        p.text().alpha(0.08)
-    } else {
-        p.accent().alpha(0.09)
-    };
+    let live = hud.live_stream();
+    let pending_text = hud.pending_text();
     let messages = if let Some(detail) = hud.detail() {
+        let show_pending = pending_text.filter(|pending| {
+            detail
+                .messages
+                .last()
+                .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
+        });
+        let phase_label: Option<String> = if show_pending.is_some() {
+            Some(tr("Sending…").to_owned())
+        } else if let Some(live) = live {
+            Some(if live.phase.is_empty() {
+                tr("Working…").to_owned()
+            } else {
+                live.phase.clone()
+            })
+        } else if task.status.active() {
+            Some(tr("Working…").to_owned())
+        } else {
+            None
+        };
         col()
             .gap(12.0)
             .children(detail.messages.iter().map(|message| {
@@ -263,6 +322,27 @@ fn thread(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                         .fill(user_bg),
                     Role::Assistant => body.key(format!("message-{}", message.ts)).px(2.0),
                 }
+            }))
+            .children(show_pending.map(|pending| {
+                col()
+                    .key("message-optimistic")
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(p.k.radius.lg)
+                    .fill(user_bg)
+                    .child(text(pending).key("body").font(p.row_title()).wrap())
+            }))
+            .children(live.filter(|l| !l.text.is_empty()).map(|live| {
+                col()
+                    .key("message-streaming")
+                    .px(2.0)
+                    .child(text(&live.text).key("body").font(p.row_title()).wrap())
+            }))
+            .children(phase_label.map(|label| {
+                text(&label)
+                    .key("live-phase")
+                    .font(p.meta())
+                    .color(p.muted())
             }))
     } else {
         let label = match &hud.snapshot.detail {

@@ -161,6 +161,7 @@ pub(crate) struct Client {
     /// GETs and POSTs, so a poll's requests share one TLS connection.
     gets: OnceLock<ureq::Agent>,
     posts: OnceLock<ureq::Agent>,
+    streams: OnceLock<ureq::Agent>,
 }
 
 impl Client {
@@ -185,6 +186,7 @@ impl Client {
             client_id: client_id.filter(|id| !id.is_empty()),
             gets: OnceLock::new(),
             posts: OnceLock::new(),
+            streams: OnceLock::new(),
         })
     }
 
@@ -346,6 +348,37 @@ impl Client {
         body: Option<(&str, &[u8])>,
         cancelled: &AtomicBool,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
+        let (agent, seconds) = if body.is_some() {
+            (&self.posts, 45)
+        } else {
+            (&self.gets, 12)
+        };
+        let agent = agent
+            .get_or_init(|| oauth::agent_with_timeout(&self.origin, Duration::from_secs(seconds)));
+        self.send_authorized_on_agent(agent, member_sub, path, body, cancelled)
+    }
+
+    /// Open a long-lived authorized GET stream (SSE) without a global body timeout.
+    pub(crate) fn send_authorized_stream(
+        &self,
+        member_sub: &str,
+        path: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
+        let agent = self
+            .streams
+            .get_or_init(|| oauth::stream_agent(&self.origin));
+        self.send_authorized_on_agent(agent, member_sub, path, None, cancelled)
+    }
+
+    fn send_authorized_on_agent(
+        &self,
+        agent: &ureq::Agent,
+        member_sub: &str,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+        cancelled: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
         let url = self
             .origin
             .join(path)
@@ -354,13 +387,6 @@ impl Client {
             return Err(AuthError::Configuration);
         }
         check_cancelled(cancelled)?;
-        let (agent, seconds) = if body.is_some() {
-            (&self.posts, 45)
-        } else {
-            (&self.gets, 12)
-        };
-        let agent = agent
-            .get_or_init(|| oauth::agent_with_timeout(&self.origin, Duration::from_secs(seconds)));
         let session = match self.load_member(member_sub) {
             Ok(session) => session,
             Err(_)

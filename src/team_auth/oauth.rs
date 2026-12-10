@@ -381,6 +381,22 @@ pub(super) fn agent_with_timeout(url: &Url, timeout: Duration) -> ureq::Agent {
     }
 }
 
+pub(super) fn stream_agent(url: &Url) -> ureq::Agent {
+    let config = |builder: crate::net::Config| {
+        builder
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(20)))
+            .timeout_recv_body(None)
+    };
+    if url.scheme() == "http" {
+        crate::net::loopback_agent(config)
+    } else {
+        crate::net::agent(url.as_str(), config)
+    }
+}
+
 fn decode<T: DeserializeOwned>(
     mut response: Response<Body>,
     error: AuthError,
