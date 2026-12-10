@@ -33,6 +33,18 @@ pub(crate) fn print(reply: ControlReply, output: Output) -> u8 {
         ControlReply::ScrawlCaptureDetail(detail) => print!("{}", human_capture_detail(&detail)),
         ControlReply::ScrawlCaptureRoute { explanation } => print!("{explanation}"),
         ControlReply::Transcript { text } => println!("{text}"),
+        ControlReply::SlippySend(report) => {
+            print!("{}", crate::control::slippy::human_send(&report))
+        }
+        ControlReply::SlippyThread(report) => {
+            print!("{}", crate::control::slippy::human_thread(&report))
+        }
+        ControlReply::SlippyList { tasks } => {
+            print!("{}", crate::control::slippy::human_list(&tasks))
+        }
+        ControlReply::SlippyStatus(report) => {
+            print!("{}", crate::control::slippy::human_status(&report))
+        }
         ControlReply::Error { message, .. } => eprintln!("hex: {message}"),
     }
     code

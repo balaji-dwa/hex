@@ -16,6 +16,7 @@ pub(crate) mod host;
 /// state the app mirrors answers them.
 pub(crate) mod meetings;
 pub mod settings;
+pub mod slippy;
 pub(crate) mod transcript_cli;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -234,6 +235,29 @@ pub enum ControlCommand {
         #[serde(default)]
         ask_jev: bool,
     },
+    /// Submit a headless Slippy prompt (or follow-up reply when `thread` is
+    /// set) through the running Slippy worker, optionally waiting for it to
+    /// reach a terminal state.
+    SlippySend {
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
+    },
+    /// Fetch one Slippy thread by `ts` without opening the HUD.
+    SlippyGet {
+        ts: String,
+    },
+    /// List recent Slippy threads, newest first.
+    SlippyList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Report Slippy worker status and thread counts.
+    SlippyStatus,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -286,6 +310,12 @@ pub enum ControlReply {
     Transcript {
         text: String,
     },
+    SlippySend(Box<slippy::SlippySendReport>),
+    SlippyThread(Box<slippy::SlippyThreadReport>),
+    SlippyList {
+        tasks: Vec<crate::slippy::Task>,
+    },
+    SlippyStatus(Box<slippy::SlippyStatusReport>),
     Error {
         code: String,
         message: String,
@@ -509,6 +539,14 @@ impl ControlCommand {
                 ..
             } => PRINT_START_WAIT + Duration::from_secs(5),
             Self::Dictation { print: true, .. } => PRINT_WAIT + Duration::from_secs(5),
+            Self::SlippySend {
+                wait: true,
+                timeout_secs,
+                ..
+            } => slippy::wait_deadline(*timeout_secs),
+            Self::SlippySend { .. } | Self::SlippyGet { .. } | Self::SlippyList { .. } => {
+                slippy::SLIPPY_NETWORK_DEADLINE
+            }
             _ => CONTROL_DEADLINE,
         }
     }
@@ -1700,6 +1738,23 @@ mod tests {
             ControlCommand::VocabularyRemove {
                 term: "cappuccino".into(),
             },
+            ControlCommand::SlippySend {
+                prompt: "What is 2 + 2?".into(),
+                thread: None,
+                wait: false,
+                timeout_secs: None,
+            },
+            ControlCommand::SlippySend {
+                prompt: "And times 3?".into(),
+                thread: Some("1796000001.000001".into()),
+                wait: true,
+                timeout_secs: Some(90),
+            },
+            ControlCommand::SlippyGet {
+                ts: "1796000001.000001".into(),
+            },
+            ControlCommand::SlippyList { limit: Some(10) },
+            ControlCommand::SlippyStatus,
         ] {
             round_trip_request(command);
         }
@@ -1943,6 +1998,59 @@ mod tests {
             ControlReply::Transcript {
                 text: "Ship it.".into(),
             },
+            ControlReply::SlippySend(Box::new(slippy::SlippySendReport {
+                ts: "1796000001.000001".into(),
+                task_status: crate::slippy::Status::Done,
+                waited: true,
+                answer: Some("4".into()),
+                answer_ts: Some("1796000001.000002".into()),
+                submit_ms: 120.5,
+                first_token_ms: Some(410.25),
+                final_render_ms: Some(980.75),
+                task: crate::slippy::Task {
+                    ts: "1796000001.000001".into(),
+                    origin: crate::slippy::Origin::Dictation,
+                    title: "What is 2 + 2?".into(),
+                    status: crate::slippy::Status::Done,
+                    seq: 2,
+                    created_at: 1_796_000_001_000,
+                    updated_at: 1_796_000_002_000,
+                },
+                messages: vec![],
+            })),
+            ControlReply::SlippyThread(Box::new(slippy::SlippyThreadReport {
+                ts: "1796000001.000001".into(),
+                task_status: crate::slippy::Status::Running,
+                answer: None,
+                answer_ts: None,
+                live: Some(slippy::SlippyLiveReport {
+                    status: crate::slippy::Status::Running,
+                    phase: "Writing answer".into(),
+                    text: "4".into(),
+                }),
+                task: crate::slippy::Task {
+                    ts: "1796000001.000001".into(),
+                    origin: crate::slippy::Origin::Dictation,
+                    title: "What is 2 + 2?".into(),
+                    status: crate::slippy::Status::Running,
+                    seq: 1,
+                    created_at: 1_796_000_001_000,
+                    updated_at: 1_796_000_001_500,
+                },
+                messages: vec![],
+            })),
+            ControlReply::SlippyList { tasks: vec![] },
+            ControlReply::SlippyStatus(Box::new(slippy::SlippyStatusReport {
+                active: true,
+                signed_in: true,
+                needs_reauth: false,
+                origin: Some("https://example.test".into()),
+                task_count: 2,
+                active_count: 1,
+                waiting_count: 0,
+                unread_count: 1,
+                error: None,
+            })),
             ControlReply::error("busy", "Hex is busy"),
         ] {
             let response = ControlResponse::from(reply);

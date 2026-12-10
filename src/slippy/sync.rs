@@ -85,41 +85,46 @@ pub(super) struct Worker {
 
 #[derive(Clone)]
 pub(crate) struct Handle {
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     commands: Sender<Command>,
 }
 
-struct Shared {
-    cancelled: AtomicBool,
-    reauth: AtomicBool,
+pub(super) type ChangeListener = Box<dyn Fn() -> bool + Send>;
+
+pub(super) struct Shared {
+    pub(super) auth: Arc<AuthClient>,
+    pub(super) member: String,
+    pub(super) cancelled: AtomicBool,
+    pub(super) reauth: AtomicBool,
     pane: AtomicBool,
     hud_open: AtomicBool,
-    state: Mutex<State>,
+    pub(super) state: Mutex<State>,
+    waiters: Mutex<Vec<ChangeListener>>,
     wake: Wake,
-    cache: DiskCache,
+    pub(super) cache: DiskCache,
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     version: u64,
-    tasks: HashMap<String, Task>,
+    pub(super) tasks: HashMap<String, Task>,
     unread: HashSet<String>,
-    selection: Option<String>,
-    detail: Option<Result<Detail, Error>>,
+    pub(super) selection: Option<String>,
+    pub(super) detail: Option<Result<Detail, Error>>,
     error: Option<Error>,
     needs_reauth: bool,
     /// The newest assistant message `ts` each notification checked, so a
     /// title-only change never notifies again and a new answer does.
-    replies: HashMap<String, String>,
+    pub(super) replies: HashMap<String, String>,
     thumbs: ImageCache,
     /// Each thread's newest detail, by `ts`.
-    details: HashMap<String, Detail>,
+    pub(super) details: HashMap<String, Detail>,
     /// The attachment the preview shows, and its full bytes once loaded.
     preview: Option<(FileKey, Option<Arc<[u8]>>)>,
     /// Recent annotation threads keyed by normalized site + target context.
     recent_threads: RecentThreads,
     /// Live SSE streaming state for the currently watched active task.
-    live_stream: Option<LiveStream>,
+    pub(super) live_stream: Option<LiveStream>,
 }
 
 #[derive(Default)]
@@ -288,6 +293,7 @@ impl Service {
             let shared = worker.handle.shared;
             shared.cancelled.store(true, Ordering::Release);
             *shared.state.lock().unwrap() = State::default();
+            shared.notify_waiters();
             let _ = worker.handle.commands.send(Command::Stop);
             // ureq can be in an upload. Revoke access now and join outside the UI.
             let wake = shared.wake.clone();
@@ -472,6 +478,11 @@ impl Handle {
         let _ = self.send(Command::Refresh);
     }
 
+    /// Triggers a poll on the Slippy worker thread.
+    pub(super) fn poll_now(&self) {
+        let _ = self.send(Command::Poll);
+    }
+
     fn send(&self, command: Command) -> Result<(), Error> {
         if self.shared.reauth.load(Ordering::Acquire) {
             return Err(Error::Auth(AuthError::Refresh));
@@ -490,7 +501,16 @@ impl Handle {
 }
 
 impl Shared {
-    fn update(&self, f: impl FnOnce(&mut State)) {
+    pub(super) fn on_change(&self, listener: ChangeListener) {
+        self.waiters.lock().unwrap().push(listener);
+    }
+
+    fn notify_waiters(&self) {
+        let mut waiters = self.waiters.lock().unwrap();
+        waiters.retain(|listener| listener());
+    }
+
+    pub(super) fn update(&self, f: impl FnOnce(&mut State)) {
         let mut state = self.state.lock().unwrap();
         if !self.cancelled.load(Ordering::Acquire) {
             f(&mut state);
@@ -507,6 +527,7 @@ impl Shared {
             }
             state.version = state.version.wrapping_add(1);
             drop(state);
+            self.notify_waiters();
             self.wake_views();
         }
     }
@@ -556,17 +577,21 @@ impl Worker {
         wake: Wake,
         telemetry: Emitter,
     ) -> std::io::Result<Self> {
+        let origin = auth.origin().to_owned();
+        let cache = DiskCache::new(auth.cache_dir(member));
+        let auth = Arc::new(auth);
         let shared = Arc::new(Shared {
+            auth: Arc::clone(&auth),
+            member: member.to_owned(),
             cancelled: AtomicBool::new(false),
             reauth: AtomicBool::new(false),
             pane: AtomicBool::new(pane),
             hud_open: AtomicBool::new(false),
             state: Mutex::default(),
+            waiters: Mutex::default(),
             wake,
-            cache: DiskCache::new(auth.cache_dir(member)),
+            cache,
         });
-        let origin = auth.origin().to_owned();
-        let auth = Arc::new(auth);
         let (commands, receiver) = mpsc::channel();
         let stream_commands = commands.clone();
         let worker_member = member.to_owned();
@@ -845,7 +870,12 @@ fn run(
             }
             Command::Reply(ts, text, enqueued_at, answer) => {
                 let started = Instant::now();
-                let prev = last_reply_ts(&shared.state.lock().unwrap(), &ts);
+                let prev = last_reply_ts(&shared.state.lock().unwrap(), &ts).or_else(|| {
+                    shared
+                        .cache
+                        .detail(&ts)
+                        .and_then(|d| last_assistant_ts(&d.messages))
+                });
                 let replied = client.reply(&ts, &text, &[]);
                 if let Ok(r) = &replied {
                     shared.update(|s| {
@@ -1015,7 +1045,7 @@ fn finish(shared: &Shared, result: Result<Task, Error>, answer: Answer) {
     shared.wake_views();
 }
 
-fn report(shared: &Shared, error: Error) {
+pub(super) fn report(shared: &Shared, error: Error) {
     let needs_reauth = matches!(error, Error::Auth(auth) if auth.requires_reauth());
     if needs_reauth {
         shared.reauth.store(true, Ordering::Release);
@@ -1117,7 +1147,7 @@ fn current(state: &State, ts: &str) -> Option<Detail> {
 
 /// Keeps `detail` unless an equally new one is kept, letting the
 /// least recently updated thread go past [`MAX_DETAILS`].
-fn remember(state: &mut State, detail: Detail) {
+pub(super) fn remember(state: &mut State, detail: Detail) {
     if state
         .details
         .get(&detail.task.ts)
@@ -1140,7 +1170,7 @@ fn remember(state: &mut State, detail: Detail) {
     }
 }
 
-fn upsert(state: &mut State, task: Task) {
+pub(super) fn upsert(state: &mut State, task: Task) {
     if state
         .tasks
         .get(&task.ts)
@@ -1401,11 +1431,6 @@ fn settle(
 
 #[cfg(test)]
 impl Handle {
-    /// A timed poll now, as the interval sends.
-    pub(super) fn poll_now(&self) {
-        let _ = self.send(Command::Poll);
-    }
-
     pub(super) fn barrier(&self) {
         let (done, wait) = mpsc::channel();
         let _ = self.send(Command::Barrier(done));

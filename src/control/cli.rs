@@ -213,6 +213,12 @@ pub enum ControlCli {
         #[command(subcommand)]
         command: CaptureCommand,
     },
+    /// Send prompts to Slippy and inspect threads headlessly through the
+    /// running Hex without opening the HUD.
+    Slippy {
+        #[command(subcommand)]
+        command: crate::control::slippy::SlippyCommand,
+    },
     /// Print a shell completion script for `hex` (bash, zsh, fish, elvish,
     /// or PowerShell).
     Completions {
@@ -573,6 +579,7 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
         ControlCli::Labs { command } => report(crate::labs::run(command.as_ref())),
         ControlCli::Experiments { .. } => report(crate::labs::run_retired_experiments()),
         ControlCli::Annotate { command } => capture(command),
+        ControlCli::Slippy { command } => crate::control::slippy::run_cli(command),
     }
 }
 

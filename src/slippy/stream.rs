@@ -163,7 +163,7 @@ fn apply_frame(current: &mut LiveStream, frame: Frame) -> StreamUpdate {
     }
 }
 
-fn read_sse_stream<R: Read>(
+pub(super) fn read_sse_stream<R: Read>(
     ts: &str,
     reader: R,
     cancel: &AtomicBool,

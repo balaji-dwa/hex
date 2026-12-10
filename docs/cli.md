@@ -86,6 +86,11 @@ hex
 │   ├── send <capture> [--to <session>] [--always]  send it to an OpenCode session
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
+├── slippy                         headless Slippy requests and thread inspection (never opens HUD)
+│   ├── send <prompt> [--thread <ts>] [--wait] [--timeout <secs>]  submit prompt or follow-up reply
+│   ├── get <ts>                   inspect one thread's status, messages, and latest answer
+│   ├── status [<ts>]              worker status and thread counts, or inspect <ts>
+│   └── list [--limit N]           recent threads, newest first (default 20, max 100)
 ├── screenshot [--pick]           Labs (macOS): shoot the display under the pointer and print the PNG's path; --pick opens the ⌘⇧4 picker
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
@@ -609,6 +614,8 @@ vocabulary-list | vocabulary-add {term, sounds_like} | vocabulary-remove {term}
 scrawl-capture {action}                          action: start | stop | cancel | status; Annotate
 scrawl-capture-list {limit?} | scrawl-capture-show {capture}
 scrawl-capture-send {capture, to?, always?} | scrawl-capture-route {capture, ask_jev}
+slippy-send {prompt, thread?, wait?, timeout_secs?}
+slippy-get {ts} | slippy-list {limit?} | slippy-status
 ```
 
 Optional fields may be left out. `hex start` and `hex logs` are local and have
@@ -644,6 +651,17 @@ Replies are tagged by `status`:
   "contact_sheet": "…/contact-sheet.jpg"}
 {"version": 6, "status": "scrawl-capture-route", "explanation": "Capture   …"}
 {"version": 6, "status": "transcript", "text": "Ship it."}
+{"version": 6, "status": "slippy-send", "ts": "1796000001.000001", "taskStatus": "done",
+  "waited": true, "answer": "…", "answerTs": "1796000001.000002",
+  "submitMs": 142.3, "firstTokenMs": 612.8, "finalRenderMs": 1245.1,
+  "task": {"ts": "…", "origin": "dictation", "title": "…", "status": "done", "seq": 2,
+           "createdAt": 1796000001000, "updatedAt": 1796000002245}, "messages": []}
+{"version": 6, "status": "slippy-thread", "ts": "1796000001.000001", "taskStatus": "done",
+  "answer": "…", "answerTs": "1796000001.000002", "live": null, "task": {"…": "…"}, "messages": []}
+{"version": 6, "status": "slippy-list", "tasks": [{"ts": "…", "…": "…"}]}
+{"version": 6, "status": "slippy-status", "active": true, "signedIn": true, "needsReauth": false,
+  "origin": "https://…", "taskCount": 14, "activeCount": 0, "waitingCount": 1, "unreadCount": 0,
+  "error": null}
 ```
 
 `done.changed` is `false` when the command found things already so ("Already

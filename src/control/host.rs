@@ -324,6 +324,10 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
         | ControlCommand::ScrawlCaptureSend { .. }
         | ControlCommand::ScrawlCaptureUndo
         | ControlCommand::ScrawlCaptureRoute { .. }) => host.annotate(command),
+        command @ (ControlCommand::SlippySend { .. }
+        | ControlCommand::SlippyGet { .. }
+        | ControlCommand::SlippyList { .. }
+        | ControlCommand::SlippyStatus) => reply(crate::slippy::headless::handle(command)),
     }
 }
 
