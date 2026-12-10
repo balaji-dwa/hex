@@ -27,7 +27,10 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
         .key("slippy-hud")
         .w_full()
         .h_full()
-        .padding(MODAL.margin)
+        .pt(MODAL.margin + hud.insets.top)
+        .pr(MODAL.margin + hud.insets.right)
+        .pb(MODAL.margin + hud.insets.bottom)
+        .pl(MODAL.margin + hud.insets.left)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if hud.mode == HudMode::Hidden {
         return root;
