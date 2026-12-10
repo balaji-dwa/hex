@@ -20,7 +20,7 @@ use super::metrics::{
 };
 use crate::meeting::{MeetingSource, TranscriptEntry};
 use crate::rune_ui::controls::{CAPSULE, Paint, status_dot};
-use crate::slippy::meetings::live::{self, CardKind, LiveCard, Snapshot};
+use crate::slippy::meetings::live::{self, CardKind, LiveCard, Snapshot, StreamingAsk};
 
 const LIVE_PANEL_WIDTH: f32 = 348.0;
 const LIVE_WINDOW_WIDTH: f32 = LIVE_PANEL_WIDTH + 2.0 * CAPSULE_INSET;
@@ -448,7 +448,7 @@ fn live_tab(panel: &LivePanel, p: Paint) -> El {
         .max_h(FEED_MAX_HEIGHT)
         .scroll(ScrollSpec { stick_bottom: true });
 
-    if panel.snapshot.cards.is_empty() {
+    if panel.snapshot.cards.is_empty() && panel.snapshot.streaming_ask.is_none() {
         feed = feed.child(
             text("Listening for math, CRM context, prior notes, and research topics…")
                 .key("live-empty")
@@ -460,6 +460,9 @@ fn live_tab(panel: &LivePanel, p: Paint) -> El {
         for card in &panel.snapshot.cards {
             let rated = panel.feedback_by_seq.get(&card.seq).copied();
             feed = feed.child(card_row(card, rated, p));
+        }
+        if let Some(streaming) = &panel.snapshot.streaming_ask {
+            feed = feed.child(streaming_ask_row(streaming, p));
         }
     }
 
@@ -516,6 +519,44 @@ fn live_tab(panel: &LivePanel, p: Paint) -> El {
 
     content = content.child(divider(p)).child(composer_row(panel, p));
     content
+}
+
+fn streaming_ask_row(streaming: &StreamingAsk, p: Paint) -> El {
+    let mut item = col().key("live-card-streaming").gap(4.0);
+    if !streaming.question.is_empty() {
+        item = item.child(
+            row()
+                .key("live-streaming-header")
+                .gap(8.0)
+                .center_y()
+                .child(status_dot(p.accent()))
+                .child(
+                    text(streaming.question.clone())
+                        .font(p.k.ty.text_xsmall)
+                        .color(p.faint())
+                        .max_lines(2)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+        );
+    }
+    let body_text = if streaming.text.is_empty() {
+        "Thinking…".to_owned()
+    } else {
+        streaming.text.clone()
+    };
+    item.child(
+        text(body_text)
+            .key("live-streaming-text")
+            .font(p.k.ty.text_small)
+            .color(if streaming.text.is_empty() {
+                p.muted()
+            } else {
+                p.text()
+            })
+            .wrap(),
+    )
 }
 
 fn card_row(card: &LiveCard, rated: Option<bool>, p: Paint) -> El {
