@@ -329,6 +329,23 @@ impl Client {
         body: Option<&[u8]>,
         cancelled: &AtomicBool,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
+        self.send_authorized_with_content_type(
+            member_sub,
+            path,
+            body.map(|bytes| ("application/json", bytes)),
+            cancelled,
+        )
+    }
+
+    /// Send a POST with a custom `Content-Type` (e.g. binary `multipart/form-data`)
+    /// or a GET to the configured team origin.
+    pub(crate) fn send_authorized_with_content_type(
+        &self,
+        member_sub: &str,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+        cancelled: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
         let url = self
             .origin
             .join(path)
@@ -353,9 +370,9 @@ impl Client {
             {
                 check_cancelled(cancelled)?;
                 let response = match body {
-                    Some(body) => agent
+                    Some((content_type, body)) => agent
                         .post(url.as_str())
-                        .header("Content-Type", "application/json")
+                        .header("Content-Type", content_type)
                         .send(body),
                     None => agent.get(url.as_str()).call(),
                 }
@@ -385,10 +402,10 @@ impl Client {
             check_cancelled(cancelled)?;
             let bearer = format!("Bearer {}", session.access_token);
             match body {
-                Some(body) => agent
+                Some((content_type, body)) => agent
                     .post(url.as_str())
                     .header("Authorization", bearer)
-                    .header("Content-Type", "application/json")
+                    .header("Content-Type", content_type)
                     .send(body),
                 None => agent
                     .get(url.as_str())

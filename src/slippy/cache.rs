@@ -46,7 +46,7 @@ impl DiskCache {
         Some(match super::image::thumbnail(&full) {
             Some(small) => {
                 if self.ensure() {
-                    let _ = crate::durable::write_private(&thumb, &small);
+                    let _ = crate::durable::write_private_cached(&thumb, &small);
                 }
                 small.into()
             }
@@ -69,9 +69,9 @@ impl DiskCache {
             self.path(ts, file_id, "thumb"),
         ) && self.ensure()
         {
-            let _ = crate::durable::write_private(&img, full);
+            let _ = crate::durable::write_private_cached(&img, full);
             if let Some(thumb) = &thumb {
-                let _ = crate::durable::write_private(&thumb_path, thumb);
+                let _ = crate::durable::write_private_cached(&thumb_path, thumb);
             }
             self.prune();
         }
@@ -84,7 +84,7 @@ impl DiskCache {
         if let Some(path) = self.sent(ts, index)
             && self.ensure()
         {
-            let _ = crate::durable::write_private(&path, full);
+            let _ = crate::durable::write_private_cached(&path, full);
             self.prune();
         }
     }
@@ -114,7 +114,7 @@ impl DiskCache {
             return;
         };
         if self.ensure() {
-            let _ = crate::durable::write_private(&path, &bytes);
+            let _ = crate::durable::write_private_cached(&path, &bytes);
             self.prune();
         }
     }

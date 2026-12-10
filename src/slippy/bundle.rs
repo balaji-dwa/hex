@@ -62,12 +62,22 @@ pub(super) fn read(path: &Path) -> Result<BundlePayload, Error> {
             if bytes.len() as u64 > max {
                 return None;
             }
-            let bytes = if name.to_ascii_lowercase().ends_with(".webp") {
+            let is_webp = name.to_ascii_lowercase().ends_with(".webp");
+            let needs_pins = multi_stroke_single_frame && first == Some(name);
+            let bytes = if is_webp && !needs_pins {
+                match super::image::attachment_webp(super::image::Kind::Annotation, bytes) {
+                    Ok(att) => return Some(att),
+                    Err(raw) => raw,
+                }
+            } else {
+                bytes
+            };
+            let bytes = if is_webp {
                 scrawl_capture::contact_sheet::as_png(&bytes).ok()?
             } else {
                 bytes
             };
-            let upload_bytes = if multi_stroke_single_frame && first == Some(name) {
+            let upload_bytes = if needs_pins {
                 stamp_numbered_pins(&bytes, &manifest.strokes, crop).unwrap_or(bytes)
             } else {
                 bytes

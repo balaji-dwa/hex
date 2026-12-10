@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::cache::DiskCache;
-use super::client::{Attachment, Client, Error, Origin, Status, base64, valid_ts};
+use super::client::{Attachment, Client, Error, Origin, Status, valid_ts};
 use super::image::Kind;
 use super::sync::{self, Worker};
 use crate::team_auth::{AuthError, Client as AuthClient, test_client};
@@ -35,6 +35,66 @@ impl Request {
     fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
     }
+
+    fn is_multipart(&self) -> bool {
+        self.headers
+            .get("content-type")
+            .is_some_and(|ct| ct.starts_with("multipart/form-data; boundary="))
+    }
+
+    /// Parses a `multipart/form-data` body into `(fields, files)` where each
+    /// file entry is `(filename, content_type, raw_bytes)`.
+    fn multipart(&self) -> (HashMap<String, String>, Vec<(String, String, Vec<u8>)>) {
+        let ct = &self.headers["content-type"];
+        let boundary = ct
+            .strip_prefix("multipart/form-data; boundary=")
+            .expect("expected multipart boundary");
+        let delim = format!("--{boundary}").into_bytes();
+        let mut fields = HashMap::new();
+        let mut files = Vec::new();
+        let mut pos = 0;
+        while let Some(idx) = find_bytes(&self.body[pos..], &delim) {
+            let start = pos + idx + delim.len();
+            if self.body[start..].starts_with(b"--") {
+                break;
+            }
+            let part_start = start + 2; // skip \r\n
+            let next = find_bytes(&self.body[part_start..], &delim).expect("closing boundary");
+            let part = &self.body[part_start..part_start + next - 2]; // strip trailing \r\n
+            let hdr_end = find_bytes(part, b"\r\n\r\n").expect("part header separator");
+            let hdr = std::str::from_utf8(&part[..hdr_end]).unwrap();
+            let payload = &part[hdr_end + 4..];
+            let mut name = None;
+            let mut filename = None;
+            let mut mime = None;
+            for line in hdr.split("\r\n") {
+                if let Some(rest) = line.strip_prefix("Content-Disposition:") {
+                    for seg in rest.split(';') {
+                        let seg = seg.trim();
+                        if let Some(v) = seg.strip_prefix("name=\"") {
+                            name = v.strip_suffix('"').map(str::to_owned);
+                        } else if let Some(v) = seg.strip_prefix("filename=\"") {
+                            filename = v.strip_suffix('"').map(str::to_owned);
+                        }
+                    }
+                } else if let Some(rest) = line.strip_prefix("Content-Type:") {
+                    mime = Some(rest.trim().to_owned());
+                }
+            }
+            let field_name = name.expect("multipart name");
+            if let Some(fname) = filename {
+                files.push((fname, mime.unwrap_or_default(), payload.to_vec()));
+            } else {
+                fields.insert(field_name, String::from_utf8(payload.to_vec()).unwrap());
+            }
+            pos = part_start + next;
+        }
+        (fields, files)
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 type Reply = (u16, Vec<(&'static str, String)>, Value);
@@ -262,7 +322,6 @@ fn the_four_endpoints_match_the_wire_contract() {
     let files = [Attachment {
         name: "screenshot.png",
         mime_type: "image/png",
-        base64: base64(b"png"),
         raw: b"png".to_vec(),
     }];
 
@@ -289,27 +348,26 @@ fn the_four_endpoints_match_the_wire_contract() {
     for request in &requests {
         assert_eq!(request.headers["authorization"], "Bearer access-0");
         assert!(!request.headers.contains_key("cf-access-jwt-assertion"));
-        if request.method == "POST" {
-            assert_eq!(request.headers["content-type"], "application/json");
-        }
     }
-    let create = requests[0].json();
-    assert_eq!(keys(&create), ["files", "idempotencyKey", "origin", "text"]);
-    assert_eq!(create["origin"], "screenshot");
-    assert_eq!(create["text"], "Look at this");
-    assert!(idempotency_key_is_valid(
-        create["idempotencyKey"].as_str().unwrap()
-    ));
-    assert_eq!(keys(&create["files"][0]), ["base64", "mimeType", "name"]);
-    assert_eq!(create["files"][0]["base64"], "cG5n");
+    assert!(requests[0].is_multipart());
+    let (create_fields, create_files) = requests[0].multipart();
+    assert_eq!(create_fields["origin"], "screenshot");
+    assert_eq!(create_fields["text"], "Look at this");
+    let create_key = &create_fields["idempotencyKey"];
+    assert!(idempotency_key_is_valid(create_key));
+    assert_eq!(create_files.len(), 1);
+    assert_eq!(create_files[0].0, "screenshot.png");
+    assert_eq!(create_files[0].1, "image/png");
+    assert_eq!(create_files[0].2, b"png");
     assert_eq!(requests[1].path, "/api/hex/tasks");
     assert_eq!(requests[1].query["since"], "0");
     assert_eq!(requests[1].query["limit"], "50");
     assert_eq!(requests[2].path, format!("/api/hex/tasks/{TS}"));
+    assert_eq!(requests[3].headers["content-type"], "application/json");
     let reply = requests[3].json();
-    assert_eq!(keys(&reply), ["files", "idempotencyKey", "text"]);
-    assert_eq!(reply["files"], json!([]));
-    assert_ne!(reply["idempotencyKey"], create["idempotencyKey"]);
+    assert_eq!(keys(&reply), ["idempotencyKey", "text"]);
+    assert_eq!(reply["text"], "Send it");
+    assert_ne!(reply["idempotencyKey"], create_key.as_str());
 }
 
 #[test]
@@ -791,12 +849,12 @@ fn a_noisy_image_is_shrunk_until_it_fits_the_upload() {
     assert!(scaled.len() <= 4 * 1024 * 1024);
     let (width, height) = size_of(&scaled);
     assert!(width < 2560 && height < 1600);
-    // ImageIO's JPEG of it stays well under the 4 MiB upload.
+    // Lossless PNG downscales to stay within the 4 MiB upload cap.
     let attachment = super::image::attachment(Kind::Screenshot, &source).unwrap();
     assert!(attachment.raw.len() <= 4 * 1024 * 1024);
-    assert_eq!(attachment.mime_type, "image/jpeg");
-    assert_eq!(attachment.name, "screenshot.jpg");
-    assert!(jpeg_size(&attachment.raw).0 <= 2048);
+    assert_eq!(attachment.mime_type, "image/png");
+    assert_eq!(attachment.name, "screenshot.png");
+    assert!(size_of(&attachment.raw).0 < 2560);
 }
 
 #[test]
@@ -828,9 +886,9 @@ fn an_annotation_bundle_sends_its_contact_sheet_and_words() {
     scrawl_capture::bundle::publish(&bundle, &manifest("Fix this button")).unwrap();
     let payload = super::bundle::read(&bundle).unwrap();
     assert_eq!(payload.text, "Fix this button");
-    assert_eq!(payload.attachment.name, "annotation.jpg");
-    assert_eq!(payload.attachment.mime_type, "image/jpeg");
-    assert_eq!(jpeg_size(&payload.attachment.raw), (2048, 683));
+    assert_eq!(payload.attachment.name, "annotation.png");
+    assert_eq!(payload.attachment.mime_type, "image/png");
+    assert_eq!(size_of(&payload.attachment.raw), (2560, 853));
     assert!(payload.thread_key.is_none());
 
     let mut with_ctx = manifest("Change spread to +450 bps");
@@ -875,8 +933,10 @@ fn an_annotation_bundle_sends_its_contact_sheet_and_words() {
     scrawl_capture::bundle::publish(&bundle, &webp).unwrap();
     let payload = super::bundle::read(&bundle).unwrap();
     assert_eq!(payload.text, "Fix this button");
-    assert_eq!(payload.attachment.mime_type, "image/jpeg");
-    assert_eq!(jpeg_size(&payload.attachment.raw), (64, 32));
+    assert_eq!(payload.attachment.name, "annotation.webp");
+    assert_eq!(payload.attachment.mime_type, "image/webp");
+    assert_eq!(&payload.attachment.raw[..4], b"RIFF");
+    assert_eq!(super::image::size(&payload.attachment.raw), Some((64, 32)));
 }
 
 #[test]
@@ -1017,22 +1077,35 @@ fn threads_server(threads: Arc<Mutex<Threads>>) -> Mock {
             // A new task under `created`: its message names each upload `U<n>`.
             ("POST", [""]) => {
                 let ts = threads.created.clone().unwrap();
-                let body = request.json();
-                let files: Vec<Value> = body["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, file)| {
-                        json!({"id": format!("U{}", index + 1), "name": file["name"], "mimeType": file["mimeType"]})
-                    })
-                    .collect();
+                let (text, files): (Value, Vec<Value>) = if request.is_multipart() {
+                    let (fields, raw_files) = request.multipart();
+                    let files = raw_files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (name, mime, _))| {
+                            json!({"id": format!("U{}", index + 1), "name": name, "mimeType": mime})
+                        })
+                        .collect();
+                    (json!(fields["text"]), files)
+                } else {
+                    let body = request.json();
+                    let files = body["files"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .map(|(index, file)| {
+                            json!({"id": format!("U{}", index + 1), "name": file["name"], "mimeType": file["mimeType"]})
+                        })
+                        .collect();
+                    (body["text"].clone(), files)
+                };
                 let seq = threads.tasks.len() as u64 + 1;
                 let created = task(&ts, "queued", seq);
                 threads.tasks.push(created.clone());
                 threads.messages.insert(
                     ts.clone(),
-                    vec![json!({"ts": ts, "role": "user", "text": body["text"], "files": files})],
+                    vec![json!({"ts": ts, "role": "user", "text": text, "files": files})],
                 );
                 (
                     202,
@@ -1355,27 +1428,21 @@ fn screenshot(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
-fn uploads_are_jpegs_at_most_2048_pixels_and_smaller_than_the_png() {
+fn uploads_are_lossless_pngs_at_most_2560_pixels_and_pass_through_when_in_bounds() {
     let source = screenshot(3024, 1964);
     let attachment = super::image::attachment(Kind::Screenshot, &source).unwrap();
-    let jpeg = &attachment.raw;
-    eprintln!(
-        "3024x1964 screenshot: PNG {} bytes -> JPEG {} bytes ({:.1}x smaller)",
-        source.len(),
-        jpeg.len(),
-        source.len() as f64 / jpeg.len() as f64
-    );
-    assert_eq!(attachment.mime_type, "image/jpeg");
-    assert_eq!(attachment.name, "screenshot.jpg");
-    assert_eq!(attachment.base64, base64(jpeg));
-    assert_eq!(jpeg_size(jpeg), (2048, 1330));
-    // Real contact sheets shrink about 3x; this one's noise is JPEG's worst.
-    assert!(jpeg.len() < source.len());
-    // A small one keeps its size.
-    let small = super::image::attachment(Kind::Annotation, &screenshot(800, 500)).unwrap();
-    assert_eq!(jpeg_size(&small.raw), (800, 500));
-    assert_eq!(small.name, "annotation.jpg");
-    // A transparent capture (a window's shadow) still encodes.
+    let png_bytes = &attachment.raw;
+    assert_eq!(attachment.mime_type, "image/png");
+    assert_eq!(attachment.name, "screenshot.png");
+    assert_eq!(size_of(png_bytes), (2560, 1662));
+    assert!(png_bytes.len() <= 4 * 1024 * 1024);
+    // An in-bounds PNG passes straight through with zero re-encoding.
+    let small_source = screenshot(800, 500);
+    let small = super::image::attachment(Kind::Annotation, &small_source).unwrap();
+    assert_eq!(small.raw, small_source);
+    assert_eq!(small.name, "annotation.png");
+    assert_eq!(small.mime_type, "image/png");
+    // A transparent capture (a window's shadow) passes through preserving alpha.
     let mut rgba = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut rgba, 64, 32);
@@ -1390,26 +1457,20 @@ fn uploads_are_jpegs_at_most_2048_pixels_and_smaller_than_the_png() {
             .write_image_data(&pixels)
             .unwrap();
     }
-    assert_eq!(
-        jpeg_size(
-            &super::image::attachment(Kind::Screenshot, &rgba)
-                .unwrap()
-                .raw
-        ),
-        (64, 32)
-    );
+    let rgba_att = super::image::attachment(Kind::Screenshot, &rgba).unwrap();
+    assert_eq!(rgba_att.raw, rgba);
+    assert_eq!(size_of(&rgba_att.raw), (64, 32));
     // Not an image: no upload.
     assert_eq!(
         super::image::attachment(Kind::Screenshot, b"nope").err(),
         Some(Error::Image)
     );
 
-    let thumb = super::image::thumbnail(jpeg).unwrap();
-    eprintln!("its thumbnail: {} bytes", thumb.len());
+    let thumb = super::image::thumbnail(png_bytes).unwrap();
     // Its short edge fills the 64-point square at 2x.
     assert_eq!(jpeg_size(&thumb), (198, 128));
     assert!(thumb.len() < 16 * 1024);
-    assert_eq!(super::image::size(jpeg), Some((2048, 1330)));
+    assert_eq!(super::image::size(png_bytes), Some((2560, 1662)));
     // A panorama's long edge stops at 512; a tiny image keeps its size.
     let wide = super::image::thumbnail(&screenshot(4000, 400)).unwrap();
     assert_eq!(jpeg_size(&wide), (512, 51));
@@ -1476,7 +1537,7 @@ fn the_disk_cache_is_private_and_lets_the_least_recently_used_go() {
 
 /// Waits for every command sent before it to finish.
 fn barrier(handle: &sync::Handle) {
-    let _ = handle.submit(|| Err(Error::Text)).unwrap().recv();
+    handle.barrier();
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -1511,14 +1572,15 @@ fn an_upload_seeds_the_cache_so_its_thread_never_downloads_it() {
         .unwrap()
         .unwrap();
     assert_eq!(sent.ts, ts);
-    let posted = server
+    let post_req = server
         .requests()
         .into_iter()
         .find(|request| request.method == "POST")
-        .unwrap()
-        .json();
-    assert_eq!(posted["files"][0]["mimeType"], "image/jpeg");
-    assert_eq!(posted["files"][0]["name"], "screenshot.jpg");
+        .unwrap();
+    assert!(post_req.is_multipart());
+    let (_, posted_files) = post_req.multipart();
+    assert_eq!(posted_files[0].0, "screenshot.png");
+    assert_eq!(posted_files[0].1, "image/png");
 
     let key = (ts.to_owned(), "U1".to_owned());
     worker.handle.select(ts.into());
@@ -1534,7 +1596,7 @@ fn an_upload_seeds_the_cache_so_its_thread_never_downloads_it() {
     assert_eq!(jpeg_size(&thumb), (198, 128));
     worker.handle.open_preview(key.clone());
     let (open, full) = worker.handle.snapshot().preview_image.unwrap();
-    assert_eq!((open, jpeg_size(&full)), (key.clone(), (2048, 1330)));
+    assert_eq!((open, size_of(&full)), (key.clone(), (2560, 1662)));
     worker.handle.close_preview();
     assert!(worker.handle.snapshot().preview_image.is_none());
     let downloads = || {
@@ -1769,9 +1831,12 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
         .filter(|r| r.method == "POST" && r.path == format!("/api/hex/tasks/{TS}/messages"))
         .collect();
     assert_eq!(reply_reqs.len(), 2);
-    let reply_body = reply_reqs[0].json();
-    assert_eq!(reply_body["text"], "Make the coupon 8.99% too");
-    assert_eq!(reply_body["files"].as_array().unwrap().len(), 1);
+    assert!(reply_reqs[0].is_multipart());
+    let (reply_fields, reply_files) = reply_reqs[0].multipart();
+    assert_eq!(reply_fields["text"], "Make the coupon 8.99% too");
+    assert_eq!(reply_files.len(), 1);
+    assert_eq!(reply_files[0].0, "annotation.png");
+    assert_eq!(reply_files[0].1, "image/png");
 
     let creates: Vec<_> = requests
         .iter()

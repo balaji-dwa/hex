@@ -15,7 +15,7 @@ use super::thread_match::{RecentThreads, ThreadContextKey};
 use crate::team_auth::{AuthError, Client as AuthClient};
 
 const LIMIT: u8 = 100;
-const FAST: Duration = Duration::from_secs(5);
+const FAST: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(60);
 /// Thumbnails kept in memory at once; the oldest goes first.
 pub(super) const MAX_IMAGES: usize = 64;
@@ -157,6 +157,8 @@ enum Command {
     Preview,
     Submit(Payload, Instant, Answer),
     Reply(String, String, Instant, Answer),
+    #[cfg(test)]
+    Barrier(Sender<()>),
 }
 
 pub(crate) fn active() -> bool {
@@ -678,6 +680,10 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 detail(shared, client, matches!(command, Command::Refresh));
             }
             Command::ViewerClosed => {}
+            #[cfg(test)]
+            Command::Barrier(done) => {
+                let _ = done.send(());
+            }
             Command::Select => detail(shared, client, false),
             Command::Preview => preview(shared, client),
             Command::Submit(prepare, enqueued_at, answer) => {
@@ -844,6 +850,18 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
 fn enqueue(pending: &mut VecDeque<Command>, command: Command) {
     match command {
         Command::Stop => pending.push_front(Command::Stop),
+        Command::Submit(..) | Command::Reply(..) => {
+            let pos = pending
+                .iter()
+                .position(|queued| {
+                    !matches!(
+                        queued,
+                        Command::Stop | Command::Submit(..) | Command::Reply(..)
+                    )
+                })
+                .unwrap_or(pending.len());
+            pending.insert(pos, command);
+        }
         Command::Poll => {
             if !pending
                 .iter()
@@ -1267,7 +1285,7 @@ impl Progress {
     }
 
     fn save(&mut self, path: &Path, seq: u64) -> Result<(), Error> {
-        crate::durable::write_private(path, seq.to_string().as_bytes())
+        crate::durable::write_private_cached(path, seq.to_string().as_bytes())
             .map_err(|_| Error::Unavailable)?;
         self.seq = seq;
         Ok(())
@@ -1481,6 +1499,50 @@ impl Handle {
     pub(super) fn poll_now(&self) {
         let _ = self.send(Command::Poll);
     }
+
+    pub(super) fn barrier(&self) {
+        let (done, wait) = mpsc::channel();
+        let _ = self.send(Command::Barrier(done));
+        let _ = wait.recv();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
+    let (tx1, _rx1) = mpsc::channel();
+    let (tx2, _rx2) = mpsc::channel();
+    let mut pending = VecDeque::new();
+    enqueue(&mut pending, Command::Poll);
+    enqueue(&mut pending, Command::Refresh);
+    enqueue(&mut pending, Command::Select);
+    enqueue(
+        &mut pending,
+        Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
+    );
+    enqueue(
+        &mut pending,
+        Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
+    );
+    enqueue(&mut pending, Command::Stop);
+    let kinds: Vec<&str> = pending
+        .iter()
+        .map(|cmd| match cmd {
+            Command::Stop => "stop",
+            Command::Submit(..) => "submit",
+            Command::Reply(..) => "reply",
+            Command::Select => "select",
+            Command::Refresh => "refresh",
+            Command::Poll => "poll",
+            Command::Preview => "preview",
+            Command::ViewerClosed => "closed",
+            Command::Barrier(..) => "barrier",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["stop", "submit", "reply", "select", "poll", "refresh"]
+    );
 }
 
 #[cfg(test)]
