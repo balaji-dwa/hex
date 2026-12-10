@@ -164,7 +164,12 @@ impl Pump {
                 "unsupported",
                 "this build has no capture engine: it is a build option (`--features capture`), off in public builds",
             )),
-            ControlCommand::Dictation { .. } | ControlCommand::PasteLast => {
+            ControlCommand::Dictation { .. }
+            | ControlCommand::PasteLast
+            | ControlCommand::SlippySend { .. }
+            | ControlCommand::SlippyGet { .. }
+            | ControlCommand::SlippyList { .. }
+            | ControlCommand::SlippyStatus => {
                 unreachable!("listener_command answers it")
             }
             ControlCommand::TypedText => Some(ControlReply::error(
@@ -605,6 +610,12 @@ fn listener_command(
                 reply: Some(reply),
             })
         }),
+        command @ (ControlCommand::SlippySend { .. }
+        | ControlCommand::SlippyGet { .. }
+        | ControlCommand::SlippyList { .. }
+        | ControlCommand::SlippyStatus) => {
+            background(reply, move || crate::slippy::headless::handle(command))
+        }
         command => return Err(command),
     }
     Ok(())

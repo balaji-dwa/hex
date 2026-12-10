@@ -11,7 +11,7 @@ pub(super) const MAX_TEXT_UTF16: usize = 12_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Origin {
+pub enum Origin {
     Dictation,
     Screenshot,
     Annotate,
@@ -19,7 +19,7 @@ pub(crate) enum Origin {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Status {
+pub enum Status {
     Queued,
     Running,
     Waiting,
@@ -49,7 +49,7 @@ impl Status {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Task {
+pub struct Task {
     pub ts: String,
     pub origin: Origin,
     pub title: String,
@@ -61,21 +61,21 @@ pub(crate) struct Task {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Role {
+pub enum Role {
     User,
     Assistant,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AttachmentMeta {
+pub struct AttachmentMeta {
     pub id: String,
     pub name: String,
     pub mime_type: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct Message {
+pub struct Message {
     pub ts: String,
     pub role: Role,
     pub text: String,
@@ -119,7 +119,7 @@ pub(super) struct Listed {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) struct Detail {
+pub struct Detail {
     pub task: Task,
     pub messages: Vec<Message>,
 }

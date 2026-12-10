@@ -3,6 +3,7 @@ mod cache;
 #[cfg(target_os = "macos")]
 mod chrome_bridge;
 mod client;
+pub(crate) mod headless;
 mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
@@ -18,9 +19,8 @@ mod tests;
 pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use chrome_bridge::{start_shared, stop_shared};
-pub(crate) use client::{
-    AttachmentMeta, Detail, Error, Message, Origin, Role, Status, Task, valid_ts,
-};
+pub use client::{AttachmentMeta, Detail, Message, Origin, Role, Status, Task};
+pub(crate) use client::{Error, valid_ts};
 pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
     FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
