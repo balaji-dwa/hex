@@ -226,6 +226,9 @@ if [[ "$allow_dirty" -eq 0 && -n "$(git -C "$root" status --porcelain)" ]]; then
   echo "Commit or remove working-tree changes before releasing (or pass --dry-run --allow-dirty)." >&2
   exit 1
 fi
+if [[ "$dry_run" -eq 0 ]]; then
+  node "$root/scripts/check-install-clean.mjs" --cwd "$root"
+fi
 
 : "${HEX_TEAM_ID:?Set HEX_TEAM_ID to your Apple Developer Team ID}"
 # shellcheck source=/dev/null

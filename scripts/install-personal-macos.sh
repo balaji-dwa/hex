@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 [[ -z $(git status --porcelain) ]] || {
   echo 'Commit your changes before building a reproducible local app.' >&2; exit 1;
 }
+node scripts/check-install-clean.mjs
 : "${HEX_TEAM_ID:?Set HEX_TEAM_ID to your Developer ID signing team}"
 . scripts/macos-signing.sh
 hex_codesign_identity "$HEX_TEAM_ID" >/dev/null

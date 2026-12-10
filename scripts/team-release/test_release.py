@@ -195,6 +195,7 @@ class ReleaseTests(unittest.TestCase):
         )
         for path in ("scripts/validate-app.sh", "scripts/test-app-identity.sh", "scripts/check", "bin/codesign", "bin/spctl"):
             self.stub(path, "exit 0")
+        (self.root / "scripts" / "check-install-clean.mjs").write_text("", encoding="utf-8")
         self.stub("scripts/notarize-app.sh", 'echo "fixture DMG" > "$2"')
         self.stub(
             "bin/git",

@@ -6,6 +6,16 @@ as its canonical base. `origin` is `balaji-dwa/hex`; `upstream` is
 product, update service, or release pipeline. The setup changes no application
 code: upstream already provides Labs and `HEX_LOCAL_BUILD=1`.
 
+## Fork rules and enforcement
+
+| Rule | Enforced by |
+| --- | --- |
+| Never install `/Applications/Hex Local.app` from an unmerged or stale branch | `scripts/check-install-clean.mjs` called by `scripts/install-personal-macos.sh` (fails unless `HEAD == origin/dev`; tested in `scripts/test-merge-train.mjs`) |
+| Never publish a team release from an unmerged or stale branch | `scripts/check-install-clean.mjs` called by `scripts/team-release/release.sh` (when not `--dry-run`) |
+| Serialize feature landings and upstream syncs through one owner (**Repo Merger Hex**) so parallel worktrees cannot drop each other's changes | Single pinned **Repo Merger Hex** thread, atomic CAS ref updates in `scripts/train-land.mjs`, and `.agents/skills/merge-train/SKILL.md` |
+| Always target `origin` (`balaji-dwa/hex`), never `upstream` (`anomalyco/hex`) | `scripts/check-install-clean.mjs` and `scripts/train-land.mjs` hardcode `origin/dev`; `.agents/skills/merge-train/SKILL.md` |
+| Keep `AGENTS.md` identical to `upstream/dev` so upstream syncs stay conflict-free | Fork rules live in `docs/personal-fork.md` and `.agents/skills/merge-train/SKILL.md` |
+
 ## Add a feature
 
 Start from the fork's current `dev`:
