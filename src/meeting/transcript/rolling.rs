@@ -68,6 +68,7 @@ pub(super) struct RollingWorker<'a, M> {
     fast_live: bool,
     last_peek_at: Option<Instant>,
     last_peek_end: [usize; 2],
+    last_peek_track: Option<usize>,
     microphone_shown_ms: u64,
     names: LiveNames,
     view_cache: RollingViewCache,
@@ -88,6 +89,8 @@ pub(super) struct RollingWorker<'a, M> {
     pub(super) snapshots_written: usize,
     #[cfg(test)]
     pub(super) naming_passes: usize,
+    #[cfg(test)]
+    pub(super) peeked_sources: Vec<MeetingSource>,
 }
 
 impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
@@ -124,6 +127,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             fast_live,
             last_peek_at: None,
             last_peek_end: [0, 0],
+            last_peek_track: None,
             microphone_shown_ms: 0,
             names,
             view_cache: RollingViewCache::default(),
@@ -144,6 +148,8 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             snapshots_written: 0,
             #[cfg(test)]
             naming_passes: 0,
+            #[cfg(test)]
+            peeked_sources: Vec::new(),
         }
     }
 
@@ -226,8 +232,13 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
         {
             return;
         }
-        // Check microphone first, then system audio.
-        for idx in [1_usize, 0_usize] {
+        // Alternate which track gets checked first so continuous mic speech or
+        // backchannels cannot starve remote/system audio (or vice versa).
+        let order = match self.last_peek_track {
+            Some(1) => [0_usize, 1_usize],
+            _ => [1_usize, 0_usize],
+        };
+        for idx in order {
             let Some(track) = self.tracks[idx].as_ref() else {
                 continue;
             };
@@ -242,6 +253,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             }
             self.last_peek_at = Some(now);
             self.last_peek_end[idx] = end_sample;
+            self.last_peek_track = Some(idx);
             let source = track.transcript.source;
             let start_ms = samples_ms(track.base + chunk.start);
             let end_ms = samples_ms(track.base + chunk.start + chunk.samples.len());
@@ -255,6 +267,8 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
                     .collect::<Vec<_>>()
                     .join(" ");
                 if !text.is_empty() {
+                    #[cfg(test)]
+                    self.peeked_sources.push(source);
                     crate::slippy::meetings::live::push_provisional(source, start_ms, end_ms, text);
                 }
             }
@@ -1607,6 +1621,110 @@ mod tests {
         assert!(
             saved_err.contains("transcription failed") && saved_err.contains("512-token cap"),
             "root cause must be persisted: {saved_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peek_live_lookback_alternates_tracks_without_starving_remote_speaker() {
+        let dir = std::env::temp_dir().join(format!(
+            "hex-rolling-peek-fairness-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let incomplete = [AtomicBool::new(false), AtomicBool::new(false)];
+        let mut worker = RollingWorker::with_options(
+            &dir,
+            NumberedTranscriber(0),
+            LiveNames::default(),
+            FloorTransitions::default(),
+            true,
+        );
+
+        let t0 = Instant::now();
+        // Feed 1 second of audible audio to BOTH System (remote, track 0) and
+        // Microphone (local, track 1) across 6 consecutive 1 Hz ticks.
+        // Without track alternation, Microphone would starve System on every tick.
+        for tick in 0..6_u64 {
+            let pos = tick * RATE as u64;
+            let arrival_us = tick * 1_000_000;
+            for source in [MeetingSource::System, MeetingSource::Microphone] {
+                worker.ingest(
+                    &incomplete,
+                    AudioPacket {
+                        source,
+                        pts_us: None,
+                        sample_rate: RATE as u32,
+                        position: pos,
+                        arrival_us,
+                        samples: vec![0.12_f32; RATE],
+                    },
+                );
+            }
+            // Clear any finalized chunks so `peek_live_lookback` runs at the live edge.
+            worker.pending.clear();
+            worker.peek_live_lookback(t0 + Duration::from_secs(tick + 1));
+        }
+
+        assert_eq!(
+            worker.peeked_sources,
+            vec![
+                MeetingSource::Microphone,
+                MeetingSource::System,
+                MeetingSource::Microphone,
+                MeetingSource::System,
+                MeetingSource::Microphone,
+                MeetingSource::System,
+            ]
+        );
+
+        // When only the remote speaker talks (mic stays silent), System is peeked on every tick.
+        let mut remote_only = RollingWorker::with_options(
+            &dir,
+            NumberedTranscriber(0),
+            LiveNames::default(),
+            FloorTransitions::default(),
+            true,
+        );
+        for tick in 0..3_u64 {
+            let pos = tick * RATE as u64;
+            let arrival_us = tick * 1_000_000;
+            remote_only.ingest(
+                &incomplete,
+                AudioPacket {
+                    source: MeetingSource::System,
+                    pts_us: None,
+                    sample_rate: RATE as u32,
+                    position: pos,
+                    arrival_us,
+                    samples: vec![0.12_f32; RATE],
+                },
+            );
+            remote_only.ingest(
+                &incomplete,
+                AudioPacket {
+                    source: MeetingSource::Microphone,
+                    pts_us: None,
+                    sample_rate: RATE as u32,
+                    position: pos,
+                    arrival_us,
+                    samples: vec![0.0_f32; RATE],
+                },
+            );
+            remote_only.pending.clear();
+            remote_only.peek_live_lookback(t0 + Duration::from_secs(tick + 1));
+        }
+
+        assert_eq!(
+            remote_only.peeked_sources,
+            vec![
+                MeetingSource::System,
+                MeetingSource::System,
+                MeetingSource::System,
+            ]
         );
 
         let _ = fs::remove_dir_all(&dir);
