@@ -73,6 +73,12 @@ pub(super) fn attachment(kind: Kind, bytes: &[u8]) -> Result<Attachment, Error> 
     })
 }
 
+pub(super) fn attachment_timed(kind: Kind, bytes: &[u8]) -> Result<(Attachment, f64), Error> {
+    let started = std::time::Instant::now();
+    let attachment = attachment(kind, bytes)?;
+    Ok((attachment, super::telemetry::duration_ms(started.elapsed())))
+}
+
 fn upload_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     let first = jpeg(bytes, JPEG_EDGE, JPEG_QUALITY)?;
     if first.len() <= JPEG_TARGET {

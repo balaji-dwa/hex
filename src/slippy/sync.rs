@@ -7,7 +7,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::cache::DiskCache;
-use super::client::{Attachment, Client, Detail, Error, Listed, Origin, Role, Task};
+use super::client::{Attachment, Client, Detail, Error, Listed, Origin, Role, Status, Task};
+use super::telemetry::{
+    Emitter, Flow, SubmissionAck, TelemetryOrigin, TelemetryTracker, last_assistant_ts, submit_flow,
+};
 use super::thread_match::{RecentThreads, ThreadContextKey};
 use crate::team_auth::{AuthError, Client as AuthClient};
 
@@ -42,6 +45,19 @@ pub(super) struct SubmitPayload {
     pub text: String,
     pub files: Vec<Attachment>,
     pub thread_key: Option<ThreadContextKey>,
+    pub encode_ms: Option<f64>,
+}
+
+impl SubmitPayload {
+    fn plain(origin: Origin, text: String, files: Vec<Attachment>, encode_ms: Option<f64>) -> Self {
+        Self {
+            origin,
+            text,
+            files,
+            thread_key: None,
+            encode_ms,
+        }
+    }
 }
 
 type Payload = Box<dyn FnOnce() -> Result<SubmitPayload, Error> + Send>;
@@ -139,8 +155,8 @@ enum Command {
     Refresh,
     Select,
     Preview,
-    Submit(Payload, Answer),
-    Reply(String, String, Answer),
+    Submit(Payload, Instant, Answer),
+    Reply(String, String, Instant, Answer),
 }
 
 pub(crate) fn active() -> bool {
@@ -318,7 +334,7 @@ impl Handle {
         bytes: Vec<u8>,
         words: String,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.submit(move || {
+        self.submit_payload(move || {
             let (kind, fallback) = if origin == Origin::Screenshot {
                 (super::image::Kind::Screenshot, "Screenshot")
             } else {
@@ -329,7 +345,8 @@ impl Handle {
             } else {
                 words
             };
-            Ok((origin, text, vec![super::image::attachment(kind, &bytes)?]))
+            let (file, ms) = super::image::attachment_timed(kind, &bytes)?;
+            Ok(SubmitPayload::plain(origin, text, vec![file], Some(ms)))
         })
     }
 
@@ -339,12 +356,7 @@ impl Handle {
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         self.submit_payload(move || {
             let (origin, text, files) = prepare()?;
-            Ok(SubmitPayload {
-                origin,
-                text,
-                files,
-                thread_key: None,
-            })
+            Ok(SubmitPayload::plain(origin, text, files, None))
         })
     }
 
@@ -353,7 +365,7 @@ impl Handle {
         prepare: impl FnOnce() -> Result<SubmitPayload, Error> + Send + 'static,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         let (sender, receiver) = mpsc::channel();
-        self.send(Command::Submit(Box::new(prepare), sender))?;
+        self.send(Command::Submit(Box::new(prepare), Instant::now(), sender))?;
         Ok(receiver)
     }
 
@@ -363,7 +375,7 @@ impl Handle {
         text: String,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         let (sender, receiver) = mpsc::channel();
-        self.send(Command::Reply(ts, text, sender))?;
+        self.send(Command::Reply(ts, text, Instant::now(), sender))?;
         Ok(receiver)
     }
 
@@ -520,6 +532,16 @@ impl Worker {
         pane: bool,
         wake: Wake,
     ) -> std::io::Result<Self> {
+        Self::spawn_worker(auth, member, pane, wake, Emitter::default_runtime())
+    }
+
+    fn spawn_worker(
+        auth: AuthClient,
+        member: &str,
+        pane: bool,
+        wake: Wake,
+        telemetry: Emitter,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             cancelled: AtomicBool::new(false),
             reauth: AtomicBool::new(false),
@@ -542,7 +564,7 @@ impl Worker {
                     cancel: &worker_shared.cancelled,
                 };
                 let cursor_path = auth.cursor_path(&worker_member);
-                run(&worker_shared, &client, &cursor_path, receiver);
+                run(&worker_shared, &client, &cursor_path, receiver, &telemetry);
                 // Signed out, the lab off, or another account: nothing of
                 // this member's stays behind. Quitting Hex keeps both.
                 let _ = std::fs::remove_file(cursor_path);
@@ -555,6 +577,15 @@ impl Worker {
             thread,
         })
     }
+}
+
+fn last_reply_ts(state: &State, ts: &str) -> Option<String> {
+    state.replies.get(ts).cloned().or_else(|| {
+        state
+            .details
+            .get(ts)
+            .and_then(|d| last_assistant_ts(&d.messages))
+    })
 }
 
 fn should_stop(shared: &Shared) -> bool {
@@ -572,7 +603,7 @@ fn drain_on_exit(shared: &Shared, pending: &mut VecDeque<Command>, commands: &Re
     }
     for command in pending.drain(..) {
         match command {
-            Command::Submit(_, answer) | Command::Reply(_, _, answer) => {
+            Command::Submit(_, _, answer) | Command::Reply(_, _, _, answer) => {
                 let _ = answer.send(Err(error));
             }
             _ => {}
@@ -580,7 +611,7 @@ fn drain_on_exit(shared: &Shared, pending: &mut VecDeque<Command>, commands: &Re
     }
 }
 
-fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command>) {
+fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command>, tel: &Emitter) {
     // Ask now, not at the first send: a two-second answer would otherwise
     // post before the permission prompt was answered.
     super::notify::authorize();
@@ -589,10 +620,14 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
         origin = client.auth.origin(),
         "Slippy worker started"
     );
-    let mut cursor = Cursor::load(path);
     let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
-    poll(shared, client, path, &mut cursor);
+    let mut state = SyncState {
+        path,
+        cursor: Cursor::load(path),
+        tel: TelemetryTracker::new(tel),
+    };
+    poll(shared, client, &mut state);
     let mut reason = "stop";
     while !should_stop(shared) {
         while let Ok(command) = commands.try_recv() {
@@ -639,49 +674,62 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 break;
             }
             Command::Poll | Command::Refresh => {
-                poll(shared, client, path, &mut cursor);
+                poll(shared, client, &mut state);
                 detail(shared, client, matches!(command, Command::Refresh));
             }
             Command::ViewerClosed => {}
             Command::Select => detail(shared, client, false),
             Command::Preview => preview(shared, client),
-            Command::Submit(prepare, answer) => {
+            Command::Submit(prepare, enqueued_at, answer) => {
                 let started = Instant::now();
                 let mut sent = Vec::new();
                 let mut origin_kind = None;
+                let mut encode_ms_val = None;
                 let mut continued_thread = false;
+                let mut prev_reply_ts = None;
+                let mut payload_bytes = 0;
                 let result = prepare().and_then(|payload| {
                     let SubmitPayload {
                         origin,
                         text,
                         files,
                         thread_key,
+                        encode_ms,
                     } = payload;
                     origin_kind = Some(origin);
+                    encode_ms_val = encode_ms;
                     if shared.cancelled.load(Ordering::Acquire) {
                         return Err(Error::Unavailable);
                     }
-                    let matched_ts = thread_key.as_ref().and_then(|key| {
+                    let matched = thread_key.as_ref().and_then(|key| {
                         let mut state = shared.state.lock().unwrap();
                         let tasks = state.tasks.clone();
-                        state
+                        let ts = state
                             .recent_threads
-                            .match_thread(key, &tasks, Instant::now())
+                            .match_thread(key, &tasks, Instant::now())?;
+                        Some((ts.clone(), last_reply_ts(&state, &ts)))
                     });
-                    let task = if let Some(ts) = matched_ts {
+                    let task = if let Some((ts, prev)) = matched {
+                        prev_reply_ts = prev;
                         match client.reply(&ts, &text, &files) {
                             Ok(replied) => {
                                 continued_thread = true;
+                                payload_bytes = replied.payload_bytes;
                                 replied.task
                             }
                             Err(Error::Rejected(404 | 409)) => {
                                 shared.state.lock().unwrap().recent_threads.remove(&ts);
-                                client.create(origin, &text, &files)?.task
+                                prev_reply_ts = None;
+                                let created = client.create(origin, &text, &files)?;
+                                payload_bytes = created.payload_bytes;
+                                created.task
                             }
                             Err(error) => return Err(error),
                         }
                     } else {
-                        client.create(origin, &text, &files)?.task
+                        let created = client.create(origin, &text, &files)?;
+                        payload_bytes = created.payload_bytes;
+                        created.task
                     };
                     if let Some(key) = thread_key.as_ref() {
                         shared.state.lock().unwrap().recent_threads.record(
@@ -692,33 +740,40 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                     }
                     sent = files
                         .into_iter()
-                        .filter(|file| file.mime_type.starts_with("image/"))
-                        .map(|file| file.raw)
+                        .filter(|f| f.mime_type.starts_with("image/"))
+                        .map(|f| f.raw)
                         .collect();
                     Ok(task)
                 });
                 let ms = started.elapsed().as_millis() as u64;
                 match &result {
                     Ok(task) => {
+                        if let Some(o) = origin_kind {
+                            state.tel.record_ack(
+                                client.member,
+                                SubmissionAck {
+                                    flow: submit_flow(o),
+                                    origin: Some(TelemetryOrigin::from(o)),
+                                    ts: task.ts.clone(),
+                                    encode_ms: encode_ms_val,
+                                    enqueued_at,
+                                    started,
+                                    payload_bytes,
+                                    prev_reply_ts,
+                                },
+                            );
+                        }
                         let bytes: usize = sent.iter().map(Vec::len).sum();
                         tracing::info!(
-                            target: "hex::slippy",
-                            origin = ?origin_kind,
-                            ts = %task.ts,
-                            continued = continued_thread,
-                            images = sent.len(),
-                            bytes,
-                            ms,
+                            target: "hex::slippy", origin = ?origin_kind, ts = %task.ts,
+                            continued = continued_thread, images = sent.len(), bytes, ms,
                             "Slippy task submitted"
                         );
                     }
                     Err(error) => {
                         tracing::warn!(
-                            target: "hex::slippy",
-                            origin = ?origin_kind,
-                            backend = client.auth.origin(),
-                            error = ?error,
-                            ms,
+                            target: "hex::slippy", origin = ?origin_kind,
+                            backend = client.auth.origin(), error = ?error, ms,
                             "Slippy task submit failed"
                         );
                     }
@@ -732,34 +787,44 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                     }
                 }
                 if !should_stop(shared) {
-                    poll(shared, client, path, &mut cursor);
+                    poll(shared, client, &mut state);
                     if continued_thread {
                         detail(shared, client, false);
                     }
                 }
             }
-            Command::Reply(ts, text, answer) => {
+            Command::Reply(ts, text, enqueued_at, answer) => {
                 let started = Instant::now();
-                let result = client.reply(&ts, &text, &[]).map(|reply| reply.task);
+                let prev = last_reply_ts(&shared.state.lock().unwrap(), &ts);
+                let replied = client.reply(&ts, &text, &[]);
+                if let Ok(r) = &replied {
+                    state.tel.record_ack(
+                        client.member,
+                        SubmissionAck {
+                            flow: Flow::Followup,
+                            origin: Some(TelemetryOrigin::from(r.task.origin)),
+                            ts: r.task.ts.clone(),
+                            encode_ms: None,
+                            enqueued_at,
+                            started,
+                            payload_bytes: r.payload_bytes,
+                            prev_reply_ts: prev,
+                        },
+                    );
+                }
+                let result = replied.map(|reply| reply.task);
                 let ms = started.elapsed().as_millis() as u64;
                 match &result {
-                    Ok(_) => tracing::info!(
-                        target: "hex::slippy",
-                        ts = %ts,
-                        ms,
-                        "Slippy reply sent"
-                    ),
-                    Err(error) => tracing::warn!(
-                        target: "hex::slippy",
-                        ts = %ts,
-                        error = ?error,
-                        ms,
-                        "Slippy reply failed"
-                    ),
+                    Ok(_) => {
+                        tracing::info!(target: "hex::slippy", ts = %ts, ms, "Slippy reply sent")
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "hex::slippy", ts = %ts, error = ?error, ms, "Slippy reply failed")
+                    }
                 }
                 finish(shared, result, answer);
                 if !should_stop(shared) {
-                    poll(shared, client, path, &mut cursor);
+                    poll(shared, client, &mut state);
                     detail(shared, client, false);
                 }
             }
@@ -1209,16 +1274,23 @@ impl Progress {
     }
 }
 
-fn poll(shared: &Shared, client: &Client, path: &Path, cursor: &mut Cursor) {
+struct SyncState<'a> {
+    path: &'a Path,
+    cursor: Cursor,
+    tel: TelemetryTracker<'a>,
+}
+
+fn poll(shared: &Shared, client: &Client, state: &mut SyncState<'_>) {
     if shared.cancelled.load(Ordering::Acquire) || shared.state.lock().unwrap().needs_reauth {
         return;
     }
-    if let Err(error) = sync(shared, client, path, cursor) {
+    if let Err(error) = sync(shared, client, state) {
         report(shared, error);
     }
 }
 
-fn sync(shared: &Shared, client: &Client, path: &Path, cursor: &mut Cursor) -> Result<(), Error> {
+fn sync(shared: &Shared, client: &Client, state: &mut SyncState<'_>) -> Result<(), Error> {
+    let SyncState { path, cursor, tel } = state;
     let progress = match cursor {
         Cursor::Unseeded => {
             let full = client.list(0, LIMIT)?;
@@ -1232,9 +1304,9 @@ fn sync(shared: &Shared, client: &Client, path: &Path, cursor: &mut Cursor) -> R
             if progress.seq == full.cursor {
                 load_history(shared, full.tasks);
             } else if progress.seq == 0 {
-                delta(shared, client, path, progress, Some(full))?;
+                delta(shared, client, path, progress, Some(full), tel)?;
             } else {
-                delta(shared, client, path, progress, None)?;
+                delta(shared, client, path, progress, None, tel)?;
                 // Leave changes deferred by delta out of the initial history.
                 let seen = progress.seq;
                 load_history(
@@ -1244,7 +1316,7 @@ fn sync(shared: &Shared, client: &Client, path: &Path, cursor: &mut Cursor) -> R
             }
             *progress
         }
-        Cursor::Steady(progress) => return delta(shared, client, path, progress, None),
+        Cursor::Steady(progress) => return delta(shared, client, path, progress, None, tel),
     };
     *cursor = Cursor::Steady(progress);
     Ok(())
@@ -1265,6 +1337,7 @@ fn delta(
     path: &Path,
     progress: &mut Progress,
     mut snapshot: Option<Listed>,
+    tracker: &mut TelemetryTracker<'_>,
 ) -> Result<(), Error> {
     loop {
         let mut since = progress.seq;
@@ -1286,7 +1359,7 @@ fn delta(
         page.tasks.sort_by_key(|task| task.seq);
         for task in page.tasks {
             let finished = task.seq > since && !task.status.active();
-            if finished && settle(shared, client, progress, &task)? == Settled::Lagging {
+            if finished && settle(shared, client, progress, &task, tracker)? == Settled::Lagging {
                 // Neither the task nor the cursor moves: the next poll
                 // sees the same change again.
                 return Ok(());
@@ -1322,6 +1395,7 @@ fn settle(
     client: &Client,
     progress: &mut Progress,
     task: &Task,
+    tracker: &mut TelemetryTracker<'_>,
 ) -> Result<Settled, Error> {
     let previous = shared.state.lock().unwrap().tasks.get(&task.ts).cloned();
     if previous
@@ -1380,6 +1454,9 @@ fn settle(
             state.unread.insert(task.ts.clone());
         }
     });
+    let failed = task.status == Status::Failed;
+    let r = reply.map(|m| m.ts.as_str());
+    tracker.on_settle(client.member, &task.ts, r, failed);
     if notify {
         let body = reply
             .map(|message| message.text.chars().take(180).collect::<String>())
@@ -1408,6 +1485,16 @@ impl Handle {
 
 #[cfg(test)]
 impl Worker {
+    pub(super) fn start_with_telemetry(
+        auth: AuthClient,
+        member: &str,
+        pane: bool,
+        wake: Wake,
+        telemetry: Emitter,
+    ) -> std::io::Result<Self> {
+        Self::spawn_worker(auth, member, pane, wake, telemetry)
+    }
+
     /// Stops the worker as sign-out does and waits for its thread.
     pub(super) fn stop_and_join(self) {
         self.handle.shared.cancelled.store(true, Ordering::Release);

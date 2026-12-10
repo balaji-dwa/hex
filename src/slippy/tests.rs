@@ -1684,6 +1684,7 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     text: "Change spread to +450 bps".into(),
                     files: vec![img],
                     thread_key: key,
+                    encode_ms: None,
                 })
             }
         })
@@ -1705,6 +1706,7 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     text: "Make the coupon 8.99% too".into(),
                     files: vec![img],
                     thread_key: key,
+                    encode_ms: None,
                 })
             }
         })
@@ -1727,6 +1729,7 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     text: "Update hero title".into(),
                     files: vec![img],
                     thread_key: key,
+                    encode_ms: None,
                 })
             }
         })
@@ -1750,6 +1753,7 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     text: "One more tweak after close".into(),
                     files: vec![img],
                     thread_key: key,
+                    encode_ms: None,
                 })
             }
         })

@@ -115,6 +115,8 @@ pub(super) struct Created {
     pub task: Task,
     #[cfg(test)]
     pub deduplicated: bool,
+    #[serde(skip)]
+    pub payload_bytes: u64,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +139,8 @@ pub(super) struct Replied {
     pub message_ts: String,
     #[cfg(test)]
     pub deduplicated: bool,
+    #[serde(skip)]
+    pub payload_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -187,7 +191,9 @@ impl Client<'_> {
             text: request_text(text)?,
             files,
         };
-        self.post(TASKS, &body)
+        let (mut created, payload_bytes): (Created, u64) = self.post_measured(TASKS, &body)?;
+        created.payload_bytes = payload_bytes;
+        Ok(created)
     }
 
     pub(super) fn list(&self, since: u64, limit: u8) -> Result<Listed, Error> {
@@ -209,7 +215,10 @@ impl Client<'_> {
             text: request_text(text)?,
             files,
         };
-        self.post(&format!("{}/messages", task_path(ts)?), &body)
+        let (mut replied, payload_bytes): (Replied, u64) =
+            self.post_measured(&format!("{}/messages", task_path(ts)?), &body)?;
+        replied.payload_bytes = payload_bytes;
+        Ok(replied)
     }
 
     /// An attachment's bytes and their `Content-Type`, at most
@@ -222,9 +231,14 @@ impl Client<'_> {
         self.fetch(&path, None, FILE_BYTES)
     }
 
-    fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T, Error> {
+    fn post_measured<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<(T, u64), Error> {
         let body = serde_json::to_vec(body).map_err(|_| Error::Response)?;
-        self.request(path, Some(&body))
+        let len = body.len() as u64;
+        self.request(path, Some(&body)).map(|parsed| (parsed, len))
     }
 
     fn request<T: DeserializeOwned>(&self, path: &str, body: Option<&[u8]>) -> Result<T, Error> {
