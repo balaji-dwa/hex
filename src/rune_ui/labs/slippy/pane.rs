@@ -30,6 +30,7 @@ pub(in crate::rune_ui) struct Data {
     account: Option<String>,
     draft: TextEdit,
     reply: Option<Receiver<Result<Task, Error>>>,
+    reply_text: Option<String>,
     reply_error: Option<Error>,
     pub(super) history: Option<(u64, Progress)>,
     link: Option<String>,
@@ -47,6 +48,7 @@ impl Data {
     fn reset(&mut self) {
         self.draft.clear();
         self.reply = None;
+        self.reply_text = None;
         self.reply_error = None;
         self.history = None;
         self.decoded.clear();
@@ -198,9 +200,17 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
         match result(receiver) {
             Some(result) => {
                 ui.lab_store.slippy.reply = None;
+                let sent_text = ui.lab_store.slippy.reply_text.take();
                 match result {
-                    Ok(_) => ui.lab_store.slippy.draft.clear(),
-                    Err(error) => ui.lab_store.slippy.reply_error = Some(error),
+                    Ok(_) => {}
+                    Err(error) => {
+                        if let Some(text) = sent_text
+                            && ui.lab_store.slippy.draft.text.is_empty()
+                        {
+                            ui.lab_store.slippy.draft = rune::TextEdit::new(text);
+                        }
+                        ui.lab_store.slippy.reply_error = Some(error);
+                    }
                 }
                 changed = true;
             }
@@ -396,6 +406,7 @@ fn select(ui: &mut Ui, ts: String) {
         if ui.lab_store.slippy.snapshot.selection.as_deref() != Some(&ts) {
             ui.lab_store.slippy.draft.clear();
             ui.lab_store.slippy.reply = None;
+            ui.lab_store.slippy.reply_text = None;
             ui.lab_store.slippy.reply_error = None;
         }
         close_preview(ui);
@@ -404,6 +415,32 @@ fn select(ui: &mut Ui, ts: String) {
 }
 
 fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
+    let live = ui
+        .lab_store
+        .slippy
+        .snapshot
+        .live_stream
+        .as_ref()
+        .filter(|live| live.ts == detail.task.ts);
+    let pending_reply = ui.lab_store.slippy.reply_text.as_deref().filter(|pending| {
+        detail
+            .messages
+            .last()
+            .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
+    });
+    let phase_label: Option<String> = if pending_reply.is_some() {
+        Some(tr("Sending…").to_owned())
+    } else if let Some(live) = live {
+        Some(if live.phase.is_empty() {
+            tr("Working…").to_owned()
+        } else {
+            live.phase.clone()
+        })
+    } else if detail.task.status.active() {
+        Some(tr("Working…").to_owned())
+    } else {
+        None
+    };
     let messages = col()
         .key("slippy-messages")
         .gap(16.0)
@@ -424,6 +461,48 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
                         .wrap(),
                 )
                 .children(attachments(ui, p, &detail.task.ts, &message.files))
+        }))
+        .children(pending_reply.map(|pending| {
+            col()
+                .key("slippy-message-optimistic")
+                .gap(4.0)
+                .child(
+                    text(tr("You"))
+                        .key("speaker")
+                        .font(p.strong())
+                        .color(p.text()),
+                )
+                .child(
+                    text(pending)
+                        .key("message-text")
+                        .font(p.k.ty.body)
+                        .color(p.text())
+                        .wrap(),
+                )
+        }))
+        .children(live.filter(|l| !l.text.is_empty()).map(|live| {
+            col()
+                .key("slippy-message-streaming")
+                .gap(4.0)
+                .child(
+                    text("Slippy")
+                        .key("speaker")
+                        .font(p.strong())
+                        .color(p.text()),
+                )
+                .child(
+                    text(&live.text)
+                        .key("message-text")
+                        .font(p.k.ty.body)
+                        .color(p.text())
+                        .wrap(),
+                )
+        }))
+        .children(phase_label.map(|label| {
+            text(&label)
+                .key("slippy-live-phase")
+                .font(p.meta())
+                .color(p.muted())
         }));
     let ts = detail.task.ts.clone();
     let waiting = ui.lab_store.slippy.reply.is_some();
@@ -439,11 +518,12 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
             {
                 return;
             }
+            let text = ui.lab_store.slippy.draft.text.trim().to_owned();
             ui.lab_store.slippy.reply_error = None;
-            match slippy::handle()
-                .and_then(|handle| handle.reply(ts.clone(), ui.lab_store.slippy.draft.text.clone()))
-            {
+            match slippy::handle().and_then(|handle| handle.reply(ts.clone(), text.clone())) {
                 Ok(receiver) => {
+                    ui.lab_store.slippy.draft.clear();
+                    ui.lab_store.slippy.reply_text = Some(text);
                     ui.lab_store.slippy.reply = Some(receiver);
                     tx.wake_after(RESULT_TICK);
                 }

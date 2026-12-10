@@ -6,6 +6,7 @@ mod client;
 mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
+mod stream;
 mod sync;
 mod telemetry;
 mod thread_match;
@@ -20,6 +21,7 @@ pub(crate) use chrome_bridge::{start_shared, stop_shared};
 pub(crate) use client::{
     AttachmentMeta, Detail, Error, Message, Origin, Role, Status, Task, valid_ts,
 };
+pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
     FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
 };

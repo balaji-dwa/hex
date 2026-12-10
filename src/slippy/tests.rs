@@ -1925,3 +1925,62 @@ fn annotation_bundle_text_is_capped_to_the_server_limit_preserving_context() {
     assert!(fitted.ends_with(context));
     assert!(fitted.contains('…'));
 }
+
+#[test]
+fn active_selected_task_streams_sse_deltas_and_done_reply() {
+    let dir = TempDir::new();
+    let ts = "991795815742.000001";
+    let sse = concat!(
+        "event: snapshot\n",
+        "data: {\"status\":\"running\",\"phase\":\"Thinking\",\"text\":\"\"}\n\n",
+        "event: status\n",
+        "data: {\"status\":\"running\",\"phase\":\"Searching CRM\"}\n\n",
+        "event: delta\n",
+        "data: {\"text\":\"Found 2 deals.\",\"delta\":\"Found 2 deals.\"}\n\n",
+        "event: done\n",
+        "data: {\"status\":\"done\",\"message\":{\"ts\":\"991795815742.000002\",\"role\":\"assistant\",\"text\":\"Found 2 deals.\",\"files\":[]}}\n\n",
+    );
+    let sse_path = format!("/api/hex/tasks/{ts}/stream");
+    let detail_path = format!("/api/hex/tasks/{ts}");
+    let server =
+        Mock::start(
+            move |request| match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/api/hex/tasks") => {
+                    ok(json!({"cursor": 1, "tasks": [task(ts, "running", 1)]}))
+                }
+                ("GET", path) if path == detail_path => ok(json!({
+                    "task": task(ts, "running", 1),
+                    "messages": [{"ts": ts, "role": "user", "text": "List my deals", "files": []}],
+                })),
+                ("GET", path) if path == sse_path => raw("text/event-stream", sse.as_bytes()),
+                _ => (404, Vec::new(), json!({"error": "Not found"})),
+            },
+        );
+    let auth = server.client(&dir.0);
+    let worker = Worker::start(auth, MEMBER, true, Arc::new(|| {})).unwrap();
+    wait_until("active task listed", || {
+        worker.handle.snapshot().tasks.iter().any(|t| t.ts == ts)
+    });
+    worker.handle.select(ts.into());
+    wait_until("sse done reply applied", || {
+        worker
+            .handle
+            .snapshot()
+            .detail
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|d| {
+                d.task.status == Status::Done
+                    && d.messages
+                        .iter()
+                        .any(|m| m.role == super::Role::Assistant && m.text == "Found 2 deals.")
+            })
+    });
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|req| req.method == "GET" && req.path == format!("/api/hex/tasks/{ts}/stream"))
+    );
+    worker.stop_and_join();
+}

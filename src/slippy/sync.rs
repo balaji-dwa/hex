@@ -6,8 +6,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod media;
+
+use media::{next_prewarm, preview, prewarm_one, thumbs};
+
 use super::cache::DiskCache;
 use super::client::{Attachment, Client, Detail, Error, Listed, Origin, Role, Status, Task};
+use super::stream::{
+    LiveStream, StreamUpdate, StreamWatcher, apply_stream_done, seed_sent_message,
+};
 use super::telemetry::{
     Emitter, Flow, SubmissionAck, TelemetryOrigin, TelemetryTracker, last_assistant_ts, submit_flow,
 };
@@ -111,6 +118,8 @@ struct State {
     preview: Option<(FileKey, Option<Arc<[u8]>>)>,
     /// Recent annotation threads keyed by normalized site + target context.
     recent_threads: RecentThreads,
+    /// Live SSE streaming state for the currently watched active task.
+    live_stream: Option<LiveStream>,
 }
 
 #[derive(Default)]
@@ -144,6 +153,8 @@ pub(crate) struct Snapshot {
     pub thumbs: Images,
     /// The open preview's full-size image, once loaded.
     pub preview_image: Option<(FileKey, Arc<[u8]>)>,
+    /// Live streaming status and partial answer text for the active task.
+    pub live_stream: Option<LiveStream>,
 }
 
 enum Command {
@@ -323,6 +334,7 @@ impl Handle {
                 .preview
                 .as_ref()
                 .and_then(|(key, bytes)| Some((key.clone(), bytes.clone()?))),
+            live_stream: state.live_stream.clone(),
         }
     }
 
@@ -554,7 +566,9 @@ impl Worker {
             cache: DiskCache::new(auth.cache_dir(member)),
         });
         let origin = auth.origin().to_owned();
+        let auth = Arc::new(auth);
         let (commands, receiver) = mpsc::channel();
+        let stream_commands = commands.clone();
         let worker_member = member.to_owned();
         let worker_shared = shared.clone();
         let thread = thread::Builder::new()
@@ -566,7 +580,15 @@ impl Worker {
                     cancel: &worker_shared.cancelled,
                 };
                 let cursor_path = auth.cursor_path(&worker_member);
-                run(&worker_shared, &client, &cursor_path, receiver, &telemetry);
+                run(
+                    &worker_shared,
+                    &auth,
+                    &client,
+                    &cursor_path,
+                    receiver,
+                    &stream_commands,
+                    &telemetry,
+                );
                 // Signed out, the lab off, or another account: nothing of
                 // this member's stays behind. Quitting Hex keeps both.
                 let _ = std::fs::remove_file(cursor_path);
@@ -613,7 +635,15 @@ fn drain_on_exit(shared: &Shared, pending: &mut VecDeque<Command>, commands: &Re
     }
 }
 
-fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command>, tel: &Emitter) {
+fn run(
+    shared: &Arc<Shared>,
+    auth: &Arc<AuthClient>,
+    client: &Client,
+    path: &Path,
+    commands: Receiver<Command>,
+    stream_commands: &Sender<Command>,
+    tel: &Emitter,
+) {
     // Ask now, not at the first send: a two-second answer would otherwise
     // post before the permission prompt was answered.
     super::notify::authorize();
@@ -624,6 +654,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
     );
     let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
+    let mut watcher = StreamWatcher::default();
     let mut state = SyncState {
         path,
         cursor: Cursor::load(path),
@@ -632,6 +663,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
     poll(shared, client, &mut state);
     let mut reason = "stop";
     while !should_stop(shared) {
+        sync_stream(shared, &mut watcher, auth, client.member, stream_commands);
         while let Ok(command) = commands.try_recv() {
             enqueue(&mut pending, command);
         }
@@ -735,7 +767,19 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                     } else {
                         let created = client.create(origin, &text, &files)?;
                         payload_bytes = created.payload_bytes;
-                        created.task
+                        let task = created.task;
+                        shared.update(|s| {
+                            seed_sent_message(
+                                &mut s.details,
+                                &mut s.detail,
+                                s.selection.as_deref(),
+                                &task,
+                                task.ts.clone(),
+                                text.clone(),
+                                !files.is_empty(),
+                            );
+                        });
+                        task
                     };
                     if let Some(key) = thread_key.as_ref() {
                         shared.state.lock().unwrap().recent_threads.record(
@@ -804,6 +848,17 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
                 let prev = last_reply_ts(&shared.state.lock().unwrap(), &ts);
                 let replied = client.reply(&ts, &text, &[]);
                 if let Ok(r) = &replied {
+                    shared.update(|s| {
+                        seed_sent_message(
+                            &mut s.details,
+                            &mut s.detail,
+                            s.selection.as_deref(),
+                            &r.task,
+                            r.message_ts.clone(),
+                            text.clone(),
+                            false,
+                        );
+                    });
                     state.tel.record_ack(
                         client.member,
                         SubmissionAck {
@@ -836,6 +891,7 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
             }
         }
     }
+    watcher.stop();
     if shared.reauth.load(Ordering::Acquire) {
         reason = "needs_reauth";
     } else if shared.cancelled.load(Ordering::Acquire) {
@@ -843,6 +899,62 @@ fn run(shared: &Shared, client: &Client, path: &Path, commands: Receiver<Command
     }
     drain_on_exit(shared, &mut pending, &commands);
     tracing::info!(target: "hex::slippy", reason, "Slippy worker stopped");
+}
+
+fn sync_stream(
+    shared: &Arc<Shared>,
+    watcher: &mut StreamWatcher,
+    auth: &Arc<AuthClient>,
+    member: &str,
+    commands: &Sender<Command>,
+) {
+    let (target, had_stream) = {
+        let s = shared.state.lock().unwrap();
+        let t = s
+            .selection
+            .as_ref()
+            .filter(|ts| s.tasks.get(*ts).is_some_and(|t| t.status.active()))
+            .cloned();
+        (t, s.live_stream.is_some())
+    };
+    if target.is_none() && had_stream {
+        shared.update(|s| {
+            s.live_stream = None;
+        });
+    }
+    let s_stop = Arc::clone(shared);
+    let s_cb = Arc::clone(shared);
+    let tx = commands.clone();
+    watcher.sync(
+        target.as_deref(),
+        auth,
+        member,
+        move || should_stop(&s_stop),
+        move |update| match update {
+            StreamUpdate::Live(live) => s_cb.update(|s| s.live_stream = Some(live)),
+            StreamUpdate::Done {
+                ts,
+                status,
+                message,
+            } => {
+                s_cb.update(|s| {
+                    if s.live_stream.as_ref().is_some_and(|l| l.ts == ts) {
+                        s.live_stream = None;
+                    }
+                    apply_stream_done(
+                        &mut s.tasks,
+                        &mut s.details,
+                        &mut s.detail,
+                        s.selection.as_deref(),
+                        &ts,
+                        status,
+                        message,
+                    );
+                });
+                let _ = tx.send(Command::Refresh);
+            }
+        },
+    );
 }
 
 /// Keeps user actions (`Select`, `Preview`, `Submit`, `Reply`) ahead of
@@ -892,96 +1004,6 @@ fn enqueue(pending: &mut VecDeque<Command>, command: Command) {
         }
         other => pending.push_back(other),
     }
-}
-
-/// Picks the newest recent task whose detail or thumbnails are not yet cached
-/// on disk, only while the Slippy pane is open.
-fn next_prewarm(shared: &Shared, tried: &HashSet<(String, u64)>) -> Option<(String, u64)> {
-    if !shared.pane.load(Ordering::Acquire) {
-        return None;
-    }
-    let candidates: Vec<(String, u64)> = {
-        let state = shared.state.lock().unwrap();
-        let mut tasks: Vec<_> = state.tasks.values().collect();
-        tasks.sort_by(|a, b| (&b.updated_at, &b.ts).cmp(&(&a.updated_at, &a.ts)));
-        tasks
-            .into_iter()
-            .take(PREWARM_LIMIT)
-            .filter(|task| !tried.contains(&(task.ts.clone(), task.seq)))
-            .map(|task| (task.ts.clone(), task.seq))
-            .collect()
-    };
-    for (ts, seq) in candidates {
-        let cached = {
-            let state = shared.state.lock().unwrap();
-            state.details.get(&ts).cloned()
-        }
-        .or_else(|| shared.cache.detail(&ts));
-        let fresh = cached
-            .as_ref()
-            .is_some_and(|detail| detail.task.seq >= seq && shared.cache.has_all_thumbs(detail));
-        if !fresh {
-            return Some((ts, seq));
-        }
-    }
-    None
-}
-
-fn prewarm_one(
-    shared: &Shared,
-    client: &Client,
-    ts: &str,
-    commands: &Receiver<Command>,
-    pending: &mut VecDeque<Command>,
-) {
-    let started = Instant::now();
-    let cached = {
-        let state = shared.state.lock().unwrap();
-        current(&state, ts)
-    }
-    .or_else(|| {
-        let detail = shared.cache.detail(ts)?;
-        let fresh = shared
-            .state
-            .lock()
-            .unwrap()
-            .tasks
-            .get(ts)
-            .is_none_or(|task| detail.task.seq >= task.seq);
-        fresh.then_some(detail)
-    });
-    let detail = match cached {
-        Some(detail) => detail,
-        None => match client.detail(ts) {
-            Ok(detail) => {
-                shared.cache.store_detail(&detail);
-                shared.update(|state| remember(state, detail.clone()));
-                detail
-            }
-            Err(Error::Auth(AuthError::Refresh)) => {
-                report(shared, Error::Auth(AuthError::Refresh));
-                return;
-            }
-            Err(_) => return,
-        },
-    };
-    // Yield right away if the user clicked another task or opened a preview.
-    while let Ok(command) = commands.try_recv() {
-        enqueue(pending, command);
-    }
-    if pending
-        .iter()
-        .any(|command| !matches!(command, Command::Poll))
-    {
-        return;
-    }
-    thumbs(shared, client, &detail);
-    tracing::info!(
-        target: "hex::slippy",
-        ts = %ts,
-        ms = started.elapsed().as_millis() as u64,
-        "Slippy prewarmed task"
-    );
 }
 
 fn finish(shared: &Shared, result: Result<Task, Error>, answer: Answer) {
@@ -1116,122 +1138,6 @@ fn remember(state: &mut State, detail: Detail) {
             None => break,
         };
     }
-}
-
-/// Loads the selected thread's image thumbnails not yet in memory: from
-/// this Mac's cache, from an upload Hex just sent, or downloaded (and kept)
-/// once. A transient failure leaves the image loading for the next detail;
-/// one that won't change (not found, not an image) shows the file's name
-/// instead.
-fn thumbs(shared: &Shared, client: &Client, detail: &Detail) {
-    let is_image = |file: &&super::AttachmentMeta| file.mime_type.starts_with("image/");
-    // The task's first message carries the files Hex uploaded, in order.
-    let sent: Vec<&str> = detail
-        .messages
-        .iter()
-        .find(|message| message.role == Role::User)
-        .into_iter()
-        .flat_map(|message| message.files.iter().filter(is_image))
-        .map(|file| file.id.as_str())
-        .collect();
-    let wanted = detail
-        .messages
-        .iter()
-        .flat_map(|message| &message.files)
-        .filter(is_image)
-        .map(|file| (detail.task.ts.clone(), file.id.clone()))
-        .take(MAX_IMAGES);
-    for key in wanted {
-        if shared.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        if shared
-            .state
-            .lock()
-            .unwrap()
-            .thumbs
-            .entries
-            .contains_key(&key)
-        {
-            continue;
-        }
-        if let Some(index) = sent.iter().position(|id| *id == key.1) {
-            shared.cache.claim(&key.0, index, &key.1);
-        }
-        let started = Instant::now();
-        if let Some(thumb) = shared.cache.thumb(&key.0, &key.1) {
-            tracing::info!(
-                target: "hex::slippy",
-                ts = %key.0,
-                file = %key.1,
-                source = "disk",
-                bytes = thumb.len(),
-                ms = started.elapsed().as_millis() as u64,
-                "Slippy thumbnail ready"
-            );
-            shared.update(|state| state.thumbs.insert(key, Some(thumb)));
-            continue;
-        }
-        let thumb = match download(shared, client, &key) {
-            Ok(Some(bytes)) => {
-                let raw_bytes = bytes.len();
-                let thumb = shared.cache.store(&key.0, &key.1, &bytes);
-                tracing::info!(
-                    target: "hex::slippy",
-                    ts = %key.0,
-                    file = %key.1,
-                    source = "download",
-                    raw_bytes,
-                    thumb_bytes = thumb.len(),
-                    ms = started.elapsed().as_millis() as u64,
-                    "Slippy thumbnail ready"
-                );
-                Some(thumb)
-            }
-            Ok(None) => None,
-            Err(()) => return,
-        };
-        shared.update(|state| state.thumbs.insert(key, thumb));
-    }
-}
-
-/// Downloads the open preview's full-size image when this Mac has none.
-fn preview(shared: &Shared, client: &Client) {
-    let Some((key, None)) = shared.state.lock().unwrap().preview.clone() else {
-        return;
-    };
-    let Ok(Some(bytes)) = download(shared, client, &key) else {
-        return;
-    };
-    let thumb = shared.cache.store(&key.0, &key.1, &bytes);
-    let full = Arc::<[u8]>::from(bytes);
-    shared.update(|state| {
-        if state.preview.as_ref().is_some_and(|(open, _)| *open == key) {
-            state.preview = Some((key.clone(), Some(full)));
-        }
-        if !state.thumbs.entries.contains_key(&key) {
-            state.thumbs.insert(key, Some(thumb));
-        }
-    });
-}
-
-/// An attachment's bytes: `Ok(None)` when it won't load (not found, not an
-/// image), `Err` for a failure worth trying again.
-fn download(shared: &Shared, client: &Client, key: &FileKey) -> Result<Option<Vec<u8>>, ()> {
-    let bytes = match client.file(&key.0, &key.1) {
-        Ok((mime, bytes)) => (mime.starts_with("image/") && !bytes.is_empty()).then_some(bytes),
-        Err(Error::Auth(AuthError::Refresh)) => {
-            report(shared, Error::Auth(AuthError::Refresh));
-            return Err(());
-        }
-        Err(Error::Rejected(status)) if status < 500 && status != 429 => None,
-        Err(Error::Response) => None,
-        Err(_) => return Err(()),
-    };
-    if bytes.is_none() {
-        tracing::warn!(target: "hex::slippy", ts = %key.0, file = %key.1, "Slippy attachment unavailable");
-    }
-    Ok(bytes)
 }
 
 fn upsert(state: &mut State, task: Task) {

@@ -128,7 +128,6 @@ pub(crate) struct Detail {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Replied {
     pub task: Task,
-    #[cfg(test)]
     pub message_ts: String,
     #[cfg(test)]
     pub deduplicated: bool,

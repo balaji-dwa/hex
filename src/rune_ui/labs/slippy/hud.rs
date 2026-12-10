@@ -182,6 +182,7 @@ type Target = Option<String>;
 
 struct Submission {
     target: Target,
+    text: String,
     response: Receiver<Result<Task, Error>>,
 }
 
@@ -260,7 +261,8 @@ impl SlippyHud {
             .as_ref()
             .and_then(|pending| super::result(&pending.response))
         {
-            let target = self.pending.take().unwrap().target;
+            let pending = self.pending.take().unwrap();
+            let target = pending.target;
             let was_editing = self.mode == HudMode::Interactive && target.as_ref() == self.target();
             match result {
                 Ok(task) => {
@@ -269,7 +271,11 @@ impl SlippyHud {
                         self.select(task.ts, tx);
                     }
                 }
-                Err(error) => self.error = Some((target, error)),
+                Err(error) => {
+                    self.drafts
+                        .insert(target.clone(), rune::TextEdit::new(pending.text));
+                    self.error = Some((target, error));
+                }
             }
             if was_editing {
                 tx.focus(COMPOSER, false);
@@ -355,6 +361,21 @@ impl SlippyHud {
             .is_some_and(|pending| pending.target.as_ref() == self.target())
     }
 
+    pub(super) fn pending_text(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.target.as_ref() == self.target())
+            .map(|pending| pending.text.as_str())
+    }
+
+    pub(super) fn live_stream(&self) -> Option<&slippy::LiveStream> {
+        let ts = self.target()?;
+        self.snapshot
+            .live_stream
+            .as_ref()
+            .filter(|live| live.ts == *ts)
+    }
+
     pub(super) fn error(&self) -> Option<Error> {
         self.error
             .as_ref()
@@ -378,10 +399,17 @@ impl SlippyHud {
         self.keep_new_draft();
         self.error = None;
         match slippy::handle().and_then(|handle| match &target {
-            Some(ts) => handle.reply(ts.clone(), text),
-            None => handle.dictation(text),
+            Some(ts) => handle.reply(ts.clone(), text.clone()),
+            None => handle.dictation(text.clone()),
         }) {
-            Ok(response) => self.pending = Some(Submission { target, response }),
+            Ok(response) => {
+                self.drafts.remove(&target);
+                self.pending = Some(Submission {
+                    target,
+                    text,
+                    response,
+                });
+            }
             Err(error) => self.error = Some((target, error)),
         }
         tx.focus(COMPOSER, false);
