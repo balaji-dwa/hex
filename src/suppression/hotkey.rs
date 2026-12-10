@@ -327,8 +327,8 @@ impl DictationHotkey {
     }
 
     /// True when this shortcut is bare Option in Hold mode (not Toggle), so
-    /// Labs › Planner shares short Option taps with Today's Steps and defers
-    /// the start tone until the hold registers.
+    /// Labs › Planner and Slippy HUD defer the start tone until the hold
+    /// registers.
     pub fn is_bare_option_hold(&self) -> bool {
         let m = self.binding.modifiers;
         !self.toggle
@@ -338,6 +338,19 @@ impl DictationHotkey {
             && m.shift.is_none()
             && m.command.is_none()
             && !m.function
+    }
+
+    /// True when this shortcut is bare Fn in Hold mode (not Toggle), so Slippy
+    /// HUD's Option+Fn chord defers the start tone until the hold registers.
+    pub fn is_bare_function_hold(&self) -> bool {
+        let m = self.binding.modifiers;
+        !self.toggle
+            && self.binding.key_code.is_none()
+            && m.function
+            && m.option.is_none()
+            && m.control.is_none()
+            && m.shift.is_none()
+            && m.command.is_none()
     }
 
     /// The cancel shortcut this machine acts on now: only while it records,

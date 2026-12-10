@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-pub(super) const HOLD_THRESHOLD: Duration = Duration::from_millis(180);
+pub(super) const HOLD_THRESHOLD: Duration = Duration::from_millis(280);
 pub(super) const GLOBE_KEY_CODE: u16 = 179;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,13 +134,13 @@ impl HudGestureMachine {
                 let action = if other_mods {
                     self.cancel()
                 } else if !option_down && !fn_down {
-                    let action = if was_chord { self.release(at) } else { None };
+                    let action = if was_chord { self.release() } else { None };
                     self.gesture = Gesture::Idle;
                     action
                 } else if !was_chord && now_chord {
                     self.press(at)
                 } else if was_chord && !now_chord {
-                    self.release(at)
+                    self.release()
                 } else {
                     None
                 };
@@ -156,14 +156,14 @@ impl HudGestureMachine {
         None
     }
 
-    fn release(&mut self, at: Instant) -> Option<HudAction> {
+    fn release(&mut self) -> Option<HudAction> {
         let next_idle = if self.option_down || self.fn_down {
             Gesture::UntilRelease
         } else {
             Gesture::Idle
         };
         match std::mem::replace(&mut self.gesture, next_idle) {
-            Gesture::Pending(pressed) if at.duration_since(pressed) < HOLD_THRESHOLD => {
+            Gesture::Pending(_) => {
                 if self.mode == HudMode::Interactive {
                     self.mode = HudMode::Hidden;
                     Some(HudAction::Hide)
@@ -436,6 +436,71 @@ mod tests {
             Some(HudAction::ShowInteractive)
         );
         assert_eq!(machine.interrupt(), None);
+    }
+
+    #[test]
+    fn relaxed_taps_and_release_before_tick_never_drop_in_either_order() {
+        let at = Instant::now();
+        let mut machine = HudGestureMachine::default();
+
+        // Option first, then Fn, held 220 ms (< 280 ms HOLD_THRESHOLD): opens Interactive.
+        assert_eq!(machine.event(flags(at, true, false)).1, None);
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(20), true, true))
+                .1,
+            None
+        );
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(240), false, true))
+                .1,
+            Some(HudAction::ShowInteractive)
+        );
+        assert_eq!(
+            machine
+                .event(flags(at + Duration::from_millis(260), false, false))
+                .1,
+            None
+        );
+        assert_eq!(machine.mode(), HudMode::Interactive);
+
+        // Holding >= HOLD_THRESHOLD while Interactive still closes on release.
+        let close_at = at + Duration::from_millis(500);
+        assert_eq!(machine.event(flags(close_at, false, true)).1, None);
+        assert_eq!(
+            machine
+                .event(flags(close_at + Duration::from_millis(20), true, true))
+                .1,
+            None
+        );
+        assert_eq!(machine.deadline(), None);
+        assert_eq!(
+            machine
+                .event(flags(
+                    close_at + HOLD_THRESHOLD + Duration::from_millis(80),
+                    false,
+                    false
+                ))
+                .1,
+            Some(HudAction::Hide)
+        );
+        assert_eq!(machine.mode(), HudMode::Hidden);
+
+        // Releasing right past HOLD_THRESHOLD before tick() fires Peek still opens Interactive.
+        let late_at = at + Duration::from_secs(2);
+        assert_eq!(machine.event(flags(late_at, true, true)).1, None);
+        assert_eq!(
+            machine
+                .event(flags(
+                    late_at + HOLD_THRESHOLD + Duration::from_millis(10),
+                    false,
+                    false
+                ))
+                .1,
+            Some(HudAction::ShowInteractive)
+        );
+        assert_eq!(machine.mode(), HudMode::Interactive);
     }
 
     #[test]

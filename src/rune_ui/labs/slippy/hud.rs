@@ -16,6 +16,7 @@ use rune::{
 
 use super::hud_gesture::{HudGestureMachine, HudMode};
 pub(crate) use super::hud_gesture::{TapDisposition, TapEvent};
+use super::hud_insets::{self, ScreenInsets};
 use super::hud_view;
 use crate::rune_ui::Ui;
 use crate::slippy::{self, Detail, Error, FileKey, Snapshot, Task};
@@ -78,6 +79,7 @@ pub(crate) fn interrupt() {
 /// Discard everything tied to the previous account or lab session.
 pub(crate) fn revoke() {
     gesture(|machine| *machine = HudGestureMachine::default());
+    hud_insets::set_watching(false);
     if let Some(overlay) = OVERLAY.get() {
         overlay.hide();
         overlay.update_if(|hud, tx| {
@@ -156,12 +158,11 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
         }
         .options(OverlayOptions {
             placement: Some(OverlayPlacement::FullScreen),
-            display: DisplayTarget::Primary,
+            display: DisplayTarget::UnderPointer,
             keys: KeyPolicy::OnDemand,
             input: OverlayInput::Regions,
             ..Default::default()
         })
-        .macos_level(3)
         .srgb_blend(true)
         .setup(|hud, waker| hud.waker = Some(waker))
         .on_key(SlippyHud::key)
@@ -172,6 +173,11 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
     );
     let _ = OVERLAY.set(overlay);
     slippy::watch_hud(|| {
+        if let Some(overlay) = OVERLAY.get() {
+            overlay.update_if(SlippyHud::refresh);
+        }
+    });
+    hud_insets::on_change(|| {
         if let Some(overlay) = OVERLAY.get() {
             overlay.update_if(SlippyHud::refresh);
         }
@@ -192,6 +198,8 @@ pub(in crate::rune_ui) struct SlippyHud {
     pub(super) snapshot: Snapshot,
     pub(super) new_request: bool,
     pub(super) decoded: HashMap<FileKey, Image>,
+    pub(super) insets: ScreenInsets,
+    display_id: Option<u32>,
     drafts: HashMap<Target, TextEdit>,
     pending: Option<Submission>,
     error: Option<(Target, Error)>,
@@ -202,18 +210,58 @@ pub(in crate::rune_ui) struct SlippyHud {
 }
 
 impl SlippyHud {
+    fn sync_insets(&mut self, fresh_display: bool) -> bool {
+        if self.fixture {
+            return false;
+        }
+        let metrics = if fresh_display {
+            let next = hud_insets::display_for_pointer();
+            self.display_id = next.map(|m| m.id);
+            next
+        } else {
+            self.display_id
+                .and_then(hud_insets::display_by_id)
+                .or_else(|| {
+                    let next = hud_insets::display_for_pointer();
+                    self.display_id = next.map(|m| m.id);
+                    next
+                })
+        };
+        let Some(metrics) = metrics else {
+            return false;
+        };
+        let dock = hud_insets::latest_dock_rect();
+        let next = ScreenInsets::resolve(metrics.frame, metrics.visible, dock);
+        if next == self.insets {
+            return false;
+        }
+        tracing::debug!(
+            target: "hex::slippy",
+            display_id = metrics.id,
+            insets = ?next,
+            dock = ?dock,
+            "Slippy HUD screen insets updated"
+        );
+        self.insets = next;
+        true
+    }
+
     fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
         if self.mode == mode {
             return false;
         }
+        let was_hidden = self.mode == HudMode::Hidden;
         self.mode = mode;
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
         if overlay.is_some() {
             slippy::set_hud_open(mode != HudMode::Hidden);
+            hud_insets::set_watching(mode != HudMode::Hidden);
         }
         match mode {
             HudMode::Hidden => {
                 self.had_keys = false;
+                self.display_id = None;
+                self.insets = ScreenInsets::default();
                 self.blur_draft();
                 tx.blur();
                 if let Some(overlay) = overlay {
@@ -221,12 +269,14 @@ impl SlippyHud {
                 }
             }
             HudMode::Peeking => {
+                self.sync_insets(was_hidden);
                 self.refresh(tx);
                 if let Some(overlay) = overlay {
                     overlay.show();
                 }
             }
             HudMode::Interactive => {
+                self.sync_insets(was_hidden);
                 self.refresh(tx);
                 if let Some(overlay) = overlay {
                     overlay.show();
@@ -256,6 +306,9 @@ impl SlippyHud {
             return false;
         }
         let mut changed = false;
+        if self.mode != HudMode::Hidden {
+            changed |= self.sync_insets(false);
+        }
         if let Some(result) = self
             .pending
             .as_ref()

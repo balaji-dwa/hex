@@ -167,19 +167,25 @@ impl Hotkeys {
             .any(DictationHotkey::is_recording)
     }
 
-    /// True only when Planner is enabled and `shortcut` is Dictation or Second
-    /// dictation bound to Option alone in Hold mode — never Raw, CapsLock,
-    /// Toggle, or a non-Option shortcut.
-    pub(super) fn defers_start_tone_for_planner(
+    /// True when Planner or Slippy HUD shares this Hold shortcut's first key
+    /// (bare Option for Planner or Slippy HUD, bare Fn for Slippy HUD), so the
+    /// start tone waits until the hold is intentional. Never defers Raw,
+    /// CapsLock, Toggle, or unrelated bindings.
+    pub(super) fn defers_start_tone(
         &self,
         shortcut: Shortcut,
         planner_enabled: bool,
+        slippy_hud_active: bool,
     ) -> bool {
-        planner_enabled
-            && matches!(shortcut, Shortcut::Dictation | Shortcut::Second)
-            && self
-                .machine(shortcut)
-                .is_some_and(DictationHotkey::is_bare_option_hold)
+        if !matches!(shortcut, Shortcut::Dictation | Shortcut::Second) {
+            return false;
+        }
+        let Some(machine) = self.machine(shortcut) else {
+            return false;
+        };
+        (planner_enabled && machine.is_bare_option_hold())
+            || (slippy_hud_active
+                && (machine.is_bare_option_hold() || machine.is_bare_function_hold()))
     }
 
     /// Whether a machine other than `shortcut`'s has a double-tap gesture
@@ -991,38 +997,55 @@ mod tests {
             false,
             shift_option,
         ));
+        let function = RuntimeHotkey {
+            modifiers: crate::app_settings::HotkeyModifiers {
+                function: true,
+                ..crate::app_settings::HotkeyModifiers::default()
+            },
+            key_code: None,
+        };
 
         assert!(
-            hotkeys.defers_start_tone_for_planner(Shortcut::Dictation, true),
+            hotkeys.defers_start_tone(Shortcut::Dictation, true, false),
             "bare-Option Hold dictation defers start tone while Planner is on"
         );
         assert!(
-            !hotkeys.defers_start_tone_for_planner(Shortcut::Dictation, false),
-            "Planner off never defers start tone"
+            hotkeys.defers_start_tone(Shortcut::Dictation, false, true),
+            "bare-Option Hold dictation defers start tone while Slippy HUD is active"
         );
         assert!(
-            !hotkeys.defers_start_tone_for_planner(Shortcut::Second, true),
-            "non-Option second shortcut keeps its provisional start tone"
+            !hotkeys.defers_start_tone(Shortcut::Dictation, false, false),
+            "neither Planner nor Slippy HUD active keeps provisional start tone"
         );
         assert!(
-            !hotkeys.defers_start_tone_for_planner(Shortcut::Raw, true),
+            !hotkeys.defers_start_tone(Shortcut::Second, true, true),
+            "non-Option/Fn second shortcut keeps its provisional start tone"
+        );
+        assert!(
+            !hotkeys.defers_start_tone(Shortcut::Raw, true, true),
             "raw shortcut keeps its provisional start tone"
         );
         assert!(
-            !hotkeys.defers_start_tone_for_planner(Shortcut::CapsLock, true),
+            !hotkeys.defers_start_tone(Shortcut::CapsLock, true, true),
             "Caps Lock keeps its provisional start tone"
         );
 
         // Bare Option in Toggle mode never defers its start tone.
         hotkeys.dictation.set_toggle(true);
         assert!(
-            !hotkeys.defers_start_tone_for_planner(Shortcut::Dictation, true),
+            !hotkeys.defers_start_tone(Shortcut::Dictation, true, true),
             "Toggle mode keeps its provisional start tone"
         );
 
-        // Second shortcut bound to bare Option in Hold mode also defers.
+        // Second shortcut bound to bare Option in Hold mode defers for Planner or Slippy HUD.
         hotkeys.second = Some(DictationHotkey::with_binding(false, now, true, option));
-        assert!(hotkeys.defers_start_tone_for_planner(Shortcut::Second, true));
+        assert!(hotkeys.defers_start_tone(Shortcut::Second, true, false));
+        assert!(hotkeys.defers_start_tone(Shortcut::Second, false, true));
+
+        // Bare Fn in Hold mode defers for Slippy HUD, not Planner.
+        hotkeys.second = Some(DictationHotkey::with_binding(false, now, true, function));
+        assert!(!hotkeys.defers_start_tone(Shortcut::Second, true, false));
+        assert!(hotkeys.defers_start_tone(Shortcut::Second, false, true));
     }
 
     /// Raw and print compose cleanly (`hex dictation start --raw --print` or

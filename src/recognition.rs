@@ -953,6 +953,18 @@ pub fn listen(
             {
                 continue;
             }
+            // Drain any pending Planner/Slippy HUD cancel before processing
+            // queued edges so a release in the same batch cannot finish a
+            // cancelled provisional dictation.
+            capture_actions::drain_planner_cancel(
+                &mut hotkeys,
+                &input,
+                &dictation_worker,
+                &mut context,
+                &mut events,
+                indicator,
+                &mut release,
+            )?;
             // An Annotate capture never takes the dictation shortcut: it
             // dictates as usual while the capture records, the capture's own
             // narration hearing the same microphone timeline.
@@ -1008,9 +1020,10 @@ pub fn listen(
                     emit_engine_state(&mut events, false, &dictation_worker, &input.device_name())?;
                     continue;
                 }
-                let defer_start_tone = hotkeys.defers_start_tone_for_planner(
+                let defer_start_tone = hotkeys.defers_start_tone(
                     shortcut,
                     crate::rune_ui::planner::macos::enabled_now(),
+                    crate::rune_ui::labs::slippy::hud::is_active(),
                 );
                 let accepted = handle_hotkey_action(
                     action,

@@ -2,6 +2,7 @@ pub(crate) mod capsule;
 mod dictation_pill;
 pub(crate) mod hud;
 mod hud_gesture;
+mod hud_insets;
 mod hud_view;
 mod pane;
 mod shortcut;

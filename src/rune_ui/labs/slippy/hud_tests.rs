@@ -4,7 +4,7 @@ use rune::render::Gpu;
 use rune::text::TextSystem;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use super::{COMPOSER, HudMode, SlippyHud, fixture, hud_view};
+use super::{COMPOSER, HudMode, ScreenInsets, SlippyHud, fixture, hud_view};
 use crate::rune_ui::offscreen;
 
 const SIZE: (f32, f32) = (980.0, 760.0);
@@ -95,6 +95,57 @@ fn clicking_peek_focuses_composer_and_drafts_follow_the_request() {
     runtime.frame(0.0);
     press(&mut runtime, Key::Command('n'), cmd);
     assert_eq!(runtime.state.draft().unwrap().text, "New draft");
+}
+
+#[test]
+fn dock_insets_push_thread_right_of_left_dock_and_composer_above_bottom_dock() {
+    let mut base = runtime(false, true, SIZE);
+    let base_thread_x = base.find("slippy-hud-thread").unwrap().0;
+    let base_compose_y = base.find("slippy-hud-compose-panel").unwrap().1;
+
+    base.update(|hud, _| {
+        hud.insets = ScreenInsets {
+            top: 33.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 72.0,
+        };
+    });
+    base.settle_all();
+    base.frame(0.0);
+    let left_dock_thread_x = base.find("slippy-hud-thread").unwrap().0;
+    assert!(
+        left_dock_thread_x >= base_thread_x + 71.0,
+        "left Dock inset should push thread panel right: base={base_thread_x}, shifted={left_dock_thread_x}"
+    );
+    assert!(
+        base.hit_regions()
+            .iter()
+            .all(|&[left, ..]| left >= 72.0 + 23.0),
+        "no hit region should overlap a 72 pt left Dock"
+    );
+
+    base.update(|hud, _| {
+        hud.insets = ScreenInsets {
+            top: 33.0,
+            right: 0.0,
+            bottom: 78.0,
+            left: 0.0,
+        };
+    });
+    base.settle_all();
+    base.frame(0.0);
+    let bottom_dock_compose_y = base.find("slippy-hud-compose-panel").unwrap().1;
+    assert!(
+        bottom_dock_compose_y <= base_compose_y - 77.0,
+        "bottom Dock inset should push composer panel upward: base={base_compose_y}, shifted={bottom_dock_compose_y}"
+    );
+    assert!(
+        base.hit_regions()
+            .iter()
+            .all(|&[.., bottom]| bottom <= SIZE.1 - 78.0 - 23.0),
+        "no hit region should overlap a 78 pt bottom Dock"
+    );
 }
 
 #[test]
