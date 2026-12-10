@@ -1,21 +1,13 @@
-//! Slippy's images: uploads re-encoded as JPEG through ImageIO
-//! (`native/slippy_image.m`), the tiny thumbnails the thread shows, and the
-//! PNG downscale kept for an image ImageIO can't read.
+//! Slippy's images: single-pass lossless uploads (lossless WebP pass-through or
+//! fast lossless PNG) and small local JPEG thumbnails for the thread list.
 
 use std::io::Cursor;
 
-use super::client::{Attachment, Error, base64};
+use super::client::{Attachment, Error};
 
 const LONG_EDGE: usize = 2560;
 const UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const DECODE_BYTES: usize = 128 * 1024 * 1024;
-/// An upload's JPEG: its long edge and quality, then a smaller retry for one
-/// still over [`JPEG_TARGET`].
-pub(super) const JPEG_EDGE: u32 = 2048;
-const JPEG_QUALITY: f32 = 0.80;
-const JPEG_TARGET: usize = 2 * 1024 * 1024;
-const RETRY_EDGE: u32 = 1600;
-const RETRY_QUALITY: f32 = 0.65;
 /// A thumbnail's short edge in pixels: the thread crops it to a 64-point
 /// square, sharp at 2x. Its long edge stops at [`THUMB_MAX`] for a panorama.
 pub(super) const THUMB_SHORT: u32 = 128;
@@ -48,50 +40,55 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    fn name(self, jpeg: bool) -> &'static str {
-        match (self, jpeg) {
-            (Self::Screenshot, true) => "screenshot.jpg",
-            (Self::Screenshot, false) => "screenshot.png",
-            (Self::Annotation, true) => "annotation.jpg",
-            (Self::Annotation, false) => "annotation.png",
+    fn png_name(self) -> &'static str {
+        match self {
+            Self::Screenshot => "screenshot.png",
+            Self::Annotation => "annotation.png",
+        }
+    }
+
+    fn webp_name(self) -> &'static str {
+        match self {
+            Self::Screenshot => "screenshot.webp",
+            Self::Annotation => "annotation.webp",
         }
     }
 }
 
-/// The upload for `bytes`: a JPEG at most [`JPEG_EDGE`] pixels long, or,
-/// when ImageIO can't read it, the PNG downscaled to fit.
+/// Lossless upload for PNG `bytes`: passes through untouched when already within
+/// [`LONG_EDGE`] and [`UPLOAD_BYTES`], otherwise downscales losslessly to fast PNG.
 pub(super) fn attachment(kind: Kind, bytes: &[u8]) -> Result<Attachment, Error> {
-    let (jpeg, raw) = match upload_jpeg(bytes) {
-        Some(jpeg) => (true, jpeg),
-        None => (false, downscale(bytes).map_err(|_| Error::Image)?),
-    };
+    let raw = downscale(bytes).map_err(|_| Error::Image)?;
     Ok(Attachment {
-        name: kind.name(jpeg),
-        mime_type: if jpeg { "image/jpeg" } else { "image/png" },
-        base64: base64(&raw),
+        name: kind.png_name(),
+        mime_type: "image/png",
         raw,
     })
+}
+
+/// Lossless pass-through for an already-encoded WebP bundle image within
+/// [`LONG_EDGE`] and [`UPLOAD_BYTES`]; returns the buffer back on mismatch.
+pub(super) fn attachment_webp(kind: Kind, raw: Vec<u8>) -> Result<Attachment, Vec<u8>> {
+    if raw.len() >= 12
+        && &raw[..4] == b"RIFF"
+        && &raw[8..12] == b"WEBP"
+        && raw.len() <= UPLOAD_BYTES
+        && size(&raw).is_some_and(|(w, h)| (w.max(h) as usize) <= LONG_EDGE)
+    {
+        Ok(Attachment {
+            name: kind.webp_name(),
+            mime_type: "image/webp",
+            raw,
+        })
+    } else {
+        Err(raw)
+    }
 }
 
 pub(super) fn attachment_timed(kind: Kind, bytes: &[u8]) -> Result<(Attachment, f64), Error> {
     let started = std::time::Instant::now();
     let attachment = attachment(kind, bytes)?;
     Ok((attachment, super::telemetry::duration_ms(started.elapsed())))
-}
-
-fn upload_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
-    let first = jpeg(bytes, JPEG_EDGE, JPEG_QUALITY)?;
-    if first.len() <= JPEG_TARGET {
-        return Some(first);
-    }
-    let mut edge = RETRY_EDGE;
-    loop {
-        let retry = jpeg(bytes, edge, RETRY_QUALITY)?;
-        if retry.len() <= UPLOAD_BYTES || edge <= 256 {
-            return (retry.len() <= UPLOAD_BYTES).then_some(retry);
-        }
-        edge = edge * 3 / 4;
-    }
 }
 
 /// A thumbnail of any image ImageIO reads: a small JPEG whose short edge
@@ -156,18 +153,18 @@ pub(super) fn downscale(bytes: &[u8]) -> Result<Vec<u8>, ()> {
     );
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| ())?;
+    let width = reader.info().width as usize;
+    let height = reader.info().height as usize;
+    let long = width.max(height);
+    if long <= LONG_EDGE && bytes.len() <= UPLOAD_BYTES {
+        return Ok(bytes.to_vec());
+    }
     let size = reader
         .output_buffer_size()
         .filter(|size| *size <= DECODE_BYTES)
         .ok_or(())?;
     let mut pixels = vec![0; size];
     let info = reader.next_frame(&mut pixels).map_err(|_| ())?;
-    let width = info.width as usize;
-    let height = info.height as usize;
-    let long = width.max(height);
-    if long <= LONG_EDGE && bytes.len() <= UPLOAD_BYTES {
-        return Ok(bytes.to_vec());
-    }
     let channels = info.color_type.samples();
     let mut edge = long.min(LONG_EDGE);
     loop {
@@ -179,6 +176,7 @@ pub(super) fn downscale(bytes: &[u8]) -> Result<Vec<u8>, ()> {
             let mut encoder = png::Encoder::new(&mut output, w as u32, h as u32);
             encoder.set_color(info.color_type);
             encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
             encoder
                 .write_header()
                 .and_then(|mut writer| writer.write_image_data(&scaled))

@@ -376,6 +376,7 @@ fn resolve_member(client: &Client, cancelled: &AtomicBool) -> Option<String> {
     None
 }
 
+#[derive(Clone)]
 struct LiveSessionMeta {
     recording_id: String,
     recording_started_ms: u64,
@@ -387,55 +388,179 @@ struct LiveSessionMeta {
     call_hash: Option<String>,
 }
 
+struct LiveClientCache<F> {
+    get_client: F,
+    client: Option<Client>,
+    member: Option<String>,
+}
+
+impl<F: Fn() -> Option<Client>> LiveClientCache<F> {
+    fn new(get_client: F) -> Self {
+        Self {
+            get_client,
+            client: None,
+            member: None,
+        }
+    }
+
+    fn resolve(&mut self, cancelled: &AtomicBool) -> Option<(&Client, String)> {
+        if self.client.is_none() {
+            self.client = (self.get_client)();
+            self.member = None;
+        }
+        let client = self.client.as_ref()?;
+        if self.member.is_none() {
+            self.member = resolve_member(client, cancelled);
+        }
+        let member = self.member.clone()?;
+        Some((client, member))
+    }
+
+    fn reset(&mut self) {
+        self.client = None;
+        self.member = None;
+    }
+}
+
+fn enqueue_live(pending: &mut VecDeque<Command>, command: Command) {
+    match command {
+        Command::Stop => pending.push_front(Command::Stop),
+        Command::Ask(..) | Command::CancelTask(..) => {
+            let pos = pending
+                .iter()
+                .position(|q| {
+                    !matches!(
+                        q,
+                        Command::Stop | Command::Ask(..) | Command::CancelTask(..)
+                    )
+                })
+                .unwrap_or(pending.len());
+            pending.insert(pos, command);
+        }
+        Command::Provisional(turn) => {
+            if let Some(slot) = pending
+                .iter_mut()
+                .find(|q| matches!(q, Command::Provisional(..)))
+            {
+                *slot = Command::Provisional(turn);
+            } else {
+                pending.push_back(Command::Provisional(turn));
+            }
+        }
+        Command::Entries(entries) => {
+            if let Some(slot) = pending
+                .iter_mut()
+                .find(|q| matches!(q, Command::Entries(..)))
+            {
+                *slot = Command::Entries(entries);
+            } else {
+                let pos = pending
+                    .iter()
+                    .position(|q| matches!(q, Command::Provisional(..)))
+                    .unwrap_or(pending.len());
+                pending.insert(pos, Command::Entries(entries));
+            }
+        }
+        other => pending.push_back(other),
+    }
+}
+
 const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 
-fn run_worker(
+fn run_worker<F>(
     mut meta: LiveSessionMeta,
     rx: mpsc::Receiver<Command>,
     cancelled: Arc<AtomicBool>,
     poll_interval: Duration,
     telemetry: Emitter,
-    get_client: impl Fn() -> Option<Client>,
-) {
+    get_client: F,
+) where
+    F: Fn() -> Option<Client> + Send + Sync + 'static,
+{
+    let get_client = Arc::new(get_client);
+    let mut clients = LiveClientCache::new({
+        let get_client = Arc::clone(&get_client);
+        move || get_client()
+    });
     let mut sent_turns: usize = 0;
     let mut last_provisional: String = String::new();
     let mut cursor: u64 = 0;
     let mut seen_seqs: HashSet<u64> = HashSet::new();
     let mut prep_sent = false;
-    let mut current_prep: Option<PrepSheet> = apply_prep(
-        &meta,
-        false,
-        meta.started_at,
-        &cancelled,
-        &telemetry,
-        &get_client,
-    );
+    let mut current_prep: Option<PrepSheet> = None;
+    let (prep_tx, prep_rx) = mpsc::channel();
+    {
+        let prep_meta = meta.clone();
+        let prep_cancelled = Arc::clone(&cancelled);
+        let prep_tel = telemetry.clone();
+        let prep_client = Arc::clone(&get_client);
+        let _ = std::thread::Builder::new()
+            .name("hex-live-prep".into())
+            .spawn(move || {
+                let mut prep_cache = LiveClientCache::new(move || prep_client());
+                let sheet = apply_prep(
+                    &prep_meta,
+                    false,
+                    prep_meta.started_at,
+                    &prep_cancelled,
+                    &prep_tel,
+                    &mut prep_cache,
+                );
+                let _ = prep_tx.send(sheet);
+            });
+    }
     let mut last_heartbeat_ms = now_ms();
     let mut pending_asks: VecDeque<Instant> = VecDeque::new();
+    let mut pending: VecDeque<Command> = VecDeque::new();
 
     loop {
         if cancelled.load(Ordering::Acquire) {
             break;
         }
-        match rx.recv_timeout(poll_interval) {
-            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Ok(Command::Retitle(next)) => {
+        if let Ok(Some(sheet)) = prep_rx.try_recv() {
+            current_prep = Some(sheet);
+            prep_sent = false;
+        }
+        while let Ok(cmd) = rx.try_recv() {
+            enqueue_live(&mut pending, cmd);
+        }
+        let next = match pending.pop_front() {
+            Some(cmd) => Some(cmd),
+            None => match rx.recv_timeout(poll_interval) {
+                Ok(cmd) => {
+                    enqueue_live(&mut pending, cmd);
+                    while let Ok(more) = rx.try_recv() {
+                        enqueue_live(&mut pending, more);
+                    }
+                    pending.pop_front()
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            },
+        };
+        if let Ok(Some(sheet)) = prep_rx.try_recv() {
+            current_prep = Some(sheet);
+            prep_sent = false;
+        }
+        match next {
+            Some(Command::Stop) => break,
+            Some(Command::Retitle(next)) => {
                 meta.title = next;
             }
-            Ok(Command::RefreshPrep(enqueued_at)) => {
+            Some(Command::RefreshPrep(enqueued_at)) => {
                 if let Some(prep) = apply_prep(
                     &meta,
                     true,
                     enqueued_at,
                     &cancelled,
                     &telemetry,
-                    &get_client,
+                    &mut clients,
                 ) {
                     current_prep = Some(prep);
                     prep_sent = false;
                 }
             }
-            Ok(Command::Entries(entries)) => {
+            Some(Command::Entries(entries)) => {
                 if entries.len() <= sent_turns {
                     continue;
                 }
@@ -465,7 +590,7 @@ fn run_worker(
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 ) {
                     sent_turns = entries.len();
                     last_heartbeat_ms = now_ms();
@@ -481,7 +606,7 @@ fn run_worker(
                     );
                 }
             }
-            Ok(Command::Provisional(turn)) => {
+            Some(Command::Provisional(turn)) => {
                 if turn.text == last_provisional {
                     continue;
                 }
@@ -507,7 +632,7 @@ fn run_worker(
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 ) {
                     last_heartbeat_ms = now_ms();
                     if current_prep.is_some() {
@@ -522,7 +647,7 @@ fn run_worker(
                     );
                 }
             }
-            Ok(Command::Ask(question, enqueued_at)) => {
+            Some(Command::Ask(question, enqueued_at)) => {
                 let queue_wait_ms = duration_ms(enqueued_at.elapsed());
                 let prep = if !prep_sent {
                     current_prep.clone()
@@ -545,7 +670,7 @@ fn run_worker(
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 );
                 update_state(&meta.recording_id, |snap| {
                     snap.asking = false;
@@ -594,7 +719,7 @@ fn run_worker(
                     }
                 }
             }
-            Ok(Command::CancelTask(task_id)) => {
+            Some(Command::CancelTask(task_id)) => {
                 if let Some(outcome) = send_turn(
                     &meta.recording_id,
                     TurnRequestWire {
@@ -611,7 +736,7 @@ fn run_worker(
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 ) {
                     complete_pending_asks(
                         &mut pending_asks,
@@ -622,22 +747,22 @@ fn run_worker(
                     );
                 }
             }
-            Ok(Command::Feedback(event_seq, helpful)) => {
+            Some(Command::Feedback(event_seq, helpful)) => {
                 post_feedback(
                     &meta.recording_id,
                     event_seq,
                     helpful,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 );
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+            None => {
                 if let Some((member, new_answers)) = poll_events(
                     &meta.recording_id,
                     &mut cursor,
                     &mut seen_seqs,
                     &cancelled,
-                    &get_client,
+                    &mut clients,
                 ) {
                     complete_pending_asks(
                         &mut pending_asks,
@@ -664,7 +789,7 @@ fn run_worker(
                         &mut cursor,
                         &mut seen_seqs,
                         &cancelled,
-                        &get_client,
+                        &mut clients,
                     )
                 {
                     last_heartbeat_ms = now_ms();
@@ -709,15 +834,15 @@ fn complete_pending_asks(
     }
 }
 
-fn apply_prep(
+fn apply_prep<F: Fn() -> Option<Client>>(
     meta: &LiveSessionMeta,
     force_refresh: bool,
     enqueued_at: Instant,
     cancelled: &AtomicBool,
     telemetry: &Emitter,
-    get_client: &impl Fn() -> Option<Client>,
+    clients: &mut LiveClientCache<F>,
 ) -> Option<PrepSheet> {
-    if let Some(res) = fetch_prep(meta, force_refresh, enqueued_at, cancelled, get_client) {
+    if let Some(res) = fetch_prep(meta, force_refresh, enqueued_at, cancelled, clients) {
         let copy = res.prep.clone();
         update_state(&meta.recording_id, |snap| {
             snap.prep = Some(res.prep);
@@ -797,16 +922,15 @@ struct TurnOutcome {
     new_answers: usize,
 }
 
-fn fetch_prep(
+fn fetch_prep<F: Fn() -> Option<Client>>(
     meta: &LiveSessionMeta,
     force_refresh: bool,
     enqueued_at: Instant,
     cancelled: &AtomicBool,
-    get_client: &impl Fn() -> Option<Client>,
+    clients: &mut LiveClientCache<F>,
 ) -> Option<PrepResult> {
     let queue_wait_ms = duration_ms(enqueued_at.elapsed());
-    let client = get_client()?;
-    let member = resolve_member(&client, cancelled)?;
+    let (client, member) = clients.resolve(cancelled)?;
     let body = serde_json::to_vec(&PrepRequestWire {
         recording_id: meta.recording_id.clone(),
         title: if meta.title.trim().is_empty() {
@@ -822,9 +946,12 @@ fn fetch_prep(
     })
     .ok()?;
     let payload_bytes = body.len() as u64;
-    let mut response = client
-        .send_authorized(&member, "/meetings/live/prep", Some(&body), cancelled)
-        .ok()?;
+    let Ok(mut response) =
+        client.send_authorized(&member, "/meetings/live/prep", Some(&body), cancelled)
+    else {
+        clients.reset();
+        return None;
+    };
     if !response.status().is_success() {
         return None;
     }
@@ -845,17 +972,16 @@ fn fetch_prep(
     })
 }
 
-fn send_turn(
+fn send_turn<F: Fn() -> Option<Client>>(
     recording_id: &str,
     payload: TurnRequestWire,
     enqueued_at: Option<Instant>,
     cursor: &mut u64,
     seen_seqs: &mut HashSet<u64>,
     cancelled: &AtomicBool,
-    get_client: &impl Fn() -> Option<Client>,
+    clients: &mut LiveClientCache<F>,
 ) -> Option<TurnOutcome> {
-    let client = get_client()?;
-    let Some(member) = resolve_member(&client, cancelled) else {
+    let Some((client, member)) = clients.resolve(cancelled) else {
         update_state(recording_id, |snap| {
             snap.error = Some("Sign in under Labs › Team sign-in to enable live help.".into());
         });
@@ -867,6 +993,7 @@ fn send_turn(
     let mut response = match client.send_authorized(&member, &path, Some(&body), cancelled) {
         Ok(resp) => resp,
         Err(_) => {
+            clients.reset();
             update_state(recording_id, |snap| {
                 snap.error = Some("Couldn't reach the live meeting backend.".into());
             });
@@ -905,19 +1032,19 @@ fn send_turn(
     })
 }
 
-fn poll_events(
+fn poll_events<F: Fn() -> Option<Client>>(
     recording_id: &str,
     cursor: &mut u64,
     seen_seqs: &mut HashSet<u64>,
     cancelled: &AtomicBool,
-    get_client: &impl Fn() -> Option<Client>,
+    clients: &mut LiveClientCache<F>,
 ) -> Option<(String, usize)> {
-    let client = get_client()?;
-    let member = resolve_member(&client, cancelled)?;
+    let (client, member) = clients.resolve(cancelled)?;
     let path = format!("/meetings/live/{recording_id}/events?after={}", *cursor);
-    let mut response = client
-        .send_authorized(&member, &path, None, cancelled)
-        .ok()?;
+    let Ok(mut response) = client.send_authorized(&member, &path, None, cancelled) else {
+        clients.reset();
+        return None;
+    };
     if !response.status().is_success() {
         return None;
     }
@@ -981,24 +1108,26 @@ fn apply_wire_events(
     new_answers
 }
 
-fn post_feedback(
+fn post_feedback<F: Fn() -> Option<Client>>(
     recording_id: &str,
     event_seq: u64,
     helpful: bool,
     cancelled: &AtomicBool,
-    get_client: &impl Fn() -> Option<Client>,
+    clients: &mut LiveClientCache<F>,
 ) {
-    let Some(client) = get_client() else {
-        return;
-    };
-    let Some(member) = resolve_member(&client, cancelled) else {
+    let Some((client, member)) = clients.resolve(cancelled) else {
         return;
     };
     let Ok(body) = serde_json::to_vec(&FeedbackRequestWire { event_seq, helpful }) else {
         return;
     };
     let path = format!("/meetings/live/{recording_id}/feedback");
-    let _ = client.send_authorized(&member, &path, Some(&body), cancelled);
+    if client
+        .send_authorized(&member, &path, Some(&body), cancelled)
+        .is_err()
+    {
+        clients.reset();
+    }
 }
 
 fn extract_sources(payload: &Value) -> Vec<String> {

@@ -75,17 +75,23 @@ pub(crate) fn lock_contended(error: &io::Error) -> bool {
 /// concurrent writers never share one. A symlinked `path` (settings kept in
 /// a dotfiles repository) stays a symlink: its final target is replaced.
 pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
-    write_with_mode(path, contents, false)
+    write_with_mode(path, contents, false, true)
 }
 
 /// [`write`] for a file only its owner may read: the staging file is created
 /// owner-only (0600) before any bytes go into it, so the new file is never
 /// briefly world-readable. On Windows the profile's ACL owns the file.
 pub(crate) fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    write_with_mode(path, contents, true)
+    write_with_mode(path, contents, true, true)
 }
 
-fn write_with_mode(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
+/// Atomic owner-only replacement for rebuildable cache/cursor files without
+/// `F_FULLFSYNC` barriers on hot paths.
+pub(crate) fn write_private_cached(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_with_mode(path, contents, true, false)
+}
+
+fn write_with_mode(path: &Path, contents: &[u8], private: bool, fsync: bool) -> io::Result<()> {
     let path = &symlink_target(path)?;
     let parent = path
         .parent()
@@ -104,13 +110,20 @@ fn write_with_mode(path: &Path, contents: &[u8], private: bool) -> io::Result<()
         let _ = private;
         let mut file = options.open(&staging)?;
         file.write_all(contents)?;
-        file.sync_all()
+        if fsync {
+            file.sync_all()?;
+        }
+        Ok(())
     })();
     if let Err(error) = written.and_then(|()| rename_atomic(&staging, path)) {
         let _ = fs::remove_file(&staging);
         return Err(error);
     }
-    sync_directory(parent)
+    if fsync {
+        sync_directory(parent)
+    } else {
+        Ok(())
+    }
 }
 
 /// Follows `path`'s symlinks to the file they finally name, which need not
@@ -245,6 +258,12 @@ mod tests {
         write_private(&path, b"{}").unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        let cached = directory.join("cache.bin");
+        write_private_cached(&cached, b"v1").unwrap();
+        write_private_cached(&cached, b"v2").unwrap();
+        assert_eq!(fs::read(&cached).unwrap(), b"v2");
+        let cached_mode = fs::metadata(&cached).unwrap().permissions().mode() & 0o777;
+        assert_eq!(cached_mode, 0o600);
         fs::remove_dir_all(directory).unwrap();
     }
 }

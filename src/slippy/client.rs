@@ -82,14 +82,9 @@ pub(crate) struct Message {
     pub files: Vec<AttachmentMeta>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct Attachment {
     pub name: &'static str,
     pub mime_type: &'static str,
-    pub base64: String,
-    /// The bytes `base64` encodes, kept to seed this Mac's cache.
-    #[serde(skip)]
     pub raw: Vec<u8>,
 }
 
@@ -99,7 +94,6 @@ pub(super) struct Create<'a> {
     idempotency_key: String,
     origin: Origin,
     text: &'a str,
-    files: &'a [Attachment],
 }
 
 #[derive(Serialize)]
@@ -107,7 +101,6 @@ pub(super) struct Create<'a> {
 struct Reply<'a> {
     idempotency_key: String,
     text: &'a str,
-    files: &'a [Attachment],
 }
 
 #[derive(Deserialize)]
@@ -185,13 +178,18 @@ impl Client<'_> {
         text: &str,
         files: &[Attachment],
     ) -> Result<Created, Error> {
-        let body = Create {
-            idempotency_key: idempotency_key()?,
-            origin,
-            text: request_text(text)?,
-            files,
+        let key = idempotency_key()?;
+        let text = request_text(text)?;
+        let (mut created, payload_bytes): (Created, u64) = if files.is_empty() {
+            let body = Create {
+                idempotency_key: key,
+                origin,
+                text,
+            };
+            self.post_measured(TASKS, &body)?
+        } else {
+            self.post_multipart(TASKS, &key, Some(origin), text, files)?
         };
-        let (mut created, payload_bytes): (Created, u64) = self.post_measured(TASKS, &body)?;
         created.payload_bytes = payload_bytes;
         Ok(created)
     }
@@ -210,13 +208,18 @@ impl Client<'_> {
         text: &str,
         files: &[Attachment],
     ) -> Result<Replied, Error> {
-        let body = Reply {
-            idempotency_key: idempotency_key()?,
-            text: request_text(text)?,
-            files,
+        let key = idempotency_key()?;
+        let text = request_text(text)?;
+        let path = format!("{}/messages", task_path(ts)?);
+        let (mut replied, payload_bytes): (Replied, u64) = if files.is_empty() {
+            let body = Reply {
+                idempotency_key: key,
+                text,
+            };
+            self.post_measured(&path, &body)?
+        } else {
+            self.post_multipart(&path, &key, None, text, files)?
         };
-        let (mut replied, payload_bytes): (Replied, u64) =
-            self.post_measured(&format!("{}/messages", task_path(ts)?), &body)?;
         replied.payload_bytes = payload_bytes;
         Ok(replied)
     }
@@ -238,10 +241,31 @@ impl Client<'_> {
     ) -> Result<(T, u64), Error> {
         let body = serde_json::to_vec(body).map_err(|_| Error::Response)?;
         let len = body.len() as u64;
-        self.request(path, Some(&body)).map(|parsed| (parsed, len))
+        self.request(path, Some(("application/json", &body)))
+            .map(|parsed| (parsed, len))
     }
 
-    fn request<T: DeserializeOwned>(&self, path: &str, body: Option<&[u8]>) -> Result<T, Error> {
+    fn post_multipart<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        idempotency_key: &str,
+        origin: Option<Origin>,
+        text: &str,
+        files: &[Attachment],
+    ) -> Result<(T, u64), Error> {
+        let boundary = format!("hex-mp-{}", idempotency_key);
+        let body = build_multipart(&boundary, idempotency_key, origin, text, files);
+        let len = body.len() as u64;
+        let content_type = format!("multipart/form-data; boundary={boundary}");
+        self.request(path, Some((&content_type, &body)))
+            .map(|parsed| (parsed, len))
+    }
+
+    fn request<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<T, Error> {
         let (_, bytes) = self.fetch(path, body, JSON_BYTES)?;
         serde_json::from_slice(&bytes).map_err(|_| Error::Response)
     }
@@ -249,12 +273,12 @@ impl Client<'_> {
     fn fetch(
         &self,
         path: &str,
-        body: Option<&[u8]>,
+        body: Option<(&str, &[u8])>,
         limit: u64,
     ) -> Result<(String, Vec<u8>), Error> {
-        let mut response = self
-            .auth
-            .send_authorized(self.member, path, body, self.cancel)?;
+        let mut response =
+            self.auth
+                .send_authorized_with_content_type(self.member, path, body, self.cancel)?;
         if !response.status().is_success() {
             return Err(Error::Rejected(response.status().as_u16()));
         }
@@ -317,23 +341,47 @@ fn idempotency_key() -> Result<String, Error> {
     Ok(key)
 }
 
-pub(super) fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let value = u32::from_be_bytes([
-            0,
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ]);
-        let symbol = |shift: u32| char::from(ALPHABET[((value >> shift) & 63) as usize]);
-        out.extend([
-            symbol(18),
-            symbol(12),
-            if chunk.len() > 1 { symbol(6) } else { '=' },
-            if chunk.len() > 2 { symbol(0) } else { '=' },
-        ]);
+fn build_multipart(
+    boundary: &str,
+    idempotency_key: &str,
+    origin: Option<Origin>,
+    text: &str,
+    files: &[Attachment],
+) -> Vec<u8> {
+    let raw_total: usize = files.iter().map(|f| f.raw.len() + 192).sum();
+    let mut out = Vec::with_capacity(256 + text.len() + raw_total);
+    let push_field = |buf: &mut Vec<u8>, name: &str, value: &str| {
+        buf.extend_from_slice(b"--");
+        buf.extend_from_slice(boundary.as_bytes());
+        buf.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(b"\"\r\n\r\n");
+        buf.extend_from_slice(value.as_bytes());
+        buf.extend_from_slice(b"\r\n");
+    };
+    push_field(&mut out, "idempotencyKey", idempotency_key);
+    if let Some(origin) = origin {
+        let origin_str = match origin {
+            Origin::Dictation => "dictation",
+            Origin::Screenshot => "screenshot",
+            Origin::Annotate => "annotate",
+        };
+        push_field(&mut out, "origin", origin_str);
     }
+    push_field(&mut out, "text", text);
+    for file in files {
+        out.extend_from_slice(b"--");
+        out.extend_from_slice(boundary.as_bytes());
+        out.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"");
+        out.extend_from_slice(file.name.as_bytes());
+        out.extend_from_slice(b"\"\r\nContent-Type: ");
+        out.extend_from_slice(file.mime_type.as_bytes());
+        out.extend_from_slice(b"\r\n\r\n");
+        out.extend_from_slice(&file.raw);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(boundary.as_bytes());
+    out.extend_from_slice(b"--\r\n");
     out
 }
