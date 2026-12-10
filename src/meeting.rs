@@ -40,9 +40,8 @@ mod os;
 #[path = "meeting/windows.rs"]
 mod os;
 pub(crate) mod window_title;
-/// Linux's Trash and Windows' Recycle Bin, for capture retention and the
-/// Annotate list too: distros ship no `trash` command.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+/// Each OS's Trash, for capture retention, the Annotate list, and a deleted
+/// model too: Linux and Windows have no `trash` command to fall back on.
 pub(crate) use os::move_to_trash;
 #[cfg(target_os = "macos")]
 pub(crate) use os::{
@@ -75,11 +74,13 @@ pub mod radar;
 mod recording;
 mod recovery;
 mod retention;
+pub mod retranscribe;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) mod runtime;
 pub(crate) mod seen_calls;
 mod speakers;
 pub(crate) mod sweep;
+pub mod tags;
 mod transcript;
 mod turn;
 mod warning;
@@ -289,6 +290,10 @@ pub struct MeetingManifest {
     /// Topic chapters in time order (Labs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// The user's own labels, normalized by `tags::normalize`
+    /// (Labs › Meeting tags).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// The chapter boundaries were corrected over the whole transcript.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chapters_refined: bool,
@@ -317,6 +322,10 @@ pub struct MeetingManifest {
     /// Settings › Keep audio); the transcript, notes, and Markdown stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_removed_at_ms: Option<u64>,
+    /// The language Transcribe meetings again last ran this transcript in;
+    /// `None` for the language dictation used when it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_language: Option<String>,
     /// Imported from an audio file rather than recorded: one speaker track,
     /// labelled Speaker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -530,6 +539,7 @@ pub fn record(
         calendar: start.calendar,
         title_source: None,
         chapters: Vec::new(),
+        tags: Vec::new(),
         chapters_refined: false,
         retention_applies: true,
         export_sha256: None,
@@ -537,6 +547,7 @@ pub fn record(
         notes_export_sha256: None,
         notes_export_removed: false,
         audio_removed_at_ms: None,
+        transcript_language: None,
         imported: false,
         speakers: Speakers::default(),
         warnings: Vec::new(),

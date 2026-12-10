@@ -301,6 +301,10 @@ pub enum TapPolicy {
         takes_escape: bool,
         /// Keep the recording machine's cancel shortcut from the app in front.
         cancel: Option<RuntimeHotkey>,
+        /// Claim the cancel key by its key alone, with the trigger's own
+        /// modifiers still down: a held capture under Labs › Cancel in any
+        /// mode.
+        cancel_by_key: bool,
     },
 }
 
@@ -309,12 +313,15 @@ impl TapPolicy {
     /// records, the listener ignores every key so Escape and cancel keys stay
     /// with the owner app. `yolo_return_pending` keeps an Escape meant to
     /// cancel Labs › YOLO mode's Return out of the app in front.
+    /// `held_cancel` is the cancel key a held capture takes with the
+    /// trigger's modifiers still down.
     pub fn for_listener(
         programmatic: bool,
         capture_escape: bool,
         held_dictation_escape: bool,
         yolo_return_pending: bool,
         recording_cancel: Option<RuntimeHotkey>,
+        held_cancel: Option<RuntimeHotkey>,
     ) -> Self {
         if programmatic {
             return Self::None;
@@ -326,6 +333,7 @@ impl TapPolicy {
             Self::Claim {
                 takes_escape,
                 cancel: recording_cancel,
+                cancel_by_key: held_cancel.is_some(),
             }
         }
     }
@@ -344,6 +352,15 @@ impl TapPolicy {
         match self {
             Self::None => None,
             Self::Claim { cancel, .. } => cancel,
+        }
+    }
+
+    /// Whether the cancel key is claimed by its key alone: a held capture
+    /// under Labs › Cancel in any mode.
+    pub fn cancel_by_key(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Claim { cancel_by_key, .. } => cancel_by_key,
         }
     }
 }
@@ -917,6 +934,7 @@ unsafe extern "C" fn event_callback(
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     hotkeys.cancel = policy.cancel();
+    hotkeys.cancel_any_mode = policy.cancel_by_key();
     let suppress = suppression.process_all(input, hotkeys, delivered, policy.takes_escape());
     context.activity.observe(input, suppress);
     // A key Hex consumed (its shortcuts, Escape) was never the app's chord.
@@ -1020,6 +1038,17 @@ fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take 
 /// Hands the open list its keys (`capture_host::list_key`) on the tap's
 /// thread; their releases stay with it even after it closes.
 #[cfg(hex_capture)]
+/// What a key press types in the active layout.
+fn typed_text(event: EventRef) -> String {
+    let mut typed = [0u16; 8];
+    let mut length = 0usize;
+    // SAFETY: CoreGraphics supplied a valid event, and the buffer holds
+    // `typed.len()` UTF-16 units; it writes at most that many and reports
+    // how many in `length`.
+    unsafe { CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr()) };
+    String::from_utf16_lossy(&typed[..length.min(typed.len())])
+}
+
 fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
     use crate::capture_host::{CapsuleKey, ListTap, capsule_key, list_key, list_open, suggesting};
     static TAKEN: Mutex<u128> = Mutex::new(0);
@@ -1069,15 +1098,7 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
         {
             // SAFETY: CoreGraphics supplied a valid event.
             let flags = unsafe { CGEventGetFlags(event) };
-            let mut typed = [0u16; 8];
-            let mut length = 0usize;
-            // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
-            // writes at most that many and reports how many in `length`.
-            unsafe {
-                CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr())
-            };
-            let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
-            if let ListTap::Key(key) = list_key(code, flags, &typed)
+            if let ListTap::Key(key) = list_key(code, flags, &typed_text(event))
                 && key.repeats_in_search()
             {
                 drop(taken);
@@ -1104,12 +1125,15 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
                 .iter()
                 .flatten()
                 .any(|key| key.matches_key_press(code, flags));
+        let typed = typed_text(event);
         let key = Key {
             code,
             repeat,
             trigger,
             trigger_key: paste_last.is_some_and(|key| key.key_code == Some(code)),
             other_shortcut,
+            copy: Key::copies(code, flags, &typed),
+            typed: Key::types(flags, &typed),
         };
         match browse::key_use(key, browse::open()) {
             KeyUse::Nav(nav) if browse::nav(nav) => {
@@ -1144,12 +1168,7 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
     {
         return ListSwallow::No;
     }
-    let mut typed = [0u16; 8];
-    let mut length = 0usize;
-    // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
-    // writes at most that many and reports how many in `length`.
-    unsafe { CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr()) };
-    let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
+    let typed = typed_text(event);
     match list_key(code, flags, &typed) {
         // The suggestions take only what their keys say (the toast's Return
         // and Tab, and text once the pointer moved onto them); the rest goes
@@ -1315,7 +1334,9 @@ impl ShortcutSuppression {
 
     /// Whether the tap keeps `input` from the app in front: Hex's shortcuts,
     /// Escape while Hex takes it, and `hotkeys.cancel`, which the caller
-    /// leaves set only while a toggled recording runs.
+    /// leaves set only while a recording runs. `hotkeys.cancel_any_mode` also
+    /// claims the cancel key by its key alone, for a held capture whose
+    /// trigger's modifiers are still down.
     fn process_all(
         &mut self,
         input: InputEvent,
@@ -1336,7 +1357,11 @@ impl ShortcutSuppression {
                             .iter()
                             .flatten()
                             .chain(hotkeys.cancel.iter())
-                            .any(|hotkey| hotkey.matches_key_press(code, flags)))
+                            .any(|hotkey| hotkey.matches_key_press(code, flags))
+                        || (hotkeys.cancel_any_mode
+                            && hotkeys
+                                .cancel
+                                .is_some_and(|cancel| cancel.key_code == Some(code))))
             }),
             InputEvent::Key {
                 code, down: false, ..

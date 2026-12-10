@@ -207,6 +207,32 @@
       "title": "Remove filler words"
     },
     {
+      "added": "2026-12-10",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "tech-words",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub",
+      "title": "Tech terms"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "italian-cleanup",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model",
+      "title": "Clean up Italian"
+    },
+    {
       "added": "2026-11-13",
       "group": "output",
       "groupTitle": "Output",
@@ -798,6 +824,17 @@
       "title": "Transcribe dropped audio"
     },
     {
+      "added": "2026-12-09",
+      "group": "history",
+      "groupTitle": "History",
+      "id": "keep-cancelled-words",
+      "oses": [
+        "macos"
+      ],
+      "summary": "A cancelled dictation keeps what you said in History, labeled Cancelled",
+      "title": "Keep cancelled words"
+    },
+    {
       "added": "2026-11-20",
       "group": "dictation",
       "groupTitle": "Dictation",
@@ -1049,6 +1086,28 @@
       "title": "Keep Bluetooth microphone warm"
     },
     {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "dictation-mic",
+      "oses": [
+        "macos"
+      ],
+      "summary": "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays.",
+      "title": "Pick the microphone from the CLI"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "backup-microphone",
+      "oses": [
+        "macos"
+      ],
+      "summary": "When your microphone is connected but silent, like a wireless receiver whose transmitter is off, the backup records that dictation. The next one tries your microphone again.",
+      "title": "Backup microphone"
+    },
+    {
       "added": "2026-12-03",
       "group": "dictation",
       "groupTitle": "Dictation",
@@ -1084,6 +1143,19 @@
       "title": "Meeting events for other apps"
     },
     {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-tags",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown",
+      "title": "Meeting tags"
+    },
+    {
       "added": "2026-12-08",
       "group": "output",
       "groupTitle": "Output",
@@ -1098,14 +1170,77 @@
       "added": "2026-12-09",
       "group": "dictation",
       "groupTitle": "Dictation",
-      "id": "cohere-spellings",
+      "id": "vocabulary-spellings",
       "oses": [
         "macos",
         "windows",
         "linux"
       ],
-      "summary": "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings",
-      "title": "Vocabulary for Cohere 2"
+      "summary": "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings",
+      "title": "Misheard as for every model"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "sound-alike-vocabulary",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same",
+      "title": "Sound-alike vocabulary"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "cancel-any-mode",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "The Cancel shortcut discards a dictation in every trigger mode, including a double-tap lock, not only in Tap",
+      "title": "Cancel in any mode"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-retranscribe",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore",
+      "title": "Transcribe meetings again"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "shortcut-picks-mode",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front",
+      "title": "Each shortcut picks a mode"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "history",
+      "groupTitle": "History",
+      "id": "history-actions",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes",
+      "title": "History actions"
     }
   ]
 }

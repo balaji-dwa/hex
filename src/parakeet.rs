@@ -170,6 +170,10 @@ enum OutputJob {
         target: TranscriptionTarget,
         result: Box<Result<CompletedTranscript, String>>,
     },
+    /// Paste Last's text alone. Every macOS build pastes the newest item
+    /// through [`Self::Recent`] now, so only a build without `hex_capture`
+    /// and the output-order tests still make one.
+    #[cfg_attr(all(hex_capture, not(test)), allow(dead_code))]
     Paste {
         ticket: OutputTicket,
         kind: PasteKind,
@@ -590,18 +594,21 @@ impl DictationWorker {
             .map_err(|_| "dictation worker is unavailable")
     }
 
+    /// Pastes the newest dictation or Annotate capture, as a tap of Paste
+    /// Last does.
     pub fn paste_last(&self) -> Result<(), &'static str> {
         #[cfg(hex_capture)]
-        if crate::paste::recent::enabled() {
-            return self.paste_recent(crate::paste::recent::Request {
-                id: None,
-                target: crate::paste::recent::Target::capture()
-                    .ok_or("could not confirm the paste target")?,
-            });
-        }
+        return self.paste_recent(crate::paste::recent::Request {
+            id: None,
+            version: Default::default(),
+            target: crate::paste::recent::Target::capture()
+                .ok_or("could not confirm the paste target")?,
+        });
+        #[cfg(not(hex_capture))]
         self.submit_paste(PasteKind::LastTranscript)
     }
 
+    #[cfg(any(not(hex_capture), test))]
     fn submit_paste(&self, kind: PasteKind) -> Result<(), &'static str> {
         self.enqueue_paste(kind, |ticket| OutputJob::Paste { ticket, kind })
     }
@@ -807,11 +814,21 @@ fn run_processor_worker(
         if let Some(observation) = &processed.observation
             && let Some(error) = &observation.fallback
         {
-            tracing::warn!(
-                profile = observation.profile,
-                %error,
-                "dictation processing fell back to the previous pipeline output"
-            );
+            // Detect leaves a dictation to the English cleanup as heard on
+            // purpose; History names why, and the log is no warning (#3767).
+            if crate::dictation::cleanup::skipped_on_detect_language(observation) {
+                tracing::info!(
+                    profile = observation.profile,
+                    reason = %error,
+                    "dictation cleanup skipped: the dictation language is Detect"
+                );
+            } else {
+                tracing::warn!(
+                    profile = observation.profile,
+                    %error,
+                    "dictation processing fell back to the previous pipeline output"
+                );
+            }
         }
         if output
             .send(OutputJob::Completed {
@@ -1387,6 +1404,22 @@ impl Parakeet {
         self.session
             .transcribe_chunked_timed(samples, &self.options, self.max_audio_samples)
     }
+
+    /// [`Self::transcribe_segments`] in `language` for this run only, on the
+    /// weights already loaded (Labs › Transcribe meetings again).
+    pub fn transcribe_segments_in(
+        &mut self,
+        samples: &[f32],
+        language: &str,
+    ) -> Result<crate::transcription::transcript::Transcript> {
+        let hint = self
+            .model_id()
+            .and_then(|model| crate::transcription::models::language_hint(model, language));
+        let saved = std::mem::replace(&mut self.options.language, hint);
+        let result = self.transcribe_segments(samples);
+        self.options.language = saved;
+        result
+    }
 }
 
 #[cfg(test)]
@@ -1839,10 +1872,13 @@ mod tests {
         };
         let mut ordered = OrderedOutputs::default();
         for _ in 1..MAX_PENDING_OUTPUTS {
-            worker.paste_last().unwrap();
+            worker.submit_paste(PasteKind::LastTranscript).unwrap();
             assert!(ordered.push(output_receiver.try_recv().unwrap()).is_empty());
         }
-        assert_eq!(worker.paste_last(), Err("dictation queue is full"));
+        assert_eq!(
+            worker.submit_paste(PasteKind::LastTranscript),
+            Err("dictation queue is full")
+        );
         assert_eq!(ordered.waiting.len(), MAX_PENDING_OUTPUTS - 1);
         assert_eq!(
             worker.state.lock().unwrap().next_sequence,
@@ -1850,7 +1886,7 @@ mod tests {
         );
 
         worker.state.lock().unwrap().jobs.remove(&DictationJobId(0));
-        worker.paste_last().unwrap();
+        worker.submit_paste(PasteKind::LastTranscript).unwrap();
         assert_eq!(
             output_receiver.try_recv().unwrap().sequence(),
             MAX_PENDING_OUTPUTS as u64
@@ -2347,7 +2383,8 @@ mod tests {
         );
 
         // A busy dictation holds the chunk back until it is idle.
-        let busy = DictationInference::begin();
+        engine.share();
+        engine.set_dictating(true);
         let request = {
             let weak = weak.clone();
             thread::spawn(move || {
@@ -2363,7 +2400,7 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_millis(200))
                 .is_err()
         );
-        drop(busy);
+        engine.set_dictating(false);
         let command = commands
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();

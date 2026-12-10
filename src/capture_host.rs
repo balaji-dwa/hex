@@ -101,7 +101,9 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, pen_on, toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
@@ -204,6 +206,9 @@ const SAMPLE_RATE: u32 = 16_000;
 const MAX_CAPTURE: Duration = Duration::from_secs(8 * 60 * 60);
 /// How long shutdown waits for capture threads, inside the quit deadline.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// The least grace a later shutdown join still gets after an earlier one used
+/// the deadline, so a slow thread can't make the next join's warning a lie.
+const RETENTION_GRACE: Duration = Duration::from_millis(250);
 /// Captures being written at once: the one finishing plus those queued
 /// behind it. A start beyond this is refused.
 const MAX_FINISHING: usize = 2;
@@ -1343,8 +1348,12 @@ impl CaptureHost {
             routes.stop(deadline);
         }
         if let Some((nudge, retention)) = self.retention.take() {
+            // Dropping the nudge disconnects the thread at once. Give it a
+            // floor of grace: an earlier join that ran out the deadline must
+            // not turn its clean exit into a false "did not stop in time".
             drop(nudge);
-            join_by(retention, deadline, "capture-retention");
+            let grace = deadline.max(Instant::now() + RETENTION_GRACE);
+            join_by(retention, grace, "capture-retention");
         }
         lock(&self.outcomes).retire();
     }

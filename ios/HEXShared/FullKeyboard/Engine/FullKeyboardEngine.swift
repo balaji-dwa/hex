@@ -88,8 +88,8 @@ final class FullKeyboardEngine {
     /// The first letters' frequencies, the costliest to add up (every word), kept apart.
     var wordStartMass: [Double]??
 
-    private(set) var activeAccentMenu: AccentMenu?
-    private var activeAccentTouchID: Int?
+    var activeAccentMenu: AccentMenu?
+    var activeAccentTouchID: Int?
     /// The callout cell under the finger when it opened. Apple's callout keeps the key's own
     /// character selected until the finger moves into another cell (iOS 27.2: held and let go
     /// at the screen's edge, where the callout shifts so another cell is under the finger, it
@@ -187,6 +187,10 @@ final class FullKeyboardEngine {
     var commaPeriodKeys = false {
         didSet { if commaPeriodKeys != oldValue { rebuildLayout(cause: "comma_period_keys") } }
     }
+    /// Settings › Labs › No comma key: the comma goes and the period stays (KeyboardLayout).
+    var noCommaKey = false {
+        didSet { if noCommaKey != oldValue { rebuildLayout(cause: "no_comma_key") } }
+    }
     /// Settings › Labs › Quick accents (off by default): a held letter's callout opens
     /// on its language's preferred accent (`AccentCatalog.primaryVariant`, Spanish "o" → "ó"),
     /// so letting go types it; sliding into another cell still picks that one.
@@ -229,6 +233,13 @@ final class FullKeyboardEngine {
     /// switches language (`onLanguageSwipe`) and the cursor slides once the space bar is held
     /// (`trackpadHoldDelay`), as on SwiftKey. With one, a slide before the hold is still a tap.
     var switchesLanguage = false
+    /// Settings › Labs › Hold space to dictate: a still hold on the space bar starts a dictation
+    /// where it moves the cursor (`holdSpace`), and a slide before the hold still switches
+    /// language. Off, the hold is Apple's trackpad.
+    var holdSpaceDictates = false
+    /// Called when a hold on the space bar should dictate (`holdSpaceDictates`), as the Hex key's
+    /// own hold does.
+    var onHoldSpaceDictate: (() -> Void)?
     private(set) var layout = KeyboardLayout(width: 375)
     private(set) var layoutRevision = 0
     private var batchDepth = 0
@@ -752,15 +763,23 @@ final class FullKeyboardEngine {
 
         // 1. Active long-press accent picker: horizontal drag selects the alternate character.
         if activeAccentTouchID == id, var menu = activeAccentMenu {
-            let nextIndex = accentIndex(in: menu, at: point)
-            touches[id] = touch
-            if nextIndex != menu.selectedIndex {
-                menu.selectedIndex = nextIndex
-                activeAccentMenu = menu
-                onSelectionStep?()
-                onChange?()
+            // Settings › Labs › Numbers on row 1: a pull straight down leaves the callout for the
+            // digit, which `moveFlick` below then takes.
+            if layout.flicksHere, layout.metrics.pad == nil, touch.key.flick != nil,
+               point.y - touch.startPoint.y > 4, point.y - touch.startPoint.y > abs(point.x - touch.startPoint.x) {
+                activeAccentMenu = nil
+                activeAccentTouchID = nil
+            } else {
+                let nextIndex = accentIndex(in: menu, at: point)
+                touches[id] = touch
+                if nextIndex != menu.selectedIndex {
+                    menu.selectedIndex = nextIndex
+                    activeAccentMenu = menu
+                    onSelectionStep?()
+                    onChange?()
+                }
+                return
             }
-            return
         }
 
         // 2. Spacebar cursor trackpad (`moveSpaceBar`): with two or more languages a slide of
@@ -905,6 +924,9 @@ final class FullKeyboardEngine {
                     TypingLogField("step", .int(step)),
                 ])
                 onLanguageSwipe?(step)
+            } else if touch.heldToDictate {
+                // The hold dictated instead of typing: the dictation puts its own words in.
+                typingLog?.ui("space_hold_end", [TypingLogField("id", .int(id))])
             } else if !touch.committed {
                 typeSpace(at: CGPoint(x: layout.unsplitX(touch.startPoint.x), y: touch.startPoint.y))
             }
@@ -961,27 +983,6 @@ final class FullKeyboardEngine {
     }
 
     /// A selection finger is over: its touch goes with it, the space bar's trackpad touch too.
-    func removeSelectionTouch(_ id: Int) {
-        touches.removeValue(forKey: id)
-        touchOrder.removeAll { $0 == id }
-    }
-
-    func cancelAllTouches() {
-        let hadTouches = !touches.isEmpty || activeAccentMenu != nil || isSwiping || trackpadSelectionState.session != nil
-        trackpadSelectionState.session = nil
-        touches.removeAll()
-        touchOrder.removeAll()
-        isSwiping = false
-        swipePreview = nil
-        activeAccentMenu = nil
-        activeAccentTouchID = nil
-        if shift.isHeld {
-            shift.shiftUp()
-            logState("cancel")
-        }
-        if hadTouches { onChange?() }
-    }
-
     // MARK: - Delete
 
     /// The delete key repeats after 360 ms, accelerates at 850 ms, and removes whole words after 1.4 s.
@@ -1476,6 +1477,7 @@ final class FullKeyboardEngine {
             joinsUnfoldedKeyboard: joinsUnfoldedKeyboard,
             dvorakPunctuation: dvorakPunctuation,
             commaPeriodKeys: commaPeriodKeys,
+            noCommaKey: noCommaKey,
             availableHeight: availableHeight
         )
         autocorrect.setKeys(layout.language, letters: layout.letters)
