@@ -975,6 +975,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: tap Option+Fn to open Slippy HUD, hold to peek (macOS dev builds)",
     ),
     key(
+        "labs.slippy_tasks",
+        Kind::Bool,
+        "Labs: use the single-conversation persistent Slippy Tasks engine and right-side chat HUD (macOS dev builds)",
+    ),
+    key(
         "labs.team_auth",
         Kind::Bool,
         "Labs: sign in with your team Google account (macOS dev builds)",

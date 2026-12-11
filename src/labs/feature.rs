@@ -219,6 +219,7 @@ define_features! {
     ApiProcessing => labs(api_processing), "api-processing", Output, Everyone, EVERY, 20261109;
     ApiTimestamps => labs(api_timestamps), "api-timestamps", Output, Everyone, EVERY, 20261110;
     SlippyHud => labs(slippy_hud), "slippy-hud", Shortcuts, Dev, MACOS, 20261202;
+    SlippyTasks => labs(slippy_tasks), "slippy-tasks", Shortcuts, Dev, MACOS, 20261211;
     TeamAuth => labs(team_auth), "team-auth", Meetings, Dev, MACOS, 20261126, extra: ["labs.team_auth_origin"];
     SpeakersOnly => labs(speakers_only), "speakers-only", Dictation, Everyone, EVERY, 20261109;
     CalendarMenu => labs(calendar_menu), "calendar-menu", Meetings, Everyone, MACOS, 20261114;

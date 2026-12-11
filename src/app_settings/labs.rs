@@ -470,6 +470,8 @@ pub struct LabsSettings {
     /// Slippy HUD on Option+Fn (macOS Dev lab).
     #[serde(alias = "fn_slippy")]
     pub slippy_hud: bool,
+    /// Single-conversation persistent Slippy Tasks engine and right-side HUD (macOS Dev lab).
+    pub slippy_tasks: bool,
     /// "While dictating" applies only while the default output is speakers;
     /// headphones are left alone.
     pub speakers_only: bool,
@@ -763,6 +765,7 @@ impl Default for LabsSettings {
             team_auth: false,
             team_auth_origin: String::new(),
             slippy_hud: false,
+            slippy_tasks: false,
             speakers_only: false,
             app_model_switching: false,
             model_switch_shortcut: false,

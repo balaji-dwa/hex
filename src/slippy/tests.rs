@@ -320,6 +320,7 @@ fn the_four_endpoints_match_the_wire_contract() {
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
+        tasks_mode: false,
     };
     let files = [Attachment {
         name: "screenshot.png",
@@ -373,6 +374,53 @@ fn the_four_endpoints_match_the_wire_contract() {
 }
 
 #[test]
+fn tasks_mode_appends_mode_query_param_to_every_slippy_request() {
+    let dir = TempDir::new();
+    let server = Mock::start(
+        |request| match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/api/hex/tasks") => (
+                202,
+                Vec::new(),
+                json!({"task": task(TS, "queued", 1), "deduplicated": false}),
+            ),
+            ("GET", "/api/hex/tasks") => ok(json!({"cursor": 1, "tasks": [task(TS, "done", 1)]})),
+            ("GET", path) if path == format!("/api/hex/tasks/{TS}") => {
+                ok(json!({"task": task(TS, "done", 1), "messages": []}))
+            }
+            ("POST", path) if path == format!("/api/hex/tasks/{TS}/messages") => (
+                202,
+                Vec::new(),
+                json!({"task": task(TS, "running", 2), "messageTs": "991795815721.000003", "deduplicated": false}),
+            ),
+            _ => (404, Vec::new(), json!({"error": "Not found"})),
+        },
+    );
+    let auth = server.client(&dir.0);
+    let cancel = AtomicBool::new(false);
+    let client = Client {
+        auth: &auth,
+        member: MEMBER,
+        cancel: &cancel,
+        tasks_mode: true,
+    };
+    client.create(Origin::Dictation, "hello", &[]).unwrap();
+    client.list(0, 50).unwrap();
+    client.detail(TS).unwrap();
+    client.reply(TS, "follow up", &[]).unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    for request in &requests {
+        assert_eq!(
+            request.query.get("mode").map(String::as_str),
+            Some("tasks"),
+            "missing mode=tasks on {} {}",
+            request.method,
+            request.path
+        );
+    }
+}
+
+#[test]
 fn a_rejected_bearer_refreshes_once_and_resends_the_same_idempotency_key() {
     let dir = TempDir::new();
     let server = Mock::start(
@@ -404,6 +452,7 @@ fn a_rejected_bearer_refreshes_once_and_resends_the_same_idempotency_key() {
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
+        tasks_mode: false,
     };
     assert!(
         client
@@ -434,6 +483,7 @@ fn rejected_requests_map_to_their_errors_without_bad_paths() {
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
+        tasks_mode: false,
     };
     assert_eq!(
         client.create(Origin::Dictation, "hello", &[]).err(),
@@ -1296,6 +1346,7 @@ fn the_file_endpoint_returns_an_attachments_bytes() {
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
+        tasks_mode: false,
     };
     assert_eq!(
         client.file(TS, "F1").unwrap(),

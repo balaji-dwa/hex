@@ -37,6 +37,22 @@ pub(crate) fn slippy_hud_enabled() -> bool {
     feature_on(Feature::SlippyHud)
 }
 
+#[cfg(test)]
+pub(crate) fn slippy_tasks(settings: &AppSettings) -> bool {
+    Feature::SlippyTasks.enabled_under(settings, crate::policy::Policy::current())
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn slippy_tasks_enabled() -> bool {
+    feature_on(Feature::SlippyTasks)
+}
+
+#[cfg(not(any(target_os = "macos", test)))]
+#[allow(dead_code)]
+pub(crate) fn slippy_tasks_enabled() -> bool {
+    false
+}
+
 /// Live text: provisional words beside the HUD (read as each dictation starts).
 pub fn live_text() -> bool {
     feature_on(Feature::LiveText)

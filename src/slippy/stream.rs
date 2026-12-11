@@ -247,6 +247,7 @@ impl StreamWatcher {
         target_ts: Option<&str>,
         auth: &Arc<AuthClient>,
         member: &str,
+        tasks_mode: bool,
         worker_stopped: C,
         on_update: F,
     ) where
@@ -270,7 +271,11 @@ impl StreamWatcher {
         let auth = Arc::clone(auth);
         let member = member.to_owned();
         let stream_ts = ts.to_owned();
-        let path = format!("/api/hex/tasks/{stream_ts}/stream");
+        let path = if tasks_mode {
+            format!("/api/hex/tasks/{stream_ts}/stream?mode=tasks")
+        } else {
+            format!("/api/hex/tasks/{stream_ts}/stream")
+        };
 
         let spawned = thread::Builder::new()
             .name("hex-slippy-stream".into())

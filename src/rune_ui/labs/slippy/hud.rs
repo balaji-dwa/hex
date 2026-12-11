@@ -195,6 +195,7 @@ struct Submission {
 #[derive(Default)]
 pub(in crate::rune_ui) struct SlippyHud {
     pub(super) mode: HudMode,
+    pub(super) single_conversation: bool,
     pub(super) snapshot: Snapshot,
     pub(super) new_request: bool,
     pub(super) decoded: HashMap<FileKey, Image>,
@@ -246,9 +247,25 @@ impl SlippyHud {
         true
     }
 
-    fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
-        if self.mode == mode {
+    fn sync_single_conversation(&mut self) -> bool {
+        if self.fixture {
             return false;
+        }
+        let next = crate::labs::slippy_tasks_enabled();
+        if next == self.single_conversation {
+            return false;
+        }
+        self.single_conversation = next;
+        if next {
+            self.new_request = false;
+        }
+        true
+    }
+
+    fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
+        let mode_changed = self.sync_single_conversation();
+        if self.mode == mode {
+            return mode_changed;
         }
         let was_hidden = self.mode == HudMode::Hidden;
         self.mode = mode;
@@ -305,7 +322,7 @@ impl SlippyHud {
         {
             return false;
         }
-        let mut changed = false;
+        let mut changed = self.sync_single_conversation();
         if self.mode != HudMode::Hidden {
             changed |= self.sync_insets(false);
         }
@@ -397,6 +414,9 @@ impl SlippyHud {
     }
 
     pub(super) fn keep_new_draft(&mut self) {
+        if self.single_conversation {
+            return;
+        }
         if self.target().is_none() && self.draft().is_some_and(|draft| !draft.text.is_empty()) {
             self.new_request = true;
         }
@@ -485,6 +505,11 @@ impl SlippyHud {
     }
 
     pub(super) fn toggle_new(&mut self, tx: &mut Tx) {
+        if self.single_conversation {
+            self.new_request = false;
+            tx.focus(COMPOSER, false);
+            return;
+        }
         if self.snapshot.selection.is_some() {
             self.blur_draft();
             self.new_request = !self.new_request;
@@ -516,12 +541,12 @@ impl SlippyHud {
         }
         let mods = event.mods;
         if event.is_command('n') && !mods.alt && !mods.ctrl && !mods.shift {
-            if !tx.key_repeat() {
+            if !self.single_conversation && !tx.key_repeat() {
                 self.toggle_new(tx);
             }
             return true;
         }
-        if mods.alt || mods.ctrl || mods.shift {
+        if self.single_conversation || mods.alt || mods.ctrl || mods.shift {
             return false;
         }
         let switch = matches!(event.key, Key::Up | Key::Down)

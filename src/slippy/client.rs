@@ -168,9 +168,17 @@ pub(super) struct Client<'a> {
     pub auth: &'a AuthClient,
     pub member: &'a str,
     pub cancel: &'a AtomicBool,
+    pub tasks_mode: bool,
 }
 
 impl Client<'_> {
+    fn mode_path(&self, path: &str) -> String {
+        if !self.tasks_mode {
+            return path.to_owned();
+        }
+        let sep = if path.contains('?') { '&' } else { '?' };
+        format!("{path}{sep}mode=tasks")
+    }
     pub(super) fn create(
         &self,
         origin: Origin,
@@ -275,9 +283,10 @@ impl Client<'_> {
         body: Option<(&str, &[u8])>,
         limit: u64,
     ) -> Result<(String, Vec<u8>), Error> {
+        let path = self.mode_path(path);
         let mut response =
             self.auth
-                .send_authorized_with_content_type(self.member, path, body, self.cancel)?;
+                .send_authorized_with_content_type(self.member, &path, body, self.cancel)?;
         if !response.status().is_success() {
             return Err(Error::Rejected(response.status().as_u16()));
         }

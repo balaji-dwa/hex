@@ -79,6 +79,7 @@ struct Service {
 pub(super) struct Worker {
     member: String,
     origin: String,
+    tasks_mode: bool,
     pub(super) handle: Handle,
     thread: JoinHandle<()>,
 }
@@ -94,6 +95,7 @@ pub(super) type ChangeListener = Box<dyn Fn() -> bool + Send>;
 pub(super) struct Shared {
     pub(super) auth: Arc<AuthClient>,
     pub(super) member: String,
+    pub(super) tasks_mode: bool,
     pub(super) cancelled: AtomicBool,
     pub(super) reauth: AtomicBool,
     pane: AtomicBool,
@@ -217,12 +219,15 @@ pub(crate) fn sign_out() {
 }
 
 /// Starts the worker for `member`, or stops it when there is none (signed
-/// out, the lab off, another account, or a switched backend origin).
+/// out, the lab off, another account, switched backend origin, or toggled
+/// Slippy Tasks mode).
 pub(crate) fn reconcile(member: Option<&str>, pane: bool, wake: impl Fn() + Send + Sync + 'static) {
     let origin = crate::team_auth::effective_origin_normalized();
-    reconcile_for_origin(
+    let tasks_mode = crate::labs::slippy_tasks_enabled();
+    reconcile_for_origin_and_mode(
         member,
         origin.as_deref(),
+        tasks_mode,
         pane,
         wake,
         AuthClient::configured,
@@ -236,12 +241,24 @@ pub(super) fn reconcile_with(
     wake: impl Fn() + Send + Sync + 'static,
     auth: impl FnOnce() -> Result<AuthClient, AuthError>,
 ) {
-    reconcile_for_origin(member, None, pane, wake, auth);
+    reconcile_for_origin_and_mode(member, None, false, pane, wake, auth);
 }
 
+#[cfg(test)]
 pub(super) fn reconcile_for_origin(
     member: Option<&str>,
     expected_origin: Option<&str>,
+    pane: bool,
+    wake: impl Fn() + Send + Sync + 'static,
+    auth: impl FnOnce() -> Result<AuthClient, AuthError>,
+) {
+    reconcile_for_origin_and_mode(member, expected_origin, false, pane, wake, auth);
+}
+
+pub(super) fn reconcile_for_origin_and_mode(
+    member: Option<&str>,
+    expected_origin: Option<&str>,
+    tasks_mode: bool,
     pane: bool,
     wake: impl Fn() + Send + Sync + 'static,
     auth: impl FnOnce() -> Result<AuthClient, AuthError>,
@@ -250,6 +267,7 @@ pub(super) fn reconcile_for_origin(
     if service.worker.as_ref().is_some_and(|worker| {
         Some(worker.member.as_str()) != member
             || expected_origin.is_some_and(|origin| worker.origin != origin)
+            || worker.tasks_mode != tasks_mode
     }) {
         service.stop();
     }
@@ -268,7 +286,7 @@ pub(super) fn reconcile_for_origin(
         && let Ok(auth) = auth()
     {
         ACTIVE.store(true, Ordering::Release);
-        match Worker::start(auth, member, pane, Arc::new(wake)) {
+        match Worker::start_for_mode(auth, member, pane, tasks_mode, Arc::new(wake)) {
             Ok(worker) => {
                 service.worker = Some(worker);
                 #[cfg(all(target_os = "macos", not(test)))]
@@ -561,19 +579,38 @@ impl Shared {
 }
 
 impl Worker {
+    #[cfg(test)]
     pub(super) fn start(
         auth: AuthClient,
         member: &str,
         pane: bool,
         wake: Wake,
     ) -> std::io::Result<Self> {
-        Self::spawn_worker(auth, member, pane, wake, Emitter::default_runtime())
+        Self::start_for_mode(auth, member, pane, false, wake)
+    }
+
+    pub(super) fn start_for_mode(
+        auth: AuthClient,
+        member: &str,
+        pane: bool,
+        tasks_mode: bool,
+        wake: Wake,
+    ) -> std::io::Result<Self> {
+        Self::spawn_worker(
+            auth,
+            member,
+            pane,
+            tasks_mode,
+            wake,
+            Emitter::default_runtime(),
+        )
     }
 
     fn spawn_worker(
         auth: AuthClient,
         member: &str,
         pane: bool,
+        tasks_mode: bool,
         wake: Wake,
         telemetry: Emitter,
     ) -> std::io::Result<Self> {
@@ -583,6 +620,7 @@ impl Worker {
         let shared = Arc::new(Shared {
             auth: Arc::clone(&auth),
             member: member.to_owned(),
+            tasks_mode,
             cancelled: AtomicBool::new(false),
             reauth: AtomicBool::new(false),
             pane: AtomicBool::new(pane),
@@ -603,6 +641,7 @@ impl Worker {
                     auth: &auth,
                     member: &worker_member,
                     cancel: &worker_shared.cancelled,
+                    tasks_mode,
                 };
                 let cursor_path = auth.cursor_path(&worker_member);
                 run(
@@ -622,6 +661,7 @@ impl Worker {
         Ok(Self {
             member: member.into(),
             origin,
+            tasks_mode,
             handle: Handle { shared, commands },
             thread,
         })
@@ -793,13 +833,22 @@ fn run(
                         let created = client.create(origin, &text, &files)?;
                         payload_bytes = created.payload_bytes;
                         let task = created.task;
+                        let optimistic_ts = if client.tasks_mode {
+                            let now_micros = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_micros();
+                            format!("{}.{:06}", now_micros / 1_000_000, now_micros % 1_000_000)
+                        } else {
+                            task.ts.clone()
+                        };
                         shared.update(|s| {
                             seed_sent_message(
                                 &mut s.details,
                                 &mut s.detail,
                                 s.selection.as_deref(),
                                 &task,
-                                task.ts.clone(),
+                                optimistic_ts,
                                 text.clone(),
                                 !files.is_empty(),
                             );
@@ -959,6 +1008,7 @@ fn sync_stream(
         target.as_deref(),
         auth,
         member,
+        shared.tasks_mode,
         move || should_stop(&s_stop),
         move |update| match update {
             StreamUpdate::Live(live) => s_cb.update(|s| s.live_stream = Some(live)),
@@ -1485,7 +1535,7 @@ impl Worker {
         wake: Wake,
         telemetry: Emitter,
     ) -> std::io::Result<Self> {
-        Self::spawn_worker(auth, member, pane, wake, telemetry)
+        Self::spawn_worker(auth, member, pane, false, wake, telemetry)
     }
 
     /// Stops the worker as sign-out does and waits for its thread.

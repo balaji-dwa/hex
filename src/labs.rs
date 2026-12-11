@@ -503,6 +503,21 @@ mod tests {
     }
 
     #[test]
+    fn slippy_tasks_settings_default_off_and_require_a_dev_macos_build() {
+        let mut settings = crate::app_settings::AppSettings {
+            labs: serde_json::from_str("{}").unwrap(),
+            ..Default::default()
+        };
+        assert!(!slippy_tasks(&settings));
+        let feature = crate::labs::Feature::SlippyTasks;
+        feature.set(&mut settings, true);
+        assert_eq!(slippy_tasks(&settings), cfg!(target_os = "macos"));
+        assert!(!feature.audience().reaches(false));
+        assert!(feature.audience().reaches(true));
+        assert_eq!(feature.oses(), &[crate::labs::Os::Macos]);
+    }
+
+    #[test]
     fn graduated_features_answer_by_name() {
         let error = resolve("meetings", |_| true).unwrap_err().to_string();
         assert!(error.contains("graduated"), "{error}");
