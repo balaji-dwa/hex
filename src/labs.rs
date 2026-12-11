@@ -178,6 +178,9 @@ static CAPS_LOCK_SLOW_BLINK: AtomicBool = AtomicBool::new(false);
 /// None while YOLO mode is off; an empty app list sends everywhere.
 static YOLO_MODE_APPS: RwLock<Option<Vec<String>>> = RwLock::new(None);
 
+/// None while Labs › Only my languages is off; otherwise the saved list.
+static AUTO_LANGUAGES: RwLock<Option<Vec<String>>> = RwLock::new(None);
+
 /// The words that start a voice prompt. An invalid saved phrase reads as the
 /// default.
 static VOICE_PROMPT_PHRASE: LazyLock<RwLock<String>> =
@@ -366,6 +369,11 @@ fn store_all(settings: &LabsSettings) {
         .write()
         .unwrap_or_else(|error| error.into_inner()) =
         (settings.yolo_mode && reaches(Feature::YoloMode)).then(|| settings.yolo_mode_apps.clone());
+    *AUTO_LANGUAGES
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = (settings.only_my_languages
+        && reaches(Feature::OnlyMyLanguages))
+    .then(|| settings.auto_languages.clone());
     store_voice_prompt_phrase(&settings.voice_prompt_phrase);
     store_stop_phrase_text(&settings.stop_phrase_text);
     store_signature_text(&settings.signature_text);
@@ -739,6 +747,25 @@ mod tests {
     }
 
     #[test]
+    fn speaker_diarization_is_a_meetings_lab_for_everyone_on_every_os_off_by_default() {
+        let feature = Feature::SpeakerDiarization;
+        assert_eq!(feature.name(), "speaker-diarization");
+        assert_eq!(feature.settings_key(), "labs.speaker_diarization");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261210);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(feature.title(), "Speaker diarization");
+        assert_eq!(Feature::from_name("speaker-diarization"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.speaker_diarization"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn keep_cancelled_words_is_a_macos_history_lab_for_everyone_off_by_default() {
         let feature = Feature::KeepCancelledWords;
         assert_eq!(feature.name(), "keep-cancelled-words");
@@ -1026,6 +1053,24 @@ mod tests {
     }
 
     #[test]
+    fn the_only_my_languages_lab_is_a_models_lab_on_every_os_off_by_default() {
+        let feature = Feature::OnlyMyLanguages;
+        assert_eq!(feature.name(), "only-my-languages");
+        assert_eq!(feature.settings_key(), "labs.only_my_languages");
+        assert_eq!(feature.title(), "Only my languages");
+        assert_eq!(feature.group(), Group::Models);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        let settings = AppSettings::default();
+        assert!(!feature.on(&settings));
+        assert!(settings.labs.auto_languages.is_empty());
+        assert_eq!(
+            Feature::for_settings_key("labs.auto_languages"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
         let feature = Feature::MeetingLifecycleEvents;
         assert_eq!(feature.name(), "meeting-lifecycle-events");
@@ -1273,6 +1318,7 @@ mod tests {
             "screenshots.max_resolution",
             "screenshots.frame_rate",
             "screenshots.quality",
+            "screenshots.record_codec",
             "screenshots.export_size",
             "screenshots.export_folder",
             "screenshots.record_kind",

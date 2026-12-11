@@ -500,7 +500,7 @@ impl DictationWorker {
                 .activate(&selection)
                 .map_err(|error| error.to_string())?;
             crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                transcriber.transcribe(samples)
+                transcriber.transcribe_with_language(samples)
             })
             .map_err(|error| error.to_string())
         });
@@ -608,7 +608,7 @@ impl DictationWorker {
         self.submit_paste(PasteKind::LastTranscript)
     }
 
-    #[cfg(any(not(hex_capture), test))]
+    #[cfg(not(hex_capture))]
     fn submit_paste(&self, kind: PasteKind) -> Result<(), &'static str> {
         self.enqueue_paste(kind, |ticket| OutputJob::Paste { ticket, kind })
     }
@@ -916,6 +916,7 @@ fn run_inference_worker(
                 "transcribed dictation"
             );
             job.context.transcription_model = transcribed.model;
+            job.context.heard_language = transcribed.language;
             let raw = transcribed.text;
             // Labs › Stop phrase: the words that finished this capture never
             // reach the text, and a capture that was only the phrase reads as
@@ -1280,10 +1281,10 @@ impl Parakeet {
             },
             ..Default::default()
         };
-        if let (Some(selection), Some(definition)) = (selection, definition) {
+        if let (Some(selection), Some(definition)) = (selection, &definition) {
             let runtime_language = crate::transcription::gguf_session::validate_gguf_artifact(
                 model_path,
-                &definition,
+                definition,
                 &architecture,
                 &variant,
                 selection,
@@ -1304,7 +1305,10 @@ impl Parakeet {
             }
             options.language = runtime_language;
         }
-        let session = OfflineGgufSession::new(model)?;
+        let mut session = OfflineGgufSession::new(model)?;
+        if let (Some(selection), Some(definition)) = (selection, &definition) {
+            session.limit_auto_languages(definition, &selection.language);
+        }
         let weights_bytes = std::fs::metadata(model_path).map_or(0, |meta| meta.len() as usize);
         Ok(Self {
             session,
@@ -1377,6 +1381,15 @@ impl Parakeet {
     /// whole-clip padding; chunks only apply the minimum duration, never
     /// another model-specific trailing context.
     pub fn transcribe(&mut self, samples: &[f32]) -> Result<String> {
+        self.transcribe_with_language(samples)
+            .map(|heard| heard.text)
+    }
+
+    /// [`Self::transcribe`] with the language the model reported hearing.
+    pub(crate) fn transcribe_with_language(
+        &mut self,
+        samples: &[f32],
+    ) -> Result<crate::transcription::Heard> {
         self.session
             .transcribe_chunked(samples, &self.options, self.max_audio_samples)
     }
@@ -1592,7 +1605,11 @@ mod tests {
                 &mut pending,
             );
             // Return waits on the worker's loop, never inside the delivery.
-            pending.resolve(crate::dictation::context::frontmost_pid(), &mut paste, None);
+            // A test names the app the paste landed in, so Return's
+            // destination doesn't depend on this machine's front app (a
+            // headless runner reports none).
+            pending.landing_in(1);
+            pending.resolve(Some(1), &mut paste, None);
             calls
         };
         assert_eq!(
@@ -1871,14 +1888,20 @@ mod tests {
             output_worker: None,
         };
         let mut ordered = OrderedOutputs::default();
+        // Paste Last itself now names a live front app to paste into (#3737),
+        // so this test of the output queue enqueues the paste as a build
+        // without capture does, as the `OutputJob::Paste` docs say.
+        let enqueue = || {
+            worker.enqueue_paste(PasteKind::LastTranscript, |ticket| OutputJob::Paste {
+                ticket,
+                kind: PasteKind::LastTranscript,
+            })
+        };
         for _ in 1..MAX_PENDING_OUTPUTS {
-            worker.submit_paste(PasteKind::LastTranscript).unwrap();
+            enqueue().unwrap();
             assert!(ordered.push(output_receiver.try_recv().unwrap()).is_empty());
         }
-        assert_eq!(
-            worker.submit_paste(PasteKind::LastTranscript),
-            Err("dictation queue is full")
-        );
+        assert_eq!(enqueue(), Err("dictation queue is full"));
         assert_eq!(ordered.waiting.len(), MAX_PENDING_OUTPUTS - 1);
         assert_eq!(
             worker.state.lock().unwrap().next_sequence,
@@ -1886,7 +1909,7 @@ mod tests {
         );
 
         worker.state.lock().unwrap().jobs.remove(&DictationJobId(0));
-        worker.submit_paste(PasteKind::LastTranscript).unwrap();
+        enqueue().unwrap();
         assert_eq!(
             output_receiver.try_recv().unwrap().sequence(),
             MAX_PENDING_OUTPUTS as u64
@@ -1929,7 +1952,7 @@ mod tests {
             Box::new(move |model, samples| {
                 model
                     .activate(&selection)
-                    .and_then(|model| model.transcribe(samples))
+                    .and_then(|model| model.transcribe_with_language(samples))
                     .map_err(|error| error.to_string())
             })
         };
@@ -2100,7 +2123,7 @@ mod tests {
             Box::new(move |model, samples| {
                 model
                     .activate(&selection)
-                    .and_then(|model| model.transcribe(samples))
+                    .and_then(|model| model.transcribe_with_language(samples))
                     .map_err(|error| error.to_string())
             })
         };
@@ -2382,9 +2405,10 @@ mod tests {
             "silence never reaches the model"
         );
 
-        // A busy dictation holds the chunk back until it is idle.
+        // A busy dictation holds the chunk back until it is idle: the engine
+        // it shares is dictating, as a live stream or a finish marks it.
         engine.share();
-        engine.set_dictating(true);
+        engine.set_dictating_for_test(true);
         let request = {
             let weak = weak.clone();
             thread::spawn(move || {
@@ -2400,7 +2424,7 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_millis(200))
                 .is_err()
         );
-        engine.set_dictating(false);
+        engine.set_dictating_for_test(false);
         let command = commands
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();

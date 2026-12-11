@@ -12,6 +12,7 @@ impl Feature {
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
             Self::LiveTyping => "Live typing",
+            Self::CompositorShortcuts => "Compositor shortcuts",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
@@ -55,6 +56,7 @@ impl Feature {
             Self::KeepRecordings => "Keep recordings",
             Self::Appearance => "Appearance",
             Self::HideMenuBarIcon => "Hide menu bar icon",
+            Self::StartInMenuBar => "Start in the menu bar",
             Self::GnomeClipboardRestore => "Restore clipboard on GNOME",
             Self::TypedText => "Transform typed text",
             Self::NotchIndicator => "Notch indicator",
@@ -123,11 +125,13 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
+            Self::SpeakerDiarization => "Speaker diarization",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
+            Self::OnlyMyLanguages => "Only my languages",
         }
     }
 
@@ -140,6 +144,9 @@ impl Feature {
             }
             Self::FasterLiveText => {
                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
+            }
+            Self::CompositorShortcuts => {
+                "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit"
             }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
@@ -265,6 +272,9 @@ impl Feature {
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
                 "Hide Hex's icon from the menu bar. Shortcuts keep working. Open Hex again from Finder or Spotlight for Settings."
+            }
+            Self::StartInMenuBar => {
+                "Hex starts with its window closed and opens it only from the menu bar icon, even with the Dock icon shown"
             }
             Self::GnomeClipboardRestore => {
                 "Put back what you copied before a dictation, through XWayland. Works only while XWayland is already running"
@@ -467,6 +477,9 @@ impl Feature {
             Self::MeetingRetranscribe => {
                 "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"
             }
+            Self::SpeakerDiarization => {
+                "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
+            }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
             }
@@ -481,6 +494,9 @@ impl Feature {
             }
             Self::ShortcutPicksMode => {
                 "Give each extra dictation shortcut its own mode, so its dictations use that mode's vocabulary, replacements, and rewrite instead of the ones matching the app in front"
+            }
+            Self::OnlyMyLanguages => {
+                "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
         }
     }

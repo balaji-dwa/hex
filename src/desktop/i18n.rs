@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 use strings::TRANSLATIONS;
 
+mod agent_card;
 mod agents;
 mod airpods_direct;
 mod airpods_stereo;
@@ -20,9 +21,11 @@ mod calls;
 mod chinese_output;
 mod classic_indicator;
 mod cleanup;
+mod cleanup_language;
 mod clipboard_phrase;
 mod clock;
 mod cohere_v2;
+mod compositor_shortcuts;
 mod confirm_cancel;
 mod dictation_menu;
 mod dictation_mic;
@@ -50,6 +53,7 @@ mod middle_mouse;
 mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
+mod only_my_languages;
 mod paste_inspector;
 mod personal_labs;
 mod portuguese;
@@ -61,7 +65,9 @@ mod shortcut_paste;
 mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
+mod speaker_diarization;
 mod speaker_names;
+mod start_in_menu_bar;
 mod strings;
 mod style;
 mod text_language;
@@ -459,6 +465,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(signature::TRANSLATIONS)
         .chain(clipboard_phrase::TRANSLATIONS)
         .chain(agents::TRANSLATIONS)
+        .chain(agent_card::TRANSLATIONS)
         .chain(failures::TRANSLATIONS)
         .chain(onboarding::TRANSLATIONS)
         .chain(menu::TRANSLATIONS)
@@ -485,8 +492,13 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(horizon_typing::TRANSLATIONS)
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
+        .chain(only_my_languages::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
+        .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
+        .chain(start_in_menu_bar::TRANSLATIONS)
+        .chain(speaker_diarization::TRANSLATIONS)
+        .chain(cleanup_language::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -779,6 +791,8 @@ mod tests {
         include_str!("opencode_catalog.rs"),
         include_str!("../rune_ui.rs"),
         include_str!("../rune_ui/activity.rs"),
+        include_str!("../rune_ui/agent_card.rs"),
+        include_str!("../rune_ui/agent_card/sheet.rs"),
         include_str!("../rune_ui/drop_transcribe.rs"),
         include_str!("../rune_ui/meetings/again.rs"),
         include_str!("../rune_ui/explainer.rs"),
@@ -816,6 +830,7 @@ mod tests {
         include_str!("../rune_ui/meeting_capsules/panel.rs"),
         include_str!("../rune_ui/meeting_capsules/radar.rs"),
         include_str!("../rune_ui/meetings.rs"),
+        include_str!("../rune_ui/meetings/detail.rs"),
         include_str!("../rune_ui/meetings/radar_terms.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),

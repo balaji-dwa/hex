@@ -830,14 +830,20 @@ fn flush(rt: &mut Runtime<Ui>) {
 /// pulsing dot of something live, Output's turning spark, or the
 /// shortcut explainer's looping demo, and under Reduce Motion, which stills
 /// them all, no scene asks for another frame.
-#[test]
-fn every_scene_stops_asking_for_frames() {
+fn check_scenes_stop_asking_for_frames(shard: usize, shards: usize) {
     const FRAME: f64 = 1.0 / 60.0;
     let wants_frame =
         |rt: &mut Runtime<Ui>| rt.frame(FRAME) || rt.has_pending_input() || rt.live_pending();
     let mut moving = Vec::new();
     let mut drawing = Vec::new();
-    for (scene, _) in SCENES.iter().filter(|(name, _)| *name != "live") {
+    for (index, (scene, _)) in SCENES
+        .iter()
+        .filter(|(name, _)| *name != "live")
+        .enumerate()
+    {
+        if index % shards != shard {
+            continue;
+        }
         let mut rt = runtime(scene, true, PANE_SIZE);
         for _ in 0..150 {
             rt.frame(1.0 / 30.0);
@@ -864,6 +870,26 @@ fn every_scene_stops_asking_for_frames() {
         drawing.is_empty(),
         "still asking for frames under Reduce Motion: {drawing:?}"
     );
+}
+
+#[test]
+fn every_scene_stops_asking_for_frames_part_0() {
+    check_scenes_stop_asking_for_frames(0, 4);
+}
+
+#[test]
+fn every_scene_stops_asking_for_frames_part_1() {
+    check_scenes_stop_asking_for_frames(1, 4);
+}
+
+#[test]
+fn every_scene_stops_asking_for_frames_part_2() {
+    check_scenes_stop_asking_for_frames(2, 4);
+}
+
+#[test]
+fn every_scene_stops_asking_for_frames_part_3() {
+    check_scenes_stop_asking_for_frames(3, 4);
 }
 
 #[test]
@@ -4563,6 +4589,8 @@ fn goldens() {
             // the toast of the file running with its progress.
             "drop-hover",
             "drop-running",
+            // General's Agent setup sheet, an agent in each state.
+            "mac-settings-agent-setup",
         ] {
             check_golden(scene, dark, PANE_SIZE);
         }
@@ -4571,6 +4599,8 @@ fn goldens() {
     check_golden("menus", false, GOLDEN_SIZE);
     // A list longer than the window fades at its scrolling edge (#840).
     check_golden("language-menu", false, GOLDEN_SIZE);
+    // Labs › Only my languages: General's Your languages row and its menu.
+    check_golden("auto-languages-menu", false, GOLDEN_SIZE);
     check_golden("modes-opencode-not-running", false, PANE_SIZE);
     check_golden("output-trust", false, PANE_SIZE);
     check_golden("picker-custom-models", false, PANE_SIZE);
@@ -4583,6 +4613,7 @@ fn goldens() {
 mod application_picker;
 mod drop_transcribe;
 mod meeting_again;
+mod my_languages;
 mod onboarding_check;
 mod panes;
 

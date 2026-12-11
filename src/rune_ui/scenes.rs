@@ -75,6 +75,19 @@ pub(super) const SCENES: &[Scene] = &[
         };
         ui.picker.installed = Some(vec![TranscriptionModelId::Qwen3Asr06B]);
     }),
+    // Labs › Only my languages: Whisper on Auto picks between English and
+    // Spanish; the menu offers the rest of its languages.
+    ("auto-languages", |ui| {
+        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo)
+    }),
+    ("auto-languages-menu", |ui| {
+        auto_languages(ui, TranscriptionModelId::WhisperLargeV3Turbo);
+        ui.open = Some(Menu::Pick("auto-languages"));
+    }),
+    // Parakeet v3 takes no language, so the row says it blocks other alphabets.
+    ("auto-languages-script", |ui| {
+        auto_languages(ui, TranscriptionModelId::ParakeetV3)
+    }),
     ("menus", |ui| {
         *ui = portal_fixture();
         ui.open = Some(Menu::Microphone);
@@ -280,6 +293,17 @@ pub(super) const SCENES: &[Scene] = &[
         output::fixture(ui);
         ui.settings.labs.dictation_style = true;
         ui.settings.labs.dictation_style_choice = crate::app_settings::DictationStyle::Notes;
+        ui.pane = Pane::Output;
+    }),
+    // Parakeet v3 on Auto doesn't say which language it heard:
+    // Clean up what I say's switch shows off and disabled, and a note under
+    // its card says why.
+    ("output-cleanup-blocked", |ui| {
+        *ui = portal_fixture();
+        output::fixture(ui);
+        ui.settings.transcription.model =
+            crate::transcription::models::TranscriptionModelId::ParakeetV3;
+        ui.settings.transcription.language = crate::transcription::models::AUTO_LANGUAGE.into();
         ui.pane = Pane::Output;
     }),
     ("modes", |ui| {
@@ -582,6 +606,53 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-settings-vocabulary-empty", |ui| {
         *ui = mac_fixture();
         vocabulary::fixture(ui, false);
+    }),
+    // General's Control with an agent card once hex is linked and every
+    // agent found has the skill: the label line shows the status.
+    ("mac-settings-agents-ready", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    // The lead prompt just copied.
+    ("mac-settings-agents-copied", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture_copied(
+            agent_card::Fixture::Ready,
+            agent_card::Copied::Prompt(agent_card::Prompt::Teach),
+        );
+    }),
+    // The Agent setup sheet with an agent in each state.
+    ("mac-settings-agent-setup", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Mixed);
+        agent_card::open(ui);
+    }),
+    // The sheet before anything is installed.
+    ("mac-settings-agent-setup-new", |ui| {
+        *ui = mac_fixture();
+        agent_card::open(ui);
+    }),
+    // The sheet with nothing left to do: the header says so.
+    ("mac-settings-agent-setup-ready", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+        agent_card::open(ui);
+    }),
+    // Another program's hex in ~/.local/bin, which PATH doesn't name: the
+    // Command-line tool row says whose and where on its one line.
+    ("mac-settings-agent-setup-foreign", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Foreign);
+        agent_card::open(ui);
+    }),
+    // The sheet's MCP command just copied.
+    ("mac-settings-agent-setup-copied", |ui| {
+        *ui = mac_fixture();
+        ui.agent_card = agent_card::AgentCard::fixture_copied(
+            agent_card::Fixture::Ready,
+            agent_card::Copied::Mcp,
+        );
+        agent_card::open(ui);
     }),
     // Cohere ignores the list: the row and the sheet say so.
     ("vocabulary-unused", |ui| {
@@ -1253,6 +1324,7 @@ pub(super) fn mac_fixture() -> Ui {
         ..Default::default()
     });
     ui.meetings = meetings::MeetingsPane::fixture();
+    ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::New);
     ui
 }
 
@@ -1385,4 +1457,17 @@ fn labs_with_some_on(ui: &mut Ui) {
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
     }
     ui.labs_open = true;
+}
+
+/// General with Labs › Only my languages on, `model` on Auto, and English
+/// and Spanish chosen.
+fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
+    *ui = portal_fixture();
+    ui.settings.labs.only_my_languages = true;
+    ui.settings.labs.auto_languages = vec!["en".into(), "es".into()];
+    ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
+        model,
+        language: crate::transcription::models::AUTO_LANGUAGE.into(),
+    };
+    ui.picker.installed = Some(vec![model]);
 }

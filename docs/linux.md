@@ -32,6 +32,21 @@ elsewhere (KDE, GNOME). Shortcuts are general: the desktop's GlobalShortcuts por
 your desktop's own keybindings running `hex` commands (see
 [Shortcuts](#shortcuts)).
 
+With **Labs › Compositor shortcuts** on (`labs.compositor_shortcuts`, off by
+default), a Wayland compositor that advertises `xx_hotkey_manager_v1`
+(wayland-protocols' experimental `xx-hotkey-v1`; Hyprland 0.57 and newer)
+binds the shortcuts instead of the portal: Hex asks for exactly the keys
+Settings records, each as an unshifted keysym plus the modifiers, and the
+compositor answers `bound` or `denied` and then sends presses and releases.
+Settings shows a bound key as granted and a denied or revoked one as not
+granted; the compositor's reason goes to the log. The bindings live only as
+long as the listener's own Wayland connection, so stopping Hex releases every
+key and nothing is written to the compositor's config. Escape and mouse
+buttons stay unbound, as on the portal. Without the protocol, or with the lab
+off, the portal path above runs unchanged. Settings › Labs lists the card only
+where the compositor offers the protocol (or while it is on). The `xx-`
+namespace is experimental and will likely be renamed when it is stabilised.
+
 With **Labs › Live typing** on (`labs.live_typing`, off by default), a hotkey
 dictation's provisional words are an underlined input-method preedit in the
 focused text field and the final text is committed through
@@ -489,8 +504,11 @@ AirPods stem media and noise-control gestures intact and capturing pre-press
 words from AirPods' hardware ring buffer on shortcut press. **System default**
 uses connected AirPods unless an external USB or FireWire microphone is the
 system default, and General › **Microphone** also lists `<Name> (AirPods Direct)`
-for explicit selection. Turning the lab off closes every socket and background
-worker immediately.
+for explicit selection. If the AirPods refuse, cancel, or time out a microphone
+start on every retry, Hex fails that start and routes dictation to the regular
+PipeWire input for the next two minutes (or until the AirPods reconnect), so
+dictation keeps working over the hands-free profile instead of failing every
+take. Turning the lab off closes every socket and background worker immediately.
 
 ## Shortcuts
 
@@ -666,7 +684,9 @@ without the window open: a Rune overlay that is a layer-shell surface on
 Wayland and an override-redirect window on X11. On a Wayland compositor without
 layer-shell (GNOME), only the pill opens on XWayland, as that X11 window with an
 empty input shape on the primary monitor; the rest of Hex, including the window
-and portal shortcuts, stays on Wayland. It needs the window's event
+and portal shortcuts, stays on Wayland. With layer-shell the compositor places
+the pill on the focused monitor at each recording's start; on X11 it opens on
+the monitor under the pointer and follows it. It needs the window's event
 loop, so it is unavailable when the window cannot start (no display or GPU)
 and in `hex dictate`. **Recording indicator** places it at the top or bottom of the
 screen, or turns it off.

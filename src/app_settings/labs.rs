@@ -114,6 +114,10 @@ pub struct LabsSettings {
     /// Provisional words in the focused text field as a Wayland input-method
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
+    /// On Wayland, shortcuts bind through the compositor's `xx-hotkey-v1`
+    /// protocol where it offers it, else the shortcuts portal (Linux; Labs ›
+    /// Compositor shortcuts).
+    pub compositor_shortcuts: bool,
     /// The mode's OpenCode rewrite reads the text around the cursor as
     /// context (macOS); password fields are never read.
     pub cursor_context: bool,
@@ -255,6 +259,9 @@ pub struct LabsSettings {
     /// as a file on the clipboard; it stores no audio itself.
     pub copy_dictation_audio: bool,
     pub hide_menu_bar_icon: bool,
+    /// A manual launch leaves the window closed even with the Dock icon
+    /// shown; the menu bar icon opens it (Labs > Start in the menu bar).
+    pub start_in_menu_bar: bool,
     /// A Caps Lock press starts and stops dictation, and its light follows
     /// Hex's recording and processing (macOS).
     pub caps_lock_dictation: bool,
@@ -353,6 +360,10 @@ pub struct LabsSettings {
     /// language, keeping the old transcript (every OS; Labs › Transcribe
     /// meetings again).
     pub meeting_retranscribe: bool,
+    /// Cluster remote speakers by voice in meeting transcripts and imported
+    /// audio as Speaker 1, Speaker 2, and so on, using ephemeral in-RAM
+    /// embeddings that never touch disk (every OS; Labs › Speaker diarization).
+    pub speaker_diarization: bool,
     /// A meeting's computer audio records one app or one output device
     /// instead of every output (every OS; Labs › Choose meeting audio).
     pub meeting_audio_source: bool,
@@ -405,6 +416,13 @@ pub struct LabsSettings {
     /// another way take their Vocabulary spelling (Labs › Sound-alike
     /// vocabulary).
     pub sound_alike_vocabulary: bool,
+    /// Auto picks only among `auto_languages` on a model that can be
+    /// limited (Labs › Only my languages).
+    pub only_my_languages: bool,
+    /// The languages Labs › Only my languages limits Auto to, as language
+    /// codes, for every model; each model reads the ones it supports, and
+    /// none of them leaves Auto as it was.
+    pub auto_languages: Vec<String>,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -650,6 +668,7 @@ impl Default for LabsSettings {
             live_text: false,
             faster_live_text: false,
             live_typing: false,
+            compositor_shortcuts: false,
             cursor_context: false,
             mouse_shortcuts: false,
             cancel_any_mode: false,
@@ -702,6 +721,7 @@ impl Default for LabsSettings {
             keep_recordings: false,
             copy_dictation_audio: false,
             hide_menu_bar_icon: false,
+            start_in_menu_bar: false,
             caps_lock_dictation: false,
             caps_lock_light: CapsLockLight::Steady,
             middle_mouse_dictation: false,
@@ -728,6 +748,8 @@ impl Default for LabsSettings {
             vocabulary_menu: false,
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
+            only_my_languages: false,
+            auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,
@@ -773,6 +795,7 @@ impl Default for LabsSettings {
             meeting_lifecycle_events: false,
             meeting_tags: false,
             meeting_retranscribe: false,
+            speaker_diarization: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,

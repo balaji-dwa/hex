@@ -119,9 +119,25 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             tr("Adds a space between Chinese characters and English words or numbers"),
         );
     }
+    if super::general::my_languages::shown(ui) {
+        add(
+            g,
+            "auto-languages",
+            false,
+            tr("Your languages"),
+            tr("Auto only picks from these"),
+        );
+    }
     add(g, "transcription", false, tr("Speech model"), "");
     add(g, "vocabulary", false, tr("Vocabulary"), "");
     add(g, "microphone", false, tr("Microphone"), "");
+    add(
+        g,
+        crate::rune_ui::agent_card::Prompt::ALL[0].key(),
+        false,
+        tr("Control with an agent"),
+        tr("Copies a prompt for your agent"),
+    );
     add(
         g,
         "microphone-mode",

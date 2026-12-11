@@ -38,9 +38,9 @@ mod typing_speed;
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
-pub(crate) use dictation_defaults::{any_detect_configured, any_english_configured};
+pub(crate) use dictation_defaults::clean_up_may_run;
 pub use dictation_defaults::{
-    clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
+    clean_up_may_run_now, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
 };
 pub use dictation_processing::{
     DictationMode, DictationPostProcessing, DictationProcessingSettings,
@@ -57,8 +57,8 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_annotate_hotkey,
-    screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
+    RecordingCodec, RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings,
+    screenshot_annotate_hotkey, screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
