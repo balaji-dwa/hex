@@ -972,7 +972,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.slippy_hud",
         Kind::Bool,
-        "Labs: tap Option+Fn to open Slippy HUD, hold to peek (macOS dev builds)",
+        "Labs: tap Option+Fn to open your single-conversation Slippy HUD, hold to peek (macOS dev builds)",
     ),
     key(
         "labs.team_auth",

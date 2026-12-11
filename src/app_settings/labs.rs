@@ -467,7 +467,7 @@ pub struct LabsSettings {
     /// production `https://hex.theslipstreamadvisors.com`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub team_auth_origin: String,
-    /// Slippy HUD on Option+Fn (macOS Dev lab).
+    /// Slippy HUD on Option+Fn (single-conversation persistent Slippy Tasks mode, macOS Dev lab).
     #[serde(alias = "fn_slippy")]
     pub slippy_hud: bool,
     /// "While dictating" applies only while the default output is speakers;

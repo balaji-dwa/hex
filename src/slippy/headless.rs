@@ -178,6 +178,7 @@ fn fetch_detail_direct(handle: &Handle, ts: &str) -> Result<Detail, Error> {
         auth: &handle.shared.auth,
         member: &handle.shared.member,
         cancel: &handle.shared.cancelled,
+        tasks_mode: handle.shared.tasks_mode,
     };
     let result = client.detail(ts);
     if result == Err(Error::Auth(AuthError::Refresh)) {
@@ -227,6 +228,7 @@ pub(super) fn list_with(handle: &Handle, limit: u8) -> Result<Vec<Task>, Control
         auth: &handle.shared.auth,
         member: &handle.shared.member,
         cancel: &handle.shared.cancelled,
+        tasks_mode: handle.shared.tasks_mode,
     };
     let listed = client.list(0, limit);
     if matches!(listed, Err(Error::Auth(AuthError::Refresh))) {

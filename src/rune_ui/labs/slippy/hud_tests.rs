@@ -149,6 +149,82 @@ fn dock_insets_push_thread_right_of_left_dock_and_composer_above_bottom_dock() {
 }
 
 #[test]
+fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_composer() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        hud,
+        |hud, cx| hud_view::view(hud, cx, |hud| hud),
+        SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.on_key = Some(SlippyHud::key);
+    rt.settle_all();
+    rt.frame(0.0);
+
+    // Exactly one right-anchored glass panel; left and center stay click-through.
+    let regions = rt.hit_regions();
+    assert_eq!(regions.len(), 1, "regions={regions:?}");
+    let [left, _top, right, _bottom] = regions[0];
+    assert!(
+        left > SIZE.0 / 2.0,
+        "panel should sit strictly on the right side: left={left}, right={right}"
+    );
+    assert!(rt.find("slippy-hud-thread").is_some());
+    assert!(rt.find("slippy-hud-chats").is_none());
+    assert!(rt.find("new").is_none());
+    assert!(rt.find("close").is_some());
+    assert!(rt.find(COMPOSER).is_some());
+
+    // Cmd+N must stay on the single conversation rather than toggling new_request.
+    press(
+        &mut rt,
+        Key::Command('n'),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    assert!(!rt.state.new_request);
+}
+
+#[test]
+fn single_conversation_tasks_peek_sits_on_the_right_and_opens_on_click() {
+    let mut hud = fixture(true);
+    hud.single_conversation = true;
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        hud,
+        |hud, cx| hud_view::view(hud, cx, |hud| hud),
+        SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let regions = rt.hit_regions();
+    assert_eq!(regions.len(), 1, "regions={regions:?}");
+    assert!(regions[0][0] > SIZE.0 / 2.0);
+    assert!(rt.find("slippy-hud-chats").is_none());
+
+    let (x, y) = rt.find("slippy-hud-thread").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert!(rt.find(COMPOSER).is_some());
+}
+
+#[test]
 fn slippy_hud_goldens() {
     let Ok(gpu) = Gpu::try_new(Gpu::instance(), None) else {
         assert!(

@@ -503,6 +503,18 @@ mod tests {
     }
 
     #[test]
+    fn slippy_tasks_folds_directly_into_slippy_hud_option_fn_lab() {
+        let mut settings = crate::app_settings::AppSettings {
+            labs: serde_json::from_str(r#"{"slippy_tasks": true}"#).unwrap(),
+            ..Default::default()
+        };
+        assert!(!slippy_tasks(&settings));
+        let feature = crate::labs::Feature::SlippyHud;
+        feature.set(&mut settings, true);
+        assert_eq!(slippy_tasks(&settings), cfg!(target_os = "macos"));
+    }
+
+    #[test]
     fn graduated_features_answer_by_name() {
         let error = resolve("meetings", |_| true).unwrap_err().to_string();
         assert!(error.contains("graduated"), "{error}");

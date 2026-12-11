@@ -17,7 +17,7 @@ const CHAT_LIST_W: f32 = 276.0;
 const COMPOSER_W: f32 = 468.0;
 const SCROLL_MAX_H: f32 = 380.0;
 
-type HudState<S> = fn(&mut S) -> &mut SlippyHud;
+pub(super) type HudState<S> = fn(&mut S) -> &mut SlippyHud;
 
 pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<S>) -> El {
     let dark = cx.system_dark();
@@ -34,6 +34,9 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if hud.mode == HudMode::Hidden {
         return root;
+    }
+    if hud.single_conversation {
+        return super::hud_tasks_view::view(hud, p, dark, root, state);
     }
     let interactive = hud.mode == HudMode::Interactive;
     let left = if interactive {
@@ -100,7 +103,7 @@ fn glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
         .hit()
 }
 
-fn divider(p: Paint, dark: bool) -> El {
+pub(super) fn divider(p: Paint, dark: bool) -> El {
     el().w_full()
         .h(p.hair)
         .fill(p.text().alpha(if dark { 0.08 } else { 0.07 }))
@@ -149,7 +152,7 @@ fn status_color(p: Paint, status: Status, unread: bool) -> Option<Color> {
     }
 }
 
-fn age_for(hud: &SlippyHud, updated_at: u64) -> String {
+pub(super) fn age_for(hud: &SlippyHud, updated_at: u64) -> String {
     let raw = if hud.fixture {
         event_age_at(updated_at, FIXTURE_NOW)
     } else {
@@ -651,7 +654,7 @@ fn composer<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
         }))
 }
 
-fn action_icon<S: 'static>(
+pub(super) fn action_icon<S: 'static>(
     p: Paint,
     key: &str,
     icon: &'static rune::Icon,
