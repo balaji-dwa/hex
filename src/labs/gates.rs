@@ -39,12 +39,12 @@ pub(crate) fn slippy_hud_enabled() -> bool {
 
 #[cfg(test)]
 pub(crate) fn slippy_tasks(settings: &AppSettings) -> bool {
-    Feature::SlippyTasks.enabled_under(settings, crate::policy::Policy::current())
+    slippy_hud(settings)
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn slippy_tasks_enabled() -> bool {
-    feature_on(Feature::SlippyTasks)
+    feature_on(Feature::SlippyHud)
 }
 
 #[cfg(not(any(target_os = "macos", test)))]

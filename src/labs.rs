@@ -503,18 +503,15 @@ mod tests {
     }
 
     #[test]
-    fn slippy_tasks_settings_default_off_and_require_a_dev_macos_build() {
+    fn slippy_tasks_folds_directly_into_slippy_hud_option_fn_lab() {
         let mut settings = crate::app_settings::AppSettings {
-            labs: serde_json::from_str("{}").unwrap(),
+            labs: serde_json::from_str(r#"{"slippy_tasks": true}"#).unwrap(),
             ..Default::default()
         };
         assert!(!slippy_tasks(&settings));
-        let feature = crate::labs::Feature::SlippyTasks;
+        let feature = crate::labs::Feature::SlippyHud;
         feature.set(&mut settings, true);
         assert_eq!(slippy_tasks(&settings), cfg!(target_os = "macos"));
-        assert!(!feature.audience().reaches(false));
-        assert!(feature.audience().reaches(true));
-        assert_eq!(feature.oses(), &[crate::labs::Os::Macos]);
     }
 
     #[test]
