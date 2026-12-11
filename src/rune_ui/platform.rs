@@ -86,6 +86,9 @@ pub(super) struct Capabilities {
     /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
     /// dictation capture without switching A2DP into hands-free call audio.
     pub(super) airpods_direct_capture: bool,
+    /// Hex links its own `hex` onto PATH: General's Control with an agent
+    /// installs the link and its sheet has a Command-line tool row (macOS).
+    pub(super) cli_link: bool,
 }
 
 impl Capabilities {
@@ -111,6 +114,7 @@ impl Capabilities {
         meeting_speaker_names: false,
         meeting_import: false,
         airpods_direct_capture: true,
+        cli_link: false,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -135,6 +139,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: true,
         airpods_direct_capture: false,
+        cli_link: true,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -159,6 +164,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: false,
         airpods_direct_capture: false,
+        cli_link: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -360,6 +366,9 @@ pub(super) struct PlatformState {
     /// typing can't work here (GNOME, KDE): its card says so. Fixtures keep
     /// it false.
     pub(super) live_typing_unsupported: bool,
+    /// This Wayland compositor offers `xx-hotkey-v1`, so Labs › Compositor
+    /// shortcuts can bind there (Hyprland 0.57+). Fixtures keep it false.
+    pub(super) compositor_hotkeys: bool,
     /// A scene's state: [`Self::setup_status`] reports `permissions` on
     /// every OS rather than asking this computer.
     preview: bool,
@@ -470,6 +479,7 @@ impl PlatformState {
             paste: None,
             clipboard_unrestorable: false,
             live_typing_unsupported: false,
+            compositor_hotkeys: false,
             preview: false,
             developer: false,
             accessibility_renamed: false,
@@ -1019,12 +1029,18 @@ const DIFFERENCES: &[(&str, Difference)] = &[
             "direct userspace Bluetooth L2CAP/DoAP capture uses Linux AF_BLUETOOTH sockets and BlueZ; macOS negotiates high-quality AirPods capture in CoreAudio",
         ),
     ),
+    (
+        "cli_link",
+        Difference::OsPattern(
+            "hex stays inside Hex.app on macOS; the Linux and Windows installers put it on PATH",
+        ),
+    ),
 ];
 
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 20] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 21] {
         let Self {
             os: _,
             meetings,
@@ -1047,6 +1063,7 @@ impl Capabilities {
             meeting_speaker_names,
             meeting_import,
             airpods_direct_capture,
+            cli_link,
         } = self;
         [
             ("meetings", meetings),
@@ -1069,6 +1086,7 @@ impl Capabilities {
             ("meeting_speaker_names", meeting_speaker_names),
             ("meeting_import", meeting_import),
             ("airpods_direct_capture", airpods_direct_capture),
+            ("cli_link", cli_link),
         ]
     }
 }

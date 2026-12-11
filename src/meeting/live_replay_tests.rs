@@ -169,7 +169,7 @@ fn meeting_live_replay() {
         Box::new(move |model, samples| {
             model
                 .activate(&selection)
-                .and_then(|model| model.transcribe(samples))
+                .and_then(|model| model.transcribe_with_language(samples))
                 .map_err(|error| error.to_string())
         })
     };
@@ -265,6 +265,7 @@ fn meeting_live_replay() {
         transcript_language: None,
         imported: false,
         speakers: Default::default(),
+        diarizer_version: None,
         warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();

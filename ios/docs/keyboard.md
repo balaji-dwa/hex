@@ -139,6 +139,18 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+  Words the same letters spell with and without an apostrophe ("its" and "it's", "id" and
+  "I'd", "were" and "we're", "well" and "we'll") are the exception: you mean each in some
+  sentence, so a fix, undo or keep between them only leans the choice the words around
+  them make, by ln((times you ended with the apostrophe + 1) / (times without + 1)) nats,
+  at most 4 (`TypingLearning.apostropheLean`), and a keep holds for the session but never
+  joins your own words. Twenty "its" to "it's" fixes lean about 3 nats: "Its fine" and
+  "what its learned" become "it's" while "wagged its tail" and "on its way" stay. Dax's
+  Typing insights listed "its → it's 20×" while "its" never changed, as a real word only
+  ever got the fix as a suggestion and one undo blocked it everywhere. A lean of 1 nat or
+  more also lets the words' costs decide without a word pair the typing model knows. Only
+  "its" is leaned toward "it's": an "it's" autocorrect made is taken back on the next word
+  alone ("it's tail").
   Typing insights lists the words you fix most so any pair can be edited or
   removed on its own without erasing everything.
 - **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
@@ -346,9 +358,10 @@ so deliberate abbreviations stay literal while off-centre slips and strong bigra
 An ambiguous shifted neighbour of `I` waits for the following word's Space. The real-word
 margin stays at seven nats except for a lowercase, spatially ambiguous substitution backed
 by a strong explicit bigram, where it is 5.5 nats.
-Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.validb` (525,084 words,
-1,277,076 bytes, packed from the original 8.29 MB `pl.valid`), built from NKJP's n-grams, ParlaMint and
-PoliMorf (Settings › Acknowledgements). Its letters are held on their base keys, so the model
+Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.validb` (525,089 words,
+1,276,987 bytes, packed from the original 8.29 MB `pl.valid`), built from NKJP's n-grams, ParlaMint and
+PoliMorf (Settings › Acknowledgements), plus everyday words the corpus never writes ("postować",
+"postuje"), which `scripts/add-polish-valid-words.py` unions in and repacks. Its letters are held on their base keys, so the model
 puts them back ("zolw" -> "żółw", "wiem ze" -> "wiem że"). iOS's own Polish dictionary is no
 use without Apple's word data (it takes any letters for a word), and the list replaces it. On
 the held-out Polish replay (`scripts/typing-gate.py run … pl`): 85.98% fewer word errors than
@@ -1162,7 +1175,8 @@ changes: everything else treats the field as text (`KeyboardFieldKind.takesWords
 autocorrect, swipe typing, suggestions, smart punctuation, the emoji key and emoji
 shortcodes, Learn how I type and Adaptive touch work as the field's own traits allow, as
 they did before, and the Paste and Code chips read the field's content type as everywhere
-else. Holding the `.` offers `.` and `…` (the symbol pages' list); Apple's offers
+else. Holding the `.` offers `.` and `…` (the symbol pages' list), and with Settings ›
+Labs › Punctuation on the period key `!` and `?` too; Apple's offers
 `.us .edu .com .net .org` there and in email fields, which Hex doesn't yet. Unit tests
 (`KeyboardLayoutTests`, `FullKeyboardEngineTests`, `ShiftStateMachineTests`) and simulator
 screenshots beside Apple's in Safari; no physical iPhone run checks it.
@@ -1221,6 +1235,22 @@ search field (each keeps its own `.`, so there is never a second one), an iPad, 
 punctuation puts both on row 1 are unchanged. Off, every layout is key for key the one it
 was. Unit tests only (`KeyboardLayoutTests`, `FullKeyboardEngineTests`): no CI compiles the
 iOS targets, and no physical iPhone run checks it.
+
+## Punctuation on the period key (full keyboard, iPhone, Settings › Labs)
+
+Off by default (`experiments.periodPunctuation`, App Group). With it on, holding the letters
+page's period offers `!` and `?` after the key's own `.` and `…`: the list SwiftKey shows
+there, and what Android's period already holds (`LetterFeedback.periodHolds`, which also
+lists `(`, `)`, `#`, `,`, `-`, `:`, `@`, `'`, `/`, `;`, `·`, `_`, `&`, `%`,
+`"` and `+`). The callout still opens on `.` under the finger, so a still hold and release
+types a period; sliding left or right picks `…` or one of the two. Apple's arrangement for
+`. …` no longer fits the four, so they open as one row from the key toward the keyboard's
+middle. The key is whichever period the letters page draws: the one beside the space bar with
+Comma and period keys on, the web search field's own, or English Dvorak's on row 1 while
+Dvorak punctuation is on. The 123 and #+= pages keep their own lists (`?` and `!` have keys
+of their own there), and so does every letter. Off, every key holds exactly what it held.
+Unit tests only (`KeyboardLayoutTests`, `FullKeyboardEngineTests`): no CI compiles the iOS
+targets, and no physical iPhone run checks it.
 
 ## Numbers on row 1 (full keyboard, iPhone, Settings › Labs)
 

@@ -15,6 +15,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::LiveTyping => "lab-live-typing",
+        Feature::CompositorShortcuts => "lab-compositor-shortcuts",
         Feature::TerminalPaste => "lab-terminal-paste",
         Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
         Feature::ModelSwitchShortcut => "lab-model-switch-shortcut",
@@ -62,6 +63,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::KeepCancelledWords => "lab-keep-cancelled-words",
         Feature::Appearance => "lab-appearance",
         Feature::HideMenuBarIcon => "lab-hide-menu-bar-icon",
+        Feature::StartInMenuBar => "lab-start-in-menu-bar",
         Feature::PauseMenu => "lab-pause-menu",
         Feature::CalendarMenu => "lab-calendar-menu",
         Feature::CapsLockDictation => "lab-caps-lock-dictation",
@@ -128,8 +130,10 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
         Feature::MeetingTags => "lab-meeting-tags",
         Feature::MeetingRetranscribe => "lab-meeting-retranscribe",
+        Feature::SpeakerDiarization => "lab-speaker-diarization",
         Feature::HorizonTyping => "lab-horizon-typing",
         Feature::VocabularySpellings => "lab-vocabulary-spellings",
         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",
+        Feature::OnlyMyLanguages => "lab-only-my-languages",
     }
 }

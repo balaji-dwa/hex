@@ -561,6 +561,17 @@
       "title": "Hide menu bar icon"
     },
     {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "start-in-menu-bar",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Hex starts with its window closed and opens it only from the menu bar icon, even with the Dock icon shown",
+      "title": "Start in the menu bar"
+    },
+    {
       "added": "2026-11-03",
       "group": "output",
       "groupTitle": "Output",
@@ -1241,6 +1252,43 @@
       ],
       "summary": "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes",
       "title": "History actions"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "speaker-diarization",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device",
+      "title": "Speaker diarization"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "compositor-shortcuts",
+      "oses": [
+        "linux"
+      ],
+      "summary": "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit",
+      "title": "Compositor shortcuts"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "only-my-languages",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
+      "title": "Only my languages"
     }
   ]
 }

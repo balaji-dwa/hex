@@ -269,13 +269,20 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "screenshots.frame_rate",
         Kind::NumberChoice(&["30", "60"]),
-        "Labs: a screen recording's frames a second; 30 by default (macOS)",
+        "Labs: a screen recording's frames a second; 60 by default (macOS)",
     ),
     key(
         "screenshots.quality",
         Kind::Choice(&["high", "medium", "low"]),
         "Labs: how much detail a screen recording keeps; high (the default) keeps small \
          text crisp (macOS)",
+    ),
+    key(
+        "screenshots.record_codec",
+        Kind::Choice(&["h264", "hevc"]),
+        "Labs: what a screen recording is encoded as: h264 (the default) plays in every \
+         browser and chat app, at up to 4K; hevc is smaller and keeps a 5K display's pixels \
+         (macOS)",
     ),
     key(
         "screenshots.export_size",
@@ -392,6 +399,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: live words with a shorter lookahead, so they appear sooner at a little more GPU work",
     ),
     key(
+        "labs.compositor_shortcuts",
+        Kind::Bool,
+        "Labs: on Wayland, shortcuts bind through the compositor's xx-hotkey-v1 protocol where it offers it (Hyprland 0.57 and newer), else the shortcuts portal (Linux)",
+    ),
+    key(
         "labs.live_typing",
         Kind::Bool,
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
@@ -427,6 +439,18 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: after a whole-clip run, names and split compounds a transcript spelled another way \
          that sounds the same take their Vocabulary spelling",
+    ),
+    key(
+        "labs.only_my_languages",
+        Kind::Bool,
+        "Labs: with Language on Auto, a dictation is transcribed only in the languages \
+         labs.auto_languages lists that the model knows",
+    ),
+    key(
+        "labs.auto_languages",
+        Kind::Json,
+        "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
+         of language codes (en,es); empty leaves Auto as it is",
     ),
     key(
         "labs.vocabulary_menu",
@@ -700,6 +724,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.hide_menu_bar_icon",
         Kind::Bool,
         "Labs: hide Hex's menu bar icon while nothing records; shortcuts keep working, and opening Hex again from Finder or Spotlight shows Settings (macOS)",
+    ),
+    key(
+        "labs.start_in_menu_bar",
+        Kind::Bool,
+        "Labs: Hex starts with its window closed and opens it only from the menu bar icon, even          with the Dock icon shown (macOS)",
     ),
     key(
         "labs.caps_lock_dictation",
@@ -1085,6 +1114,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: add and remove your own tags on finished meetings, filter the Recordings list by tag, and write tags to the exported Markdown's YAML frontmatter",
     ),
     key(
+        "labs.speaker_diarization",
+        Kind::Bool,
+        "Labs: tell remote speakers apart by voice in any meeting or imported recording as Speaker 1, Speaker 2, and so on, using ephemeral in-memory voice embeddings that never touch disk",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",
@@ -1374,6 +1408,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.meeting_tags", "meetings"),
     ("labs.meeting_retranscribe", "meetings"),
+    ("labs.speaker_diarization", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
