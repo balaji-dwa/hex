@@ -608,7 +608,7 @@ impl DictationWorker {
         self.submit_paste(PasteKind::LastTranscript)
     }
 
-    #[cfg(any(not(hex_capture), test))]
+    #[cfg(not(hex_capture))]
     fn submit_paste(&self, kind: PasteKind) -> Result<(), &'static str> {
         self.enqueue_paste(kind, |ticket| OutputJob::Paste { ticket, kind })
     }

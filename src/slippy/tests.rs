@@ -22,6 +22,8 @@ use crate::team_auth::{AuthError, Client as AuthClient, test_client};
 const TS: &str = "991795815721.000001";
 pub(super) const MEMBER: &str = "member-sub";
 
+type MultipartFile = (String, String, Vec<u8>);
+
 #[derive(Clone, Debug)]
 pub(super) struct Request {
     pub(super) method: String,
@@ -44,7 +46,7 @@ impl Request {
 
     /// Parses a `multipart/form-data` body into `(fields, files)` where each
     /// file entry is `(filename, content_type, raw_bytes)`.
-    fn multipart(&self) -> (HashMap<String, String>, Vec<(String, String, Vec<u8>)>) {
+    fn multipart(&self) -> (HashMap<String, String>, Vec<MultipartFile>) {
         let ct = &self.headers["content-type"];
         let boundary = ct
             .strip_prefix("multipart/form-data; boundary=")

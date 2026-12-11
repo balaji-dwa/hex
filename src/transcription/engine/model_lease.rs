@@ -31,10 +31,3 @@ pub(crate) fn wait_for_dictation_transcription(budget: Duration) -> bool {
     }
     !crate::desktop::process_exit::quitting()
 }
-
-#[cfg(test)]
-impl TranscriptionEngine {
-    pub(crate) fn set_dictating(&self, busy: bool) {
-        self.dictating.store(busy, Ordering::Release);
-    }
-}
