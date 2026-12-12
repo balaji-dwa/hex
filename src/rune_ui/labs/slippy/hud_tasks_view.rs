@@ -1,5 +1,5 @@
 use rune::{
-    Color, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, TextEdit, col, el, row, text,
+    Color, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, TextEdit, Tx, col, el, row, text,
     text_input,
 };
 use rune_kit::ScrollBar;
@@ -666,7 +666,7 @@ fn composer_tray<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudSt
         send_btn = send_btn
             .hover(slate_hover())
             .cursor(rune::Cursor::Pointer)
-            .on_press_tx(move |model, tx| state(model).send(tx));
+            .on_press(move |model: &mut S, tx: &mut Tx| state(model).send(tx));
     } else {
         send_btn = send_btn.disabled(true);
     }
@@ -842,7 +842,7 @@ fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState
         .hover(p.text().alpha(if dark { 0.04 } else { 0.025 }))
         .role("button")
         .label(tr("Open Slippy"))
-        .on_press_tx(move |model, tx| state(model).open(tx))
+        .on_press(move |model: &mut S, tx: &mut Tx| state(model).open(tx))
         .cursor(rune::Cursor::Pointer)
         .child(content)
 }

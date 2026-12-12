@@ -360,7 +360,7 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
             Button::new(pressed_label(s, Pressed::Slippy, tr("Slippy")))
                 .variant(ButtonVariant::Ghost)
                 .help(tr("Sends this image and transcript to Slippy"))
-                .on_press_tx(|s: &mut Editor, tx| s.deliver(Out::Slippy, tx)),
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(Out::Slippy, tx)),
         )
     }))
     .child(push(

@@ -43,25 +43,21 @@ enum Phase {
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     crate::slippy::notify::install();
     let overlay = app.overlay(
-        OverlaySpec {
-            name: "Hex Slippy dictation",
-            size: (380.0, 52.0),
-            edge: ScreenEdge::Top,
-            margin: 44.0,
-            align: rune::Align::Center,
-            inset: 0.0,
-            interactive: true,
-            view,
-        }
-        .options(OverlayOptions {
-            display: DisplayTarget::UnderPointer,
-            keys: KeyPolicy::None,
-            input: OverlayInput::Regions,
-            ..Default::default()
-        })
-        .macos_level(3)
-        .poll(poll)
-        .release_gpu_when_hidden(),
+        OverlaySpec::new("Hex Slippy dictation", (380.0, 52.0), view)
+            .edge(ScreenEdge::Top)
+            .margin(44.0)
+            .align(rune::Align::Center)
+            .inset(0.0)
+            .interactive(true)
+            .options(OverlayOptions {
+                display: DisplayTarget::UnderPointer,
+                keys: KeyPolicy::None,
+                input: OverlayInput::Regions,
+                ..Default::default()
+            })
+            .macos_level(3)
+            .poll(poll)
+            .release_gpu_when_hidden(),
         Pill::default(),
     );
     let _ = OVERLAY.set(overlay);
@@ -230,7 +226,7 @@ fn view(state: &Pill, cx: &mut Cx<Pill>) -> El {
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Small)
             .help(tr(TRANSCRIPT))
-            .on_press_tx(Pill::send)
+            .on_press(Pill::send)
             .build(p.k)
             .key("slippy-pill-send"),
         Phase::Sending(_) => text(tr(SENDING))

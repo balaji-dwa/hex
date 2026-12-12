@@ -40,7 +40,7 @@ pub(super) fn icon_action(
         .label(label)
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .on_press_tx(press)
+        .on_press(press)
         .build(p.k)
         .key(key)
 }
@@ -139,7 +139,7 @@ pub(super) fn check_row(
         .border(p.hair, row_border)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press_tx(press)
+        .on_press(press)
         .child(box_el)
         .child(txt);
     p.k.interactive(row_el)
@@ -179,7 +179,7 @@ pub(super) fn textarea_field(
             .on_edit(rune::edit_access(move |state: &mut Planner| {
                 &mut state.fields[index]
             }))
-            .on_change(|state: &mut Planner, tx| state.edited(tx))
+            .on_change(|state: &mut Planner, tx: &mut Tx| state.edited(tx))
             .on_key(move |state: &mut Planner, event, tx| {
                 if event.key == rune::Key::Enter {
                     if event.mods.cmd || event.mods.ctrl {
@@ -345,7 +345,7 @@ fn action_bar(planner: &Planner, index: usize, p: Paint) -> El {
             Button::new("Edit plan")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(|state: &mut Planner, tx| state.edit_plan(tx))
+                .on_press(|state: &mut Planner, tx: &mut Tx| state.edit_plan(tx))
                 .build(p.k)
                 .key("planner-edit"),
         );
@@ -354,7 +354,7 @@ fn action_bar(planner: &Planner, index: usize, p: Paint) -> El {
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(|state: &mut Planner, tx| {
+                .on_press(|state: &mut Planner, tx: &mut Tx| {
                     state.cancel_edit(tx);
                 })
                 .build(p.k)
@@ -365,7 +365,7 @@ fn action_bar(planner: &Planner, index: usize, p: Paint) -> El {
             Button::new("← Back")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(|state: &mut Planner, tx| state.back(tx))
+                .on_press(|state: &mut Planner, tx: &mut Tx| state.back(tx))
                 .build(p.k)
                 .key("planner-back"),
         );
@@ -384,7 +384,7 @@ fn action_bar(planner: &Planner, index: usize, p: Paint) -> El {
             Button::new(primary_label)
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Large)
-                .on_press_tx(|state: &mut Planner, tx| state.advance(tx))
+                .on_press(|state: &mut Planner, tx: &mut Tx| state.advance(tx))
                 .build(p.k)
                 .key("planner-next"),
         )
@@ -541,7 +541,7 @@ pub(super) fn view(planner: &Planner, cx: &mut Cx<Planner>) -> El {
                 Button::new(bypass_label)
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(|state: &mut Planner, tx| {
+                    .on_press(|state: &mut Planner, tx: &mut Tx| {
                         if !state.cancel_edit(tx) {
                             state.dismiss(crate::history::now_ms() / 1_000);
                         }

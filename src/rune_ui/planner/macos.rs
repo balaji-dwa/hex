@@ -119,53 +119,45 @@ pub(crate) struct Driver {
 
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> Driver {
     let panel = app.overlay(
-        OverlaySpec {
-            name: "Hex Planner",
-            size: (980., 760.),
-            edge: ScreenEdge::Top,
-            margin: 0.,
-            align: rune::Align::Center,
-            inset: 0.,
-            interactive: true,
-            view: super::view::view,
-        }
-        .options(OverlayOptions {
-            placement: Some(OverlayPlacement::FullScreen),
-            display: DisplayTarget::UnderPointer,
-            keys: KeyPolicy::OnDemand,
-            input: OverlayInput::All,
-            ..Default::default()
-        })
-        // Above ordinary apps, below system modal/security UI and the menu bar.
-        .macos_level(3)
-        .on_key(super::on_key)
-        .poll(super::poll)
-        .release_gpu_when_hidden(),
+        OverlaySpec::new("Hex Planner", (980., 760.), super::view::view)
+            .edge(ScreenEdge::Top)
+            .margin(0.)
+            .align(rune::Align::Center)
+            .inset(0.)
+            .interactive(true)
+            .options(OverlayOptions {
+                placement: Some(OverlayPlacement::FullScreen),
+                display: DisplayTarget::UnderPointer,
+                keys: KeyPolicy::OnDemand,
+                input: OverlayInput::All,
+                ..Default::default()
+            })
+            // Above ordinary apps, below system modal/security UI and the menu bar.
+            .macos_level(3)
+            .on_key(super::on_key)
+            .poll(super::poll)
+            .release_gpu_when_hidden(),
         Planner::new(Ledger::default(), 0, None),
     );
     let own = panel.clone();
     panel.update(move |state, _| state.panel = Some(own));
     let peek = app.overlay(
-        OverlaySpec {
-            name: "Hex Planner tasks",
-            size: peek::SIZE,
-            edge: ScreenEdge::Top,
-            margin: 44.,
-            align: rune::Align::End,
-            inset: 20.,
-            interactive: true,
-            view: peek::view,
-        }
-        .options(OverlayOptions {
-            display: DisplayTarget::UnderPointer,
-            keys: KeyPolicy::OnDemand,
-            input: OverlayInput::Regions,
-            ..Default::default()
-        })
-        .macos_level(3)
-        .on_key(peek::on_key)
-        .on_focus(peek::on_focus)
-        .release_gpu_when_hidden(),
+        OverlaySpec::new("Hex Planner tasks", peek::SIZE, peek::view)
+            .edge(ScreenEdge::Top)
+            .margin(44.)
+            .align(rune::Align::End)
+            .inset(20.)
+            .interactive(true)
+            .options(OverlayOptions {
+                display: DisplayTarget::UnderPointer,
+                keys: KeyPolicy::OnDemand,
+                input: OverlayInput::Regions,
+                ..Default::default()
+            })
+            .macos_level(3)
+            .on_key(peek::on_key)
+            .on_focus(peek::on_focus)
+            .release_gpu_when_hidden(),
         Peek::default(),
     );
     let panel_for_toggle = panel.clone();

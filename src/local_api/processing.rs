@@ -266,10 +266,24 @@ pub(super) mod tests {
         connection
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        connection.write_all(request.as_bytes()).unwrap();
-        connection.write_all(body).unwrap();
+        let mut payload = Vec::with_capacity(request.len() + body.len());
+        payload.extend_from_slice(request.as_bytes());
+        payload.extend_from_slice(body);
+        if let Err(err) = connection.write_all(&payload)
+            && !matches!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            )
+        {
+            panic!("failed writing local API request: {err}");
+        }
         let mut response = Vec::new();
-        connection.read_to_end(&mut response).unwrap();
+        match connection.read_to_end(&mut response) {
+            Ok(_) => {}
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ConnectionReset && !response.is_empty() => {}
+            Err(err) => panic!("failed reading local API response: {err}"),
+        }
         let response = String::from_utf8(response).unwrap();
         let status = response[9..12].parse().unwrap();
         let body = response.split_once("\r\n\r\n").unwrap().1.to_string();

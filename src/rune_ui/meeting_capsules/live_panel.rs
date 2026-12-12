@@ -55,16 +55,16 @@ pub(super) struct LivePanel {
 static OVERLAY: OnceLock<OverlayHandle<LivePanel>> = OnceLock::new();
 
 pub(super) fn install<S: 'static>(app: &mut rune::App<S>) {
-    let spec = OverlaySpec {
-        name: "Hex live meeting",
-        size: (LIVE_WINDOW_WIDTH, LIVE_WINDOW_HEIGHT),
-        edge: ScreenEdge::Top,
-        margin: BASE_TOP_MARGIN,
-        align: Align::End,
-        inset: WINDOW_MARGIN,
-        interactive: true,
+    let spec = OverlaySpec::new(
+        "Hex live meeting",
+        (LIVE_WINDOW_WIDTH, LIVE_WINDOW_HEIGHT),
         view,
-    }
+    )
+    .edge(ScreenEdge::Top)
+    .margin(BASE_TOP_MARGIN)
+    .align(Align::End)
+    .inset(WINDOW_MARGIN)
+    .interactive(true)
     .options(OverlayOptions {
         keys: KeyPolicy::OnDemand,
         input: OverlayInput::Regions,
