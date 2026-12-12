@@ -137,7 +137,7 @@ fn panel<S: 'static>(
             } else {
                 tr("Open Slippy chats")
             })
-            .on_press_tx(move |model, tx| state(model).open(tx))
+            .on_press(move |model: &mut S, tx: &mut Tx| state(model).open(tx))
             .cursor(rune::Cursor::Pointer)
     }
 }
@@ -560,7 +560,7 @@ fn chat_row<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>, task: &Ta
     row.role("button")
         .label(label)
         .focusable(true)
-        .on_press_tx(move |model, tx| state(model).select(ts.clone(), tx))
+        .on_press(move |model: &mut S, tx: &mut Tx| state(model).select(ts.clone(), tx))
         .cursor(rune::Cursor::Pointer)
 }
 
@@ -622,7 +622,7 @@ fn composer<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
         .control_size(ControlSize::Small)
         .label(send_label)
         .disabled(!hud.can_send())
-        .on_press_tx(move |model, tx| state(model).send(tx))
+        .on_press(move |model: &mut S, tx: &mut Tx| state(model).send(tx))
         .build(p.k)
         .key("slippy-hud-send");
 
@@ -638,7 +638,7 @@ fn composer<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
                         .variant(ButtonVariant::GhostMuted)
                         .control_size(ControlSize::Small)
                         .help("⌘N")
-                        .on_press_tx(move |model, tx| state(model).toggle_new(tx))
+                        .on_press(move |model: &mut S, tx: &mut Tx| state(model).toggle_new(tx))
                         .build(p.k)
                         .key("toggle-new")
                 }))
@@ -665,7 +665,7 @@ pub(super) fn action_icon<S: 'static>(
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label(label)
-        .on_press_tx(press)
+        .on_press(press)
         .build(p.k)
         .key(key)
 }

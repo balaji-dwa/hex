@@ -147,16 +147,14 @@ pub(crate) fn tick() {
 
 pub(super) fn install(app: &mut rune::App<Ui>) {
     let overlay = app.overlay(
-        OverlaySpec {
-            name: "Hex Slippy HUD",
-            size: (980.0, 760.0),
-            edge: ScreenEdge::Top,
-            margin: 0.0,
-            align: Align::Center,
-            inset: 0.0,
-            interactive: true,
-            view: |hud, cx| hud_view::view(hud, cx, |hud| hud),
-        }
+        OverlaySpec::new("Hex Slippy HUD", (980.0, 760.0), |hud, cx| {
+            hud_view::view(hud, cx, |hud| hud)
+        })
+        .edge(ScreenEdge::Top)
+        .margin(0.0)
+        .align(Align::Center)
+        .inset(0.0)
+        .interactive(true)
         .options(OverlayOptions {
             placement: Some(OverlayPlacement::FullScreen),
             display: DisplayTarget::UnderPointer,

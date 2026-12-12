@@ -1513,6 +1513,36 @@ impl Handle {
 }
 
 #[cfg(test)]
+impl Worker {
+    pub(super) fn start_with_telemetry(
+        auth: AuthClient,
+        member: &str,
+        pane: bool,
+        wake: Wake,
+        telemetry: Emitter,
+    ) -> std::io::Result<Self> {
+        Self::spawn_worker(auth, member, pane, false, wake, telemetry)
+    }
+
+    /// Stops the worker as sign-out does and waits for its thread.
+    pub(super) fn stop_and_join(self) {
+        self.handle.shared.cancelled.store(true, Ordering::Release);
+        let _ = self.handle.commands.send(Command::Stop);
+        self.thread.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn stopping() -> bool {
+    let service = SERVICE.lock().unwrap();
+    service.worker.is_some()
+        || service
+            .stopping
+            .as_ref()
+            .is_some_and(|done| matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1598,34 +1628,4 @@ mod tests {
         }));
         assert!(has_active_tasks(&state));
     }
-}
-
-#[cfg(test)]
-impl Worker {
-    pub(super) fn start_with_telemetry(
-        auth: AuthClient,
-        member: &str,
-        pane: bool,
-        wake: Wake,
-        telemetry: Emitter,
-    ) -> std::io::Result<Self> {
-        Self::spawn_worker(auth, member, pane, false, wake, telemetry)
-    }
-
-    /// Stops the worker as sign-out does and waits for its thread.
-    pub(super) fn stop_and_join(self) {
-        self.handle.shared.cancelled.store(true, Ordering::Release);
-        let _ = self.handle.commands.send(Command::Stop);
-        self.thread.join().unwrap();
-    }
-}
-
-#[cfg(test)]
-pub(super) fn stopping() -> bool {
-    let service = SERVICE.lock().unwrap();
-    service.worker.is_some()
-        || service
-            .stopping
-            .as_ref()
-            .is_some_and(|done| matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)))
 }

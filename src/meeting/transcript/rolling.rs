@@ -1661,6 +1661,7 @@ mod tests {
                         position: pos,
                         arrival_us,
                         samples: vec![0.12_f32; RATE],
+                        resumed: false,
                     },
                 );
             }
@@ -1701,6 +1702,7 @@ mod tests {
                     position: pos,
                     arrival_us,
                     samples: vec![0.12_f32; RATE],
+                    resumed: false,
                 },
             );
             remote_only.ingest(
@@ -1712,6 +1714,7 @@ mod tests {
                     position: pos,
                     arrival_us,
                     samples: vec![0.0_f32; RATE],
+                    resumed: false,
                 },
             );
             remote_only.pending.clear();

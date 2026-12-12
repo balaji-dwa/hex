@@ -550,7 +550,7 @@ pub(super) fn view(state: &Peek, cx: &mut Cx<Peek>) -> El {
             Button::new("Pin")
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press_tx(|s: &mut Peek, tx| {
+                .on_press(|s: &mut Peek, tx: &mut Tx| {
                     s.set_pinned(true);
                     tx.blur();
                 })

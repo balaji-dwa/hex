@@ -345,7 +345,7 @@ fn choice_card(
         .border(border_w, border_c)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press_tx(press)
+        .on_press(press)
         .child(text(title).font(p.k.ty.ui_medium).color(title_c))
         .child(text(detail).font(p.k.ty.small).color(p.muted()).wrap());
     p.k.interactive(card)
@@ -444,8 +444,8 @@ pub(super) fn yesterday(planner: &Planner, p: Paint) -> El {
                         .label("What got in the way")
                         .placeholder("e.g. Underestimated testing, pulled into an urgent review…")
                         .on_edit(|state: &mut Planner| &mut state.fields[0])
-                        .on_change(|state: &mut Planner, tx| state.edited(tx))
-                        .on_submit(|state: &mut Planner, tx| state.advance(tx))
+                        .on_change(|state: &mut Planner, tx: &mut Tx| state.edited(tx))
+                        .on_submit(|state: &mut Planner, tx: &mut Tx| state.advance(tx))
                         .build(p.k)
                         .key("blocker-input"),
                 ),
@@ -596,8 +596,8 @@ fn task_entry(planner: &Planner, p: Paint) -> El {
                 })
                 .invalid(pending_invalid)
                 .on_edit(|state: &mut Planner| &mut state.fields[9])
-                .on_change(|state: &mut Planner, tx| state.edited(tx))
-                .on_submit(|state: &mut Planner, tx| {
+                .on_change(|state: &mut Planner, tx: &mut Tx| state.edited(tx))
+                .on_submit(|state: &mut Planner, tx: &mut Tx| {
                     if state.fields[9].text.trim().is_empty() && !state.steps.is_empty() {
                         state.advance(tx);
                     } else {
@@ -613,7 +613,7 @@ fn task_entry(planner: &Planner, p: Paint) -> El {
             Button::new("Add")
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(|state: &mut Planner, tx| state.add_step(tx))
+                .on_press(|state: &mut Planner, tx: &mut Tx| state.add_step(tx))
                 .build(p.k)
                 .key("add-step"),
         )
@@ -647,7 +647,7 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
                     Button::new("Keep all")
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(|state: &mut Planner, tx| state.keep_all_carry(tx))
+                        .on_press(|state: &mut Planner, tx: &mut Tx| state.keep_all_carry(tx))
                         .build(p.k)
                         .key("keep-all-carry"),
                 )
@@ -655,7 +655,7 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
                     Button::new("Drop all")
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(|state: &mut Planner, tx| state.drop_all_carry(tx))
+                        .on_press(|state: &mut Planner, tx: &mut Tx| state.drop_all_carry(tx))
                         .build(p.k)
                         .key("drop-all-carry"),
                 );
@@ -673,7 +673,9 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
                         Button::new("Keep")
                             .variant(ButtonVariant::Neutral)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |state: &mut Planner, tx| state.keep_carry(index, tx))
+                            .on_press(move |state: &mut Planner, tx: &mut Tx| {
+                                state.keep_carry(index, tx)
+                            })
                             .build(p.k)
                             .key(format!("keep-carry-{index}")),
                     )
@@ -681,7 +683,9 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
                         Button::new("× Drop")
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |state: &mut Planner, tx| state.drop_carry(index, tx))
+                            .on_press(move |state: &mut Planner, tx: &mut Tx| {
+                                state.drop_carry(index, tx)
+                            })
                             .build(p.k)
                             .key(format!("drop-carry-{index}")),
                     ),
@@ -713,7 +717,7 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
                         .on_edit(rune::edit_access(move |state: &mut Planner| {
                             &mut state.steps[index]
                         }))
-                        .on_change(|state: &mut Planner, tx| state.edited(tx))
+                        .on_change(|state: &mut Planner, tx: &mut Tx| state.edited(tx))
                         // Editing a step should never accidentally skip the slide.
                         .on_submit(|_: &mut Planner, tx| tx.focus("new-step", false))
                         .build(p.k)

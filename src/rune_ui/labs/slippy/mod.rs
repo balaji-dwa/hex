@@ -110,7 +110,7 @@ pub(in crate::rune_ui) fn history_action(ui: &Ui, p: Paint, entry: &HistoryEntry
     Some(
         Button::new(tr(label))
             .help(tr(TRANSCRIPT))
-            .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
+            .on_press(move |ui: &mut Ui, tx: &mut Tx| {
                 if !visible(ui)
                     || ui
                         .lab_store

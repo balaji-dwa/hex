@@ -670,19 +670,9 @@ fn nav_slot(p: Paint, pane: Pane, on: bool, unread: bool, above: f32, below: f32
         .pt(above)
         .pb(below)
         .hover_group()
-        .on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
-            select_on_down(ui, d, tx, pane)
-        })
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
+        .press_on_down()
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
         .child(nav_item(p, pane, on, unread))
-}
-
-/// Switch on pointer down, like a native sidebar; the press keeps keyboard
-/// activation.
-fn select_on_down(ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx, pane: Pane) {
-    if d.phase == rune::Phase::Down {
-        ui.select_pane(pane, tx);
-    }
 }
 
 fn nav_item(p: Paint, pane: Pane, on: bool, unread: bool) -> El {
@@ -698,10 +688,8 @@ fn nav_item(p: Paint, pane: Pane, on: bool, unread: bool) -> El {
         .center_y()
         .radius(p.k.radius.sm)
         .press(c.pressed)
-        .on_drag(move |ui: &mut Ui, d: &mut rune::Drag, tx: &mut Tx| {
-            select_on_down(ui, d, tx, pane)
-        })
-        .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
+        .press_on_down()
+        .on_press(move |ui: &mut Ui, tx: &mut Tx| ui.select_pane(pane, tx))
         // The slot's hover, drawn on the item.
         .child(
             el().key("hover")
