@@ -34,7 +34,7 @@ fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
 }
 
 pub(crate) fn is_active() -> bool {
-    crate::labs::slippy_hud_enabled() && slippy::active()
+    slippy::active()
 }
 
 pub(crate) fn chord_active() -> bool {

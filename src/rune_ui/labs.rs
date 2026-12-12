@@ -877,7 +877,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::Planner, Some(Pane::Planner.icon())));
         rows.push(row(Feature::TeamAuth, None));
-        rows.push(row(Feature::SlippyHud, None));
     }
     // A cancelled dictation's words are the Mac cancel path's.
     if caps.os == super::platform::Os::Macos {

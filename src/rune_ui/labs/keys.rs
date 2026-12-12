@@ -88,7 +88,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::ApiTimestamps => "lab-api-timestamps",
         Feature::Planner => "lab-planner",
         Feature::TeamAuth => "lab-team-auth",
-        Feature::SlippyHud => "lab-slippy-hud",
         Feature::SpeakersOnly => "lab-speakers-only",
         Feature::KeepMicrophoneOpen => "lab-keep-microphone-open",
         Feature::VoicePrompt => "lab-voice-prompt",

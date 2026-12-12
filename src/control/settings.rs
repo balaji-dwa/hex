@@ -203,6 +203,12 @@ fn unknown(name: &str) -> ControlError {
             "The Paste Last picker is always on now on macOS: tap Paste Last for the newest item, or hold it to pick another.",
         );
     }
+    if name == "labs.slippy_hud" || name == "labs.slippy_tasks" {
+        return ControlError::new(
+            "unknown-setting",
+            "Slippy HUD and persistent Tasks mode are always on now on macOS whenever Team sign-in is active.",
+        );
+    }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
         return ControlError::new(
             "unknown-setting",

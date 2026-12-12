@@ -5,8 +5,6 @@
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Slippy HUD", "Slippy HUD"),
-    ("Tap Option+Fn to open your Slippy conversation, hold to peek", "Appuyez sur Option+Fn pour ouvrir votre conversation Slippy, maintenez pour un aperçu"),
     ("Team sign-in", "Connexion à l’équipe"),
     ("Sign in with your team Google account to sync Hex context later", "Connectez-vous avec le compte Google de votre équipe pour synchroniser le contexte de Hex ultérieurement"),
     ("Sign in with Google", "Se connecter avec Google"),
@@ -66,8 +64,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Slippy HUD", "Slippy HUD"),
-    ("Tap Option+Fn to open your Slippy conversation, hold to peek", "Pressione Option+Fn para abrir sua conversa no Slippy ou mantenha pressionado para espiar"),
     ("Team sign-in", "Login da equipe"),
     ("Sign in with your team Google account to sync Hex context later", "Entre com a conta do Google da sua equipe para sincronizar o contexto do Hex mais tarde"),
     ("Sign in with Google", "Entrar com o Google"),
@@ -127,8 +123,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Slippy HUD", "Slippy HUD"),
-    ("Tap Option+Fn to open your Slippy conversation, hold to peek", "Нажмите Option+Fn, чтобы открыть диалог Slippy, или удерживайте для предпросмотра"),
     ("Team sign-in", "Вход в команду"),
     ("Sign in with your team Google account to sync Hex context later", "Войдите в аккаунт Google своей команды, чтобы позже синхронизировать контекст Hex"),
     ("Sign in with Google", "Войти через Google"),
@@ -189,8 +183,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Slippy HUD", "Slippy HUD"),
-    ("Tap Option+Fn to open your Slippy conversation, hold to peek", "Nyomd meg az Option+Fn-t a Slippy-beszélgetéshez, tartsd lenyomva az előnézethez"),
     ("Team sign-in", "Csapatbejelentkezés"),
     ("Sign in with your team Google account to sync Hex context later", "Jelentkezzen be a csapata Google-fiókjával, hogy később szinkronizálhassa a Hex kontextusát"),
     ("Sign in with Google", "Bejelentkezés Google-fiókkal"),
@@ -250,8 +242,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Slippy HUD", "Slippy HUD"),
-    ("Tap Option+Fn to open your Slippy conversation, hold to peek", "Slippy sohbetini açmak için Option+Fn'ye bas, göz atmak için basılı tut"),
     ("Team sign-in", "Ekip oturumu"),
     ("Sign in with your team Google account to sync Hex context later", "Hex bağlamını daha sonra eşitlemek için ekibinizin Google hesabıyla oturum açın"),
     ("Sign in with Google", "Google ile oturum aç"),

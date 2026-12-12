@@ -192,7 +192,6 @@ impl Feature {
             Self::ApiTimestamps => {
                 "Let apps using Hex's local API ask when each word or phrase starts and ends, as the speech model heard them"
             }
-            Self::SlippyHud => "Tap Option+Fn to open your Slippy conversation, hold to peek",
             Self::TeamAuth => "Sign in with your team Google account to sync Hex context later",
             Self::Planner => {
                 "A focused daily morning ritual and weekly review, saved locally on your Mac. Turns on Launch at login; Escape or Not now snoozes for five minutes. Open Today’s Steps from the menu bar (or with Option when not in Toggle dictation) to check off steps anytime. With Option alone as your Hold dictation key, the start tone waits until the hold registers so taps stay quiet."
