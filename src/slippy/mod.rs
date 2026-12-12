@@ -19,7 +19,9 @@ mod tests;
 pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use chrome_bridge::{start_shared, stop_shared};
-pub use client::{AttachmentMeta, Detail, Message, Origin, Role, Status, Task};
+pub use client::{
+    ActiveTaskStatusItem, AttachmentMeta, Detail, Message, Origin, Role, Status, Task,
+};
 pub(crate) use client::{Error, valid_ts};
 pub(crate) use stream::LiveStream;
 pub(crate) use sync::{

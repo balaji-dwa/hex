@@ -562,20 +562,48 @@ impl Shared {
     }
 
     fn interval(&self) -> Duration {
-        if self.viewed()
-            || self
-                .state
-                .lock()
-                .unwrap()
-                .tasks
-                .values()
-                .any(|task| task.status.active())
-        {
+        if self.viewed() || has_active_tasks(&self.state.lock().unwrap()) {
             FAST
         } else {
             IDLE
         }
     }
+}
+
+fn has_active_tasks(state: &State) -> bool {
+    state
+        .tasks
+        .values()
+        .any(|task| task.status.active() || !task.active_tasks.is_empty())
+        || state
+            .detail
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .is_some_and(|detail| {
+                !detail.active_tasks.is_empty() || !detail.task.active_tasks.is_empty()
+            })
+        || state
+            .live_stream
+            .as_ref()
+            .is_some_and(|live| !live.active_tasks.is_empty())
+}
+
+fn selected_has_active_tasks(shared: &Shared) -> bool {
+    let state = shared.state.lock().unwrap();
+    let Some(ts) = state.selection.as_deref() else {
+        return false;
+    };
+    state
+        .tasks
+        .get(ts)
+        .is_some_and(|task| !task.active_tasks.is_empty())
+        || state.details.get(ts).is_some_and(|detail| {
+            !detail.active_tasks.is_empty() || !detail.task.active_tasks.is_empty()
+        })
+        || state
+            .live_stream
+            .as_ref()
+            .is_some_and(|live| live.ts == ts && !live.active_tasks.is_empty())
 }
 
 impl Worker {
@@ -774,7 +802,9 @@ fn run(
             }
             Command::Poll | Command::Refresh => {
                 poll(shared, client, &mut state);
-                detail(shared, client, matches!(command, Command::Refresh));
+                let force =
+                    matches!(command, Command::Refresh) || selected_has_active_tasks(shared);
+                detail(shared, client, force);
             }
             Command::ViewerClosed => {}
             #[cfg(test)]
@@ -1011,11 +1041,29 @@ fn sync_stream(
         shared.tasks_mode,
         move || should_stop(&s_stop),
         move |update| match update {
-            StreamUpdate::Live(live) => s_cb.update(|s| s.live_stream = Some(live)),
+            StreamUpdate::Live(live) => s_cb.update(|s| {
+                if let Some(task) = s.tasks.get_mut(&live.ts)
+                    && task.active_tasks != live.active_tasks
+                {
+                    task.active_tasks = live.active_tasks.clone();
+                }
+                if let Some(entry) = s.details.get_mut(&live.ts)
+                    && (entry.active_tasks != live.active_tasks
+                        || entry.task.active_tasks != live.active_tasks)
+                {
+                    entry.task.active_tasks = live.active_tasks.clone();
+                    entry.active_tasks = live.active_tasks.clone();
+                    if s.selection.as_deref() == Some(live.ts.as_str()) {
+                        s.detail = Some(Ok(entry.clone()));
+                    }
+                }
+                s.live_stream = Some(live);
+            }),
             StreamUpdate::Done {
                 ts,
                 status,
                 message,
+                active_tasks,
             } => {
                 s_cb.update(|s| {
                     if s.live_stream.as_ref().is_some_and(|l| l.ts == ts) {
@@ -1029,6 +1077,7 @@ fn sync_stream(
                         &ts,
                         status,
                         message,
+                        active_tasks,
                     );
                 });
                 let _ = tx.send(Command::Refresh);
@@ -1167,6 +1216,15 @@ fn detail(shared: &Shared, client: &Client, force: bool) {
             shared.update(|state| {
                 if let Ok(detail) = &result {
                     remember(state, detail.clone());
+                    if let Some(task) = state.tasks.get_mut(&detail.task.ts)
+                        && detail.task.seq >= task.seq
+                    {
+                        task.active_tasks = if !detail.active_tasks.is_empty() {
+                            detail.active_tasks.clone()
+                        } else {
+                            detail.task.active_tasks.clone()
+                        };
+                    }
                 }
                 if state.selection.as_deref() != Some(&ts) {
                     return;
@@ -1524,6 +1582,53 @@ fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
         kinds,
         ["stop", "submit", "reply", "select", "poll", "refresh"]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn has_active_tasks_tracks_background_activity_even_when_conversation_done() {
+    use super::client::ActiveTaskStatusItem;
+
+    let mut state = State::default();
+    assert!(!has_active_tasks(&state));
+
+    let ts = "1796000001.000001".to_owned();
+    state.tasks.insert(
+        ts.clone(),
+        Task {
+            ts: ts.clone(),
+            origin: Origin::Dictation,
+            title: "Main".into(),
+            status: Status::Done,
+            seq: 2,
+            created_at: 1000,
+            updated_at: 2000,
+            active_tasks: vec![ActiveTaskStatusItem {
+                task_id: "bg-1".into(),
+                label: "Draft memo".into(),
+                phase: Some("Gathering notes".into()),
+                status: "running".into(),
+                updated_at: 2000,
+            }],
+        },
+    );
+    assert!(has_active_tasks(&state));
+
+    state.tasks.get_mut(&ts).unwrap().active_tasks.clear();
+    assert!(!has_active_tasks(&state));
+
+    state.detail = Some(Ok(Detail {
+        task: state.tasks.get(&ts).unwrap().clone(),
+        messages: Vec::new(),
+        active_tasks: vec![ActiveTaskStatusItem {
+            task_id: "bg-2".into(),
+            label: "Sync CRM".into(),
+            phase: None,
+            status: "queued".into(),
+            updated_at: 2100,
+        }],
+    }));
+    assert!(has_active_tasks(&state));
 }
 
 #[cfg(test)]

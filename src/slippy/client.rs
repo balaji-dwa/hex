@@ -47,6 +47,18 @@ impl Status {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTaskStatusItem {
+    pub task_id: String,
+    pub label: String,
+    #[serde(default)]
+    pub phase: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
@@ -57,6 +69,8 @@ pub struct Task {
     pub seq: u64,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, rename = "activeTasks")]
+    pub active_tasks: Vec<ActiveTaskStatusItem>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -122,6 +136,8 @@ pub(super) struct Listed {
 pub struct Detail {
     pub task: Task,
     pub messages: Vec<Message>,
+    #[serde(default, rename = "activeTasks")]
+    pub active_tasks: Vec<ActiveTaskStatusItem>,
 }
 
 #[derive(Deserialize)]
@@ -392,4 +408,87 @@ fn build_multipart(
     out.extend_from_slice(boundary.as_bytes());
     out.extend_from_slice(b"--\r\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_and_detail_deserialize_without_and_with_active_tasks() {
+        let legacy_task: Task = serde_json::from_str(
+            r#"{
+                "ts": "1796000001.000001",
+                "origin": "dictation",
+                "title": "Legacy",
+                "status": "done",
+                "seq": 2,
+                "createdAt": 1000,
+                "updatedAt": 2000
+            }"#,
+        )
+        .unwrap();
+        assert!(legacy_task.active_tasks.is_empty());
+
+        let with_tasks: Detail = serde_json::from_str(
+            r#"{
+                "task": {
+                    "ts": "1796000001.000001",
+                    "origin": "dictation",
+                    "title": "Main",
+                    "status": "done",
+                    "seq": 3,
+                    "createdAt": 1000,
+                    "updatedAt": 2500,
+                    "activeTasks": [
+                        {
+                            "taskId": "bg-1",
+                            "label": "Build deal memo",
+                            "phase": "Researching comps",
+                            "status": "running",
+                            "updatedAt": 2500
+                        }
+                    ]
+                },
+                "messages": [],
+                "activeTasks": [
+                    {
+                        "taskId": "bg-1",
+                        "label": "Build deal memo",
+                        "phase": "Researching comps",
+                        "status": "running",
+                        "updatedAt": 2500
+                    },
+                    {
+                        "taskId": "bg-2",
+                        "label": "Refresh CRM contacts",
+                        "status": "queued"
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(with_tasks.task.active_tasks.len(), 1);
+        assert_eq!(with_tasks.active_tasks.len(), 2);
+        assert_eq!(
+            with_tasks.active_tasks[0],
+            ActiveTaskStatusItem {
+                task_id: "bg-1".into(),
+                label: "Build deal memo".into(),
+                phase: Some("Researching comps".into()),
+                status: "running".into(),
+                updated_at: 2500,
+            }
+        );
+        assert_eq!(
+            with_tasks.active_tasks[1],
+            ActiveTaskStatusItem {
+                task_id: "bg-2".into(),
+                label: "Refresh CRM contacts".into(),
+                phase: None,
+                status: "queued".into(),
+                updated_at: 0,
+            }
+        );
+    }
 }

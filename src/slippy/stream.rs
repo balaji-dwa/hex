@@ -8,7 +8,7 @@ use std::thread;
 
 use serde::Deserialize;
 
-use super::client::{Detail, Error, Message, Role, Status, Task, valid_ts};
+use super::client::{ActiveTaskStatusItem, Detail, Error, Message, Role, Status, Task, valid_ts};
 use crate::team_auth::Client as AuthClient;
 
 const MAX_LINE_BYTES: usize = 256 * 1024;
@@ -19,6 +19,7 @@ pub(crate) struct LiveStream {
     pub status: Status,
     pub phase: String,
     pub text: String,
+    pub active_tasks: Vec<ActiveTaskStatusItem>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -28,6 +29,7 @@ pub(super) enum StreamUpdate {
         ts: String,
         status: Status,
         message: Option<Message>,
+        active_tasks: Vec<ActiveTaskStatusItem>,
     },
 }
 
@@ -39,6 +41,8 @@ struct SnapshotPayload {
     phase: String,
     #[serde(default)]
     text: String,
+    #[serde(default, rename = "activeTasks")]
+    active_tasks: Option<Vec<ActiveTaskStatusItem>>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +51,8 @@ struct StatusPayload {
     status: Status,
     #[serde(default)]
     phase: String,
+    #[serde(default, rename = "activeTasks")]
+    active_tasks: Option<Vec<ActiveTaskStatusItem>>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +70,8 @@ struct DonePayload {
     status: Status,
     #[serde(default)]
     message: Option<Message>,
+    #[serde(default, rename = "activeTasks")]
+    active_tasks: Option<Vec<ActiveTaskStatusItem>>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -72,10 +80,12 @@ enum Frame {
         status: Status,
         phase: String,
         text: String,
+        active_tasks: Option<Vec<ActiveTaskStatusItem>>,
     },
     Status {
         status: Status,
         phase: String,
+        active_tasks: Option<Vec<ActiveTaskStatusItem>>,
     },
     Delta {
         text: String,
@@ -84,6 +94,7 @@ enum Frame {
     Done {
         status: Status,
         message: Option<Message>,
+        active_tasks: Option<Vec<ActiveTaskStatusItem>>,
     },
 }
 
@@ -95,6 +106,7 @@ fn parse_frame(event: &str, data: &str) -> Option<Frame> {
                 status: p.status,
                 phase: p.phase,
                 text: p.text,
+                active_tasks: p.active_tasks,
             })
         }
         "status" => {
@@ -102,6 +114,7 @@ fn parse_frame(event: &str, data: &str) -> Option<Frame> {
             Some(Frame::Status {
                 status: p.status,
                 phase: p.phase,
+                active_tasks: p.active_tasks,
             })
         }
         "delta" => {
@@ -116,6 +129,7 @@ fn parse_frame(event: &str, data: &str) -> Option<Frame> {
             Some(Frame::Done {
                 status: p.status,
                 message: p.message,
+                active_tasks: p.active_tasks,
             })
         }
         _ => None,
@@ -128,18 +142,27 @@ fn apply_frame(current: &mut LiveStream, frame: Frame) -> StreamUpdate {
             status,
             phase,
             text,
+            active_tasks,
         } => {
             current.status = status;
             current.phase = phase;
             if !text.is_empty() {
                 current.text = text;
             }
+            current.active_tasks = active_tasks.unwrap_or_default();
             StreamUpdate::Live(current.clone())
         }
-        Frame::Status { status, phase } => {
+        Frame::Status {
+            status,
+            phase,
+            active_tasks,
+        } => {
             current.status = status;
             if !phase.is_empty() {
                 current.phase = phase;
+            }
+            if let Some(active_tasks) = active_tasks {
+                current.active_tasks = active_tasks;
             }
             StreamUpdate::Live(current.clone())
         }
@@ -155,11 +178,19 @@ fn apply_frame(current: &mut LiveStream, frame: Frame) -> StreamUpdate {
             current.status = Status::Running;
             StreamUpdate::Live(current.clone())
         }
-        Frame::Done { status, message } => StreamUpdate::Done {
-            ts: current.ts.clone(),
+        Frame::Done {
             status,
             message,
-        },
+            active_tasks,
+        } => {
+            let active_tasks = active_tasks.unwrap_or_else(|| current.active_tasks.clone());
+            StreamUpdate::Done {
+                ts: current.ts.clone(),
+                status,
+                message,
+                active_tasks,
+            }
+        }
     }
 }
 
@@ -178,6 +209,7 @@ pub(super) fn read_sse_stream<R: Read>(
         status: Status::Running,
         phase: String::new(),
         text: String::new(),
+        active_tasks: Vec::new(),
     };
 
     loop {
@@ -343,6 +375,7 @@ pub(super) fn seed_sent_message(
     let entry = details.entry(task.ts.clone()).or_insert_with(|| Detail {
         task: synthetic_task.clone(),
         messages: Vec::new(),
+        active_tasks: synthetic_task.active_tasks.clone(),
     });
     entry.task = synthetic_task;
     if !entry.messages.iter().any(|m| m.ts == msg.ts) {
@@ -355,6 +388,7 @@ pub(super) fn seed_sent_message(
 
 /// Applies a terminal SSE `done` event directly to local thread state before the
 /// follow-up poll/detail sync finishes.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_stream_done(
     tasks: &mut HashMap<String, Task>,
     details: &mut HashMap<String, Detail>,
@@ -363,12 +397,16 @@ pub(super) fn apply_stream_done(
     ts: &str,
     status: Status,
     message: Option<Message>,
+    active_tasks: Vec<ActiveTaskStatusItem>,
 ) {
     if let Some(task) = tasks.get_mut(ts) {
         task.status = status;
+        task.active_tasks = active_tasks.clone();
     }
     if let Some(entry) = details.get_mut(ts) {
         entry.task.status = status;
+        entry.task.active_tasks = active_tasks.clone();
+        entry.active_tasks = active_tasks;
         if let Some(msg) = message
             && !entry.messages.iter().any(|m| m.ts == msg.ts)
         {
@@ -412,6 +450,7 @@ mod tests {
                 status: Status::Running,
                 phase: "Searching CRM".into(),
                 text: String::new(),
+                active_tasks: Vec::new(),
             })
         );
         assert_eq!(
@@ -421,6 +460,7 @@ mod tests {
                 status: Status::Running,
                 phase: "Searching CRM".into(),
                 text: "Top 3 deals".into(),
+                active_tasks: Vec::new(),
             })
         );
         assert!(matches!(
@@ -428,8 +468,65 @@ mod tests {
             StreamUpdate::Done {
                 status: Status::Done,
                 message: Some(msg),
+                active_tasks,
                 ..
-            } if msg.text == "Top 3 deals"
+            } if msg.text == "Top 3 deals" && active_tasks.is_empty()
         ));
+    }
+
+    #[test]
+    fn sse_reader_tracks_active_tasks_across_snapshot_status_and_done() {
+        let sse = concat!(
+            "event: snapshot\n",
+            "data: {\"status\":\"running\",\"phase\":\"Starting\",\"text\":\"\",\"activeTasks\":[{\"taskId\":\"bg-1\",\"label\":\"Research comps\",\"phase\":\"Reading docs\",\"status\":\"running\",\"updatedAt\":100}]}\n\n",
+            "event: status\n",
+            "data: {\"status\":\"running\",\"phase\":\"Drafting\"}\n\n",
+            "event: status\n",
+            "data: {\"status\":\"running\",\"phase\":\"Drafting\",\"activeTasks\":[{\"taskId\":\"bg-1\",\"label\":\"Research comps\",\"phase\":\"Summarizing\",\"status\":\"running\",\"updatedAt\":150},{\"taskId\":\"bg-2\",\"label\":\"Update sheet\",\"status\":\"queued\",\"updatedAt\":120}]}\n\n",
+            "event: done\n",
+            "data: {\"status\":\"done\",\"message\":{\"ts\":\"991796000001.000002\",\"role\":\"assistant\",\"text\":\"Started those for you.\",\"files\":[]},\"activeTasks\":[{\"taskId\":\"bg-2\",\"label\":\"Update sheet\",\"status\":\"running\",\"updatedAt\":200}]}\n\n",
+        );
+        let cancel = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        read_sse_stream("991796000001.000001", sse.as_bytes(), &cancel, &mut |u| {
+            updates.push(u);
+        });
+        assert_eq!(updates.len(), 4);
+        match &updates[0] {
+            StreamUpdate::Live(live) => {
+                assert_eq!(live.active_tasks.len(), 1);
+                assert_eq!(live.active_tasks[0].task_id, "bg-1");
+            }
+            other => panic!("expected live snapshot, got {other:?}"),
+        }
+        // Status without activeTasks preserves the previously received active tasks.
+        match &updates[1] {
+            StreamUpdate::Live(live) => {
+                assert_eq!(live.active_tasks.len(), 1);
+                assert_eq!(live.active_tasks[0].phase.as_deref(), Some("Reading docs"));
+            }
+            other => panic!("expected live status, got {other:?}"),
+        }
+        match &updates[2] {
+            StreamUpdate::Live(live) => {
+                assert_eq!(live.active_tasks.len(), 2);
+                assert_eq!(live.active_tasks[0].phase.as_deref(), Some("Summarizing"));
+                assert_eq!(live.active_tasks[1].status, "queued");
+            }
+            other => panic!("expected live status with 2 tasks, got {other:?}"),
+        }
+        match &updates[3] {
+            StreamUpdate::Done {
+                status,
+                active_tasks,
+                ..
+            } => {
+                assert_eq!(*status, Status::Done);
+                assert_eq!(active_tasks.len(), 1);
+                assert_eq!(active_tasks[0].task_id, "bg-2");
+                assert_eq!(active_tasks[0].status, "running");
+            }
+            other => panic!("expected done with active tasks, got {other:?}"),
+        }
     }
 }

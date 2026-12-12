@@ -10,7 +10,7 @@ use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{Paint, pulsing_dot, status_dot};
-use crate::slippy::{AttachmentMeta, Role, Status};
+use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Role, Status};
 
 const SINGLE_PANEL_W: f32 = 368.0;
 const SINGLE_PEEK_W: f32 = 312.0;
@@ -97,6 +97,63 @@ fn mini_pulsing_dot(p: Paint, dark: bool) -> El {
         .size(6.0, 6.0)
         .radius(3.0)
         .a11y_hidden()
+}
+
+fn bg_activity_dot(status: &str, p: Paint, dark: bool) -> El {
+    if status.eq_ignore_ascii_case("running") {
+        mini_pulsing_dot(p, dark)
+    } else {
+        status_dot(p.faint())
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .a11y_hidden()
+    }
+}
+
+pub(super) fn bg_activity_text(item: &ActiveTaskStatusItem) -> String {
+    let label = item.label.trim();
+    if let Some(phase) = item
+        .phase
+        .as_deref()
+        .map(str::trim)
+        .filter(|phase| !phase.is_empty() && !phase.eq_ignore_ascii_case(label))
+    {
+        format!("{phase} · {label}")
+    } else {
+        label.to_owned()
+    }
+}
+
+fn bg_activity_strip(
+    item: &ActiveTaskStatusItem,
+    idx: usize,
+    total: usize,
+    p: Paint,
+    dark: bool,
+) -> El {
+    let copy = bg_activity_text(item);
+    row()
+        .key("slippy-hud-bg-activity")
+        .w_full()
+        .px(4.0)
+        .gap(6.0)
+        .center_y()
+        .child(bg_activity_dot(&item.status, p, dark))
+        .child(
+            text(&copy)
+                .key("slippy-hud-bg-activity-text")
+                .font(p.meta())
+                .color(p.muted())
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .children((total > 1).then(|| {
+            text(format!("{}/{total}", idx + 1))
+                .key("slippy-hud-bg-activity-count")
+                .font(p.tabular(p.meta()))
+                .color(p.faint())
+        }))
 }
 
 fn assistant_surface(p: Paint, dark: bool) -> (Color, Color) {
@@ -640,6 +697,10 @@ fn composer_tray<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudSt
         .px(8.0)
         .py(8.0)
         .gap(6.0)
+        .children(
+            hud.current_bg_activity()
+                .map(|(item, idx, total)| bg_activity_strip(&item, idx, total, p, dark)),
+        )
         .child(input_row)
         .children(hud.error().map(|error| {
             text(tr(error.message()))
@@ -703,6 +764,9 @@ fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState
                 .map(|_| tr("Working…").to_owned())
         });
 
+    let active_tasks = hud.active_background_tasks();
+    let has_bg_activity = phase_label.is_none() && !active_tasks.is_empty();
+
     let mut content = col().px(14.0).py(12.0).gap(8.0).child(header);
     if let Some(preview) = preview_text {
         let (bg, border) = assistant_surface(p, dark);
@@ -724,7 +788,7 @@ fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState
                         .max_lines(4),
                 ),
         );
-    } else if phase_label.is_none() {
+    } else if phase_label.is_none() && !has_bg_activity {
         content = content.child(
             text(tr("No messages yet"))
                 .key("empty")
@@ -745,6 +809,32 @@ fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState
                         .font(p.meta())
                         .color(p.muted()),
                 ),
+        );
+    } else if let Some(first) = active_tasks.first() {
+        let total = active_tasks.len();
+        let copy = bg_activity_text(first);
+        content = content.child(
+            row()
+                .key("slippy-hud-bg-activity")
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(bg_activity_dot(&first.status, p, dark))
+                .child(
+                    text(&copy)
+                        .key("slippy-hud-bg-activity-text")
+                        .font(p.meta())
+                        .color(p.muted())
+                        .grow(1.0)
+                        .shrink()
+                        .truncate(),
+                )
+                .children((total > 1).then(|| {
+                    text(format!("+{}", total - 1))
+                        .key("slippy-hud-bg-activity-more")
+                        .font(p.tabular(p.meta()))
+                        .color(p.faint())
+                })),
         );
     }
 

@@ -424,6 +424,7 @@ fn wait_for_completion(
                 ts: done_ts,
                 status,
                 message,
+                active_tasks,
             })) => {
                 if done_ts != ts || status.active() {
                     continue;
@@ -457,6 +458,7 @@ fn wait_for_completion(
                         &ts,
                         status,
                         message,
+                        active_tasks,
                     );
                 });
                 // Trigger a worker poll so delta/settle advances the cursor

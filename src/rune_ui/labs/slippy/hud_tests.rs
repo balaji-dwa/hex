@@ -1,11 +1,16 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rune::render::Gpu;
 use rune::text::TextSystem;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use super::{COMPOSER, HudMode, ScreenInsets, SlippyHud, fixture, hud_view};
+use super::{
+    BG_ACTIVITY_ROTATE_INTERVAL, COMPOSER, HudMode, ScreenInsets, SlippyHud, fixture, hud_view,
+};
+use crate::rune_ui::labs::slippy::hud_tasks_view::bg_activity_text;
 use crate::rune_ui::offscreen;
+use crate::slippy::{ActiveTaskStatusItem, LiveStream, Status};
 
 const SIZE: (f32, f32) = (980.0, 760.0);
 
@@ -222,6 +227,251 @@ fn single_conversation_tasks_peek_sits_on_the_right_and_opens_on_click() {
     rt.frame(0.0);
     assert_eq!(rt.state.mode, HudMode::Interactive);
     assert!(rt.find(COMPOSER).is_some());
+}
+
+fn bg_task(
+    id: &str,
+    label: &str,
+    phase: Option<&str>,
+    status: &str,
+    updated_at: i64,
+) -> ActiveTaskStatusItem {
+    ActiveTaskStatusItem {
+        task_id: id.into(),
+        label: label.into(),
+        phase: phase.map(str::to_owned),
+        status: status.into(),
+        updated_at,
+    }
+}
+
+#[test]
+fn active_background_tasks_dedup_orders_running_first_and_prefers_live_stream() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    let ts = hud.snapshot.selection.clone().unwrap();
+
+    // Fallback to task.active_tasks when detail and live_stream are empty.
+    hud.snapshot.tasks[0].active_tasks = vec![
+        bg_task("bg-q", "Queued job", None, "queued", 10),
+        bg_task("bg-r", "Running job", Some("Indexing"), "running", 20),
+        bg_task("bg-r", "Running job", Some("Older"), "queued", 15),
+    ];
+    let resolved = hud.active_background_tasks();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].task_id, "bg-r");
+    assert_eq!(resolved[0].status, "running");
+    assert_eq!(resolved[1].task_id, "bg-q");
+    assert_eq!(resolved[1].status, "queued");
+
+    // Detail overrides task fallback.
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.active_tasks = vec![bg_task("bg-d", "From detail", None, "running", 30)];
+    }
+    assert_eq!(hud.active_background_tasks()[0].task_id, "bg-d");
+
+    // LiveStream overrides detail when streaming for the selected thread.
+    hud.snapshot.live_stream = Some(LiveStream {
+        ts,
+        status: Status::Running,
+        phase: "Working".into(),
+        text: String::new(),
+        active_tasks: vec![bg_task(
+            "bg-live",
+            "From stream",
+            Some("Searching"),
+            "running",
+            40,
+        )],
+    });
+    assert_eq!(hud.active_background_tasks()[0].task_id, "bg-live");
+}
+
+#[test]
+fn bg_activity_rotates_by_task_id_without_jumping_when_another_task_finishes() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.active_tasks = vec![
+            bg_task("bg-1", "Research comps", Some("Reading"), "running", 100),
+            bg_task("bg-2", "Update CRM", Some("Syncing"), "running", 110),
+            bg_task("bg-3", "Draft email", None, "queued", 120),
+        ];
+    }
+
+    let t0 = Instant::now();
+    let (changed, wake) = hud.sync_bg_activity_at(t0);
+    assert!(changed);
+    assert_eq!(wake, Some(BG_ACTIVITY_ROTATE_INTERVAL));
+    assert_eq!(hud.current_bg_activity().unwrap().0.task_id, "bg-1");
+    assert_eq!(hud.current_bg_activity().unwrap().1, 0);
+
+    // Mid-interval check keeps bg-1 and schedules remaining time.
+    let (changed, wake) = hud.sync_bg_activity_at(t0 + Duration::from_millis(1500));
+    assert!(!changed);
+    assert_eq!(wake, Some(Duration::from_millis(2000)));
+    assert_eq!(hud.current_bg_activity().unwrap().0.task_id, "bg-1");
+
+    // At 3.5s, advances to bg-2.
+    let t1 = t0 + BG_ACTIVITY_ROTATE_INTERVAL;
+    let (changed, wake) = hud.sync_bg_activity_at(t1);
+    assert!(changed);
+    assert_eq!(wake, Some(BG_ACTIVITY_ROTATE_INTERVAL));
+    assert_eq!(hud.current_bg_activity().unwrap().0.task_id, "bg-2");
+    assert_eq!(hud.current_bg_activity().unwrap().1, 1);
+
+    // bg-1 finishes while bg-2 is showing -> stays pinned on bg-2 without jumping!
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.active_tasks.retain(|t| t.task_id != "bg-1");
+    }
+    let (changed, wake) = hud.sync_bg_activity_at(t1 + Duration::from_millis(1000));
+    assert!(!changed);
+    assert_eq!(wake, Some(Duration::from_millis(2500)));
+    let (current, idx, total) = hud.current_bg_activity().unwrap();
+    assert_eq!(current.task_id, "bg-2");
+    assert_eq!((idx, total), (0, 2));
+
+    // When all background tasks finish, state clears cleanly.
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.active_tasks.clear();
+    }
+    let (changed, wake) = hud.sync_bg_activity_at(t1 + Duration::from_millis(2000));
+    assert!(changed);
+    assert_eq!(wake, None);
+    assert!(hud.current_bg_activity().is_none());
+}
+
+#[test]
+fn bg_activity_text_formats_distinct_phase_and_label() {
+    let distinct = bg_task("1", "Pull Q4 pipeline", Some("Searching CRM"), "running", 1);
+    assert_eq!(
+        bg_activity_text(&distinct),
+        "Searching CRM · Pull Q4 pipeline"
+    );
+
+    let same = bg_task("2", "Searching CRM", Some("searching crm"), "running", 1);
+    assert_eq!(bg_activity_text(&same), "Searching CRM");
+
+    let no_phase = bg_task("3", "Sync contacts", None, "queued", 1);
+    assert_eq!(bg_activity_text(&no_phase), "Sync contacts");
+}
+
+#[test]
+fn pre_composer_bg_activity_strip_renders_when_done_and_hides_when_empty() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    hud.snapshot.tasks[0].status = Status::Done;
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.task.status = Status::Done;
+        detail.active_tasks.clear();
+    }
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        hud,
+        |hud, cx| hud_view::view(hud, cx, |hud| hud),
+        SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    // Hidden when active_tasks is empty.
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
+
+    // Renders directly above input-row when active_tasks is non-empty, even with status == Done.
+    rt.update(|hud, _| {
+        if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+            detail.active_tasks = vec![
+                bg_task(
+                    "bg-1",
+                    "Build deal memo",
+                    Some("Analyzing notes"),
+                    "running",
+                    10,
+                ),
+                bg_task("bg-2", "Update CRM", None, "queued", 20),
+            ];
+        }
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let bg_pos = rt
+        .find("slippy-hud-bg-activity")
+        .expect("bg activity strip should render");
+    let input_pos = rt.find("input-row").expect("input row should render");
+    assert!(
+        bg_pos.1 < input_pos.1,
+        "bg activity strip should sit above input-row: bg_y={}, input_y={}",
+        bg_pos.1,
+        input_pos.1
+    );
+    assert!(rt.find("slippy-hud-bg-activity-text").is_some());
+    assert!(rt.find("slippy-hud-bg-activity-count").is_some());
+
+    // Single task hides the N/M counter.
+    rt.update(|hud, _| {
+        if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+            detail.active_tasks.truncate(1);
+        }
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("slippy-hud-bg-activity").is_some());
+    assert!(rt.find("slippy-hud-bg-activity-count").is_none());
+
+    // Clearing active_tasks hides the strip again.
+    rt.update(|hud, _| {
+        if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+            detail.active_tasks.clear();
+        }
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
+}
+
+#[test]
+fn peek_panel_shows_bg_activity_when_idle_and_hides_when_active_phase_present() {
+    let mut hud = fixture(true);
+    hud.single_conversation = true;
+    hud.snapshot.tasks[0].status = Status::Done;
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.task.status = Status::Done;
+        detail.active_tasks = vec![
+            bg_task("bg-1", "Draft memo", Some("Researching"), "running", 10),
+            bg_task("bg-2", "Refresh sheet", None, "queued", 20),
+        ];
+    }
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        hud,
+        |hud, cx| hud_view::view(hud, cx, |hud| hud),
+        SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    assert!(rt.find("slippy-hud-bg-activity").is_some());
+    assert!(rt.find("slippy-hud-bg-activity-more").is_some());
+
+    // When the conversation itself has an active phase, phase_label takes precedence.
+    rt.update(|hud, _| {
+        hud.snapshot.tasks[0].status = Status::Running;
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("live-phase").is_some());
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
 }
 
 #[test]
