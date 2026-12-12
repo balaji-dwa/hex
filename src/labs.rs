@@ -489,8 +489,10 @@ mod tests {
         assert!(tasks_err.contains("graduated"), "{tasks_err}");
         assert!(slippy_tasks_enabled());
 
-        let legacy: crate::app_settings::LabsSettings =
-            serde_json::from_str(r#"{"slippy_hud": false, "fn_slippy": true, "slippy_tasks": true}"#).unwrap();
+        let legacy: crate::app_settings::LabsSettings = serde_json::from_str(
+            r#"{"slippy_hud": false, "fn_slippy": true, "slippy_tasks": true}"#,
+        )
+        .unwrap();
         assert!(!legacy.team_auth);
     }
 
