@@ -137,7 +137,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 40] = [
+const GRADUATED: [(&str, &str); 42] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -297,6 +297,14 @@ const GRADUATED: [(&str, &str); 40] = [
     (
         "paste-last-picker",
         "paste-last-picker graduated: on macOS, tap Paste Last for the newest dictation or annotation, or hold it to pick another",
+    ),
+    (
+        "slippy-hud",
+        "slippy-hud graduated: on macOS, tap Option+Fn to open your Slippy conversation or hold to peek whenever Team sign-in is active",
+    ),
+    (
+        "slippy-tasks",
+        "slippy-tasks graduated: Slippy always uses single-conversation persistent Tasks mode now",
     ),
 ];
 

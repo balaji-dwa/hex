@@ -27,30 +27,15 @@ pub(crate) fn team_auth_origin() -> String {
         .clone()
 }
 
-#[cfg(test)]
-pub(crate) fn slippy_hud(settings: &AppSettings) -> bool {
-    Feature::SlippyHud.enabled_under(settings, crate::policy::Policy::current())
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn slippy_hud_enabled() -> bool {
-    feature_on(Feature::SlippyHud)
-}
-
-#[cfg(test)]
-pub(crate) fn slippy_tasks(settings: &AppSettings) -> bool {
-    slippy_hud(settings)
-}
-
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn slippy_tasks_enabled() -> bool {
-    feature_on(Feature::SlippyHud)
+    true
 }
 
 #[cfg(not(any(target_os = "macos", test)))]
 #[allow(dead_code)]
 pub(crate) fn slippy_tasks_enabled() -> bool {
-    false
+    true
 }
 
 /// Live text: provisional words beside the HUD (read as each dictation starts).

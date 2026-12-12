@@ -422,9 +422,6 @@ pub(crate) fn apply(settings: &LabsSettings) {
     {
         crate::dictation::audio::notify_policy_changed();
         crate::audio::airpods_stereo::reconcile();
-        if !slippy_hud_enabled() {
-            crate::rune_ui::labs::slippy::hud::revoke();
-        }
     }
     #[cfg(target_os = "linux")]
     if !airpods_direct_capture() {
@@ -484,34 +481,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slippy_hud_settings_default_off_and_require_a_dev_macos_build() {
-        let mut settings = crate::app_settings::AppSettings {
-            labs: serde_json::from_str("{}").unwrap(),
-            ..Default::default()
-        };
-        assert!(!slippy_hud(&settings));
-        let feature = crate::labs::Feature::SlippyHud;
-        feature.set(&mut settings, true);
-        assert_eq!(slippy_hud(&settings), cfg!(target_os = "macos"));
-        assert!(!feature.audience().reaches(false));
-        assert!(feature.audience().reaches(true));
-        assert_eq!(feature.oses(), &[crate::labs::Os::Macos]);
+    fn slippy_hud_and_tasks_are_graduated_and_load_legacy_settings_cleanly() {
+        let error = resolve("slippy-hud", |_| true).unwrap_err().to_string();
+        assert!(error.contains("graduated"), "{error}");
+        assert_eq!(Feature::from_name("slippy-hud"), None);
+        let tasks_err = resolve("slippy-tasks", |_| true).unwrap_err().to_string();
+        assert!(tasks_err.contains("graduated"), "{tasks_err}");
+        assert!(slippy_tasks_enabled());
 
-        let migrated: crate::app_settings::LabsSettings =
-            serde_json::from_str(r#"{"fn_slippy": true}"#).unwrap();
-        assert!(migrated.slippy_hud);
-    }
-
-    #[test]
-    fn slippy_tasks_folds_directly_into_slippy_hud_option_fn_lab() {
-        let mut settings = crate::app_settings::AppSettings {
-            labs: serde_json::from_str(r#"{"slippy_tasks": true}"#).unwrap(),
-            ..Default::default()
-        };
-        assert!(!slippy_tasks(&settings));
-        let feature = crate::labs::Feature::SlippyHud;
-        feature.set(&mut settings, true);
-        assert_eq!(slippy_tasks(&settings), cfg!(target_os = "macos"));
+        let legacy: crate::app_settings::LabsSettings =
+            serde_json::from_str(r#"{"slippy_hud": false, "fn_slippy": true, "slippy_tasks": true}"#).unwrap();
+        assert!(!legacy.team_auth);
     }
 
     #[test]

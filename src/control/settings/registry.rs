@@ -970,11 +970,6 @@ pub(super) const KEYS: &[Key] = &[
          in a transcript, as the speech model heard them (timestamps=segment|word)",
     ),
     key(
-        "labs.slippy_hud",
-        Kind::Bool,
-        "Labs: tap Option+Fn to open your single-conversation Slippy HUD, hold to peek (macOS dev builds)",
-    ),
-    key(
         "labs.team_auth",
         Kind::Bool,
         "Labs: sign in with your team Google account (macOS dev builds)",

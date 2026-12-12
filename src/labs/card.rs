@@ -86,7 +86,6 @@ impl Feature {
             Self::KeepCancelledWords => "Keep cancelled words",
             Self::Planner => "Planner",
             Self::TeamAuth => "Team sign-in",
-            Self::SlippyHud => "Slippy HUD",
             Self::VocabularyFiles => "Vocabulary files",
             Self::VocabularyMenu => "Vocabulary menu",
             Self::AnnotateAgentTools => "Agent tools for captures",
@@ -363,7 +362,7 @@ impl Feature {
             Self::Planner => {
                 "Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option."
             }
-            Self::TeamAuth | Self::SlippyHud => self.description(),
+            Self::TeamAuth => self.description(),
             Self::VocabularyFiles => {
                 "Import terms from a CSV file in the Vocabulary sheet, or save the whole list as one"
             }
