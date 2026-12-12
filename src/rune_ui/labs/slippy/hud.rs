@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -19,9 +19,10 @@ pub(crate) use super::hud_gesture::{TapDisposition, TapEvent};
 use super::hud_insets::{self, ScreenInsets};
 use super::hud_view;
 use crate::rune_ui::Ui;
-use crate::slippy::{self, Detail, Error, FileKey, Snapshot, Task};
+use crate::slippy::{self, ActiveTaskStatusItem, Detail, Error, FileKey, Snapshot, Task};
 
 pub(super) const COMPOSER: &str = "slippy-hud-composer";
+pub(super) const BG_ACTIVITY_ROTATE_INTERVAL: Duration = Duration::from_millis(3500);
 static OVERLAY: OnceLock<OverlayHandle<SlippyHud>> = OnceLock::new();
 static GESTURE: Mutex<HudGestureMachine> = Mutex::new(HudGestureMachine::new());
 
@@ -207,6 +208,8 @@ pub(in crate::rune_ui) struct SlippyHud {
     images: Option<ImageCache>,
     waker: Option<Waker>,
     had_keys: bool,
+    bg_activity_task_id: Option<String>,
+    bg_activity_rotated_at: Option<Instant>,
     pub(super) fixture: bool,
 }
 
@@ -279,6 +282,7 @@ impl SlippyHud {
                 self.had_keys = false;
                 self.display_id = None;
                 self.insets = ScreenInsets::default();
+                self.bg_activity_rotated_at = None;
                 self.blur_draft();
                 tx.blur();
                 if let Some(overlay) = overlay {
@@ -361,6 +365,15 @@ impl SlippyHud {
             }
             self.sync_thumbs();
             changed = true;
+        }
+        if self.mode == HudMode::Interactive {
+            let (rotated, wake_in) = self.sync_bg_activity_at(Instant::now());
+            changed |= rotated;
+            if let Some(remaining) = wake_in {
+                tx.wake_after(remaining);
+            }
+        } else {
+            self.bg_activity_rotated_at = None;
         }
         changed
     }
@@ -447,6 +460,111 @@ impl SlippyHud {
             .live_stream
             .as_ref()
             .filter(|live| live.ts == *ts)
+    }
+
+    pub(super) fn active_background_tasks(&self) -> Vec<ActiveTaskStatusItem> {
+        let raw: &[ActiveTaskStatusItem] = if let Some(live) = self
+            .live_stream()
+            .filter(|live| !live.active_tasks.is_empty())
+        {
+            &live.active_tasks
+        } else if let Some(detail) = self.detail() {
+            if !detail.active_tasks.is_empty() {
+                &detail.active_tasks
+            } else if !detail.task.active_tasks.is_empty() {
+                &detail.task.active_tasks
+            } else if let Some(task) = self.selected().filter(|t| !t.active_tasks.is_empty()) {
+                &task.active_tasks
+            } else {
+                &[]
+            }
+        } else if let Some(task) = self.selected().filter(|t| !t.active_tasks.is_empty()) {
+            &task.active_tasks
+        } else {
+            &[]
+        };
+
+        let mut deduped: Vec<ActiveTaskStatusItem> = Vec::with_capacity(raw.len());
+        for item in raw {
+            if item.task_id.trim().is_empty() || item.label.trim().is_empty() {
+                continue;
+            }
+            if let Some(existing) = deduped
+                .iter_mut()
+                .find(|entry| entry.task_id == item.task_id)
+            {
+                let item_running = is_running_status(&item.status);
+                let existing_running = is_running_status(&existing.status);
+                let replace = (item_running && !existing_running)
+                    || (item_running == existing_running && item.updated_at >= existing.updated_at);
+                if replace {
+                    *existing = item.clone();
+                }
+            } else {
+                deduped.push(item.clone());
+            }
+        }
+        deduped.sort_by_key(|item| !is_running_status(&item.status));
+        deduped
+    }
+
+    pub(super) fn current_bg_activity(&self) -> Option<(ActiveTaskStatusItem, usize, usize)> {
+        let tasks = self.active_background_tasks();
+        let total = tasks.len();
+        if total == 0 {
+            return None;
+        }
+        let idx = self
+            .bg_activity_task_id
+            .as_deref()
+            .and_then(|id| tasks.iter().position(|task| task.task_id == id))
+            .unwrap_or(0);
+        Some((tasks[idx].clone(), idx, total))
+    }
+
+    pub(super) fn sync_bg_activity_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        let tasks = self.active_background_tasks();
+        if tasks.is_empty() {
+            let changed = self.bg_activity_task_id.take().is_some()
+                | self.bg_activity_rotated_at.take().is_some();
+            return (changed, None);
+        }
+        if tasks.len() == 1 {
+            let only_id = tasks[0].task_id.clone();
+            let changed = self.bg_activity_task_id.as_deref() != Some(only_id.as_str());
+            self.bg_activity_task_id = Some(only_id);
+            self.bg_activity_rotated_at = None;
+            return (changed, None);
+        }
+
+        let current_idx = self
+            .bg_activity_task_id
+            .as_deref()
+            .and_then(|id| tasks.iter().position(|task| task.task_id == id));
+        match current_idx {
+            None => {
+                self.bg_activity_task_id = Some(tasks[0].task_id.clone());
+                self.bg_activity_rotated_at = Some(now);
+                (true, Some(BG_ACTIVITY_ROTATE_INTERVAL))
+            }
+            Some(idx) => match self.bg_activity_rotated_at {
+                None => {
+                    self.bg_activity_rotated_at = Some(now);
+                    (false, Some(BG_ACTIVITY_ROTATE_INTERVAL))
+                }
+                Some(rotated_at) => {
+                    let elapsed = now.saturating_duration_since(rotated_at);
+                    if elapsed >= BG_ACTIVITY_ROTATE_INTERVAL {
+                        let next_idx = (idx + 1) % tasks.len();
+                        self.bg_activity_task_id = Some(tasks[next_idx].task_id.clone());
+                        self.bg_activity_rotated_at = Some(now);
+                        (true, Some(BG_ACTIVITY_ROTATE_INTERVAL))
+                    } else {
+                        (false, Some(BG_ACTIVITY_ROTATE_INTERVAL - elapsed))
+                    }
+                }
+            },
+        }
     }
 
     pub(super) fn error(&self) -> Option<Error> {
@@ -578,6 +696,10 @@ impl SlippyHud {
     }
 }
 
+fn is_running_status(status: &str) -> bool {
+    status.eq_ignore_ascii_case("running")
+}
+
 pub(in crate::rune_ui) fn fixture_view(ui: &Ui, cx: &mut Cx<Ui>) -> Option<rune::El> {
     Some(hud_view::view(ui.slippy_hud_preview.as_ref()?, cx, |ui| {
         ui.slippy_hud_preview.as_mut().unwrap()
@@ -605,6 +727,7 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
         seq: 1,
         created_at: now - 3_600_000,
         updated_at: now - minutes * 60_000,
+        active_tasks: Vec::new(),
     })
     .collect::<Vec<_>>();
     let thread = tasks[0].clone();
@@ -632,6 +755,7 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
             detail: Some(Ok(Detail {
                 task: thread,
                 messages,
+                active_tasks: Vec::new(),
             })),
             unread: [tasks[1].ts.clone(), tasks[2].ts.clone()].into(),
             tasks,

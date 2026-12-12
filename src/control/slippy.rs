@@ -356,6 +356,7 @@ mod tests {
             seq: 2,
             created_at: 1_796_000_001_000,
             updated_at: 1_796_000_002_000,
+            active_tasks: vec![],
         };
         let send = SlippySendReport {
             ts: task.ts.clone(),

@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod active;
 mod media;
 
+use active::{has_active_tasks, selected_has_active_tasks};
 use media::{next_prewarm, preview, prewarm_one, thumbs};
 
 use super::cache::DiskCache;
@@ -562,15 +564,7 @@ impl Shared {
     }
 
     fn interval(&self) -> Duration {
-        if self.viewed()
-            || self
-                .state
-                .lock()
-                .unwrap()
-                .tasks
-                .values()
-                .any(|task| task.status.active())
-        {
+        if self.viewed() || has_active_tasks(&self.state.lock().unwrap()) {
             FAST
         } else {
             IDLE
@@ -774,7 +768,9 @@ fn run(
             }
             Command::Poll | Command::Refresh => {
                 poll(shared, client, &mut state);
-                detail(shared, client, matches!(command, Command::Refresh));
+                let force =
+                    matches!(command, Command::Refresh) || selected_has_active_tasks(shared);
+                detail(shared, client, force);
             }
             Command::ViewerClosed => {}
             #[cfg(test)]
@@ -1011,11 +1007,29 @@ fn sync_stream(
         shared.tasks_mode,
         move || should_stop(&s_stop),
         move |update| match update {
-            StreamUpdate::Live(live) => s_cb.update(|s| s.live_stream = Some(live)),
+            StreamUpdate::Live(live) => s_cb.update(|s| {
+                if let Some(task) = s.tasks.get_mut(&live.ts)
+                    && task.active_tasks != live.active_tasks
+                {
+                    task.active_tasks = live.active_tasks.clone();
+                }
+                if let Some(entry) = s.details.get_mut(&live.ts)
+                    && (entry.active_tasks != live.active_tasks
+                        || entry.task.active_tasks != live.active_tasks)
+                {
+                    entry.task.active_tasks = live.active_tasks.clone();
+                    entry.active_tasks = live.active_tasks.clone();
+                    if s.selection.as_deref() == Some(live.ts.as_str()) {
+                        s.detail = Some(Ok(entry.clone()));
+                    }
+                }
+                s.live_stream = Some(live);
+            }),
             StreamUpdate::Done {
                 ts,
                 status,
                 message,
+                active_tasks,
             } => {
                 s_cb.update(|s| {
                     if s.live_stream.as_ref().is_some_and(|l| l.ts == ts) {
@@ -1029,6 +1043,7 @@ fn sync_stream(
                         &ts,
                         status,
                         message,
+                        active_tasks,
                     );
                 });
                 let _ = tx.send(Command::Refresh);
@@ -1167,6 +1182,15 @@ fn detail(shared: &Shared, client: &Client, force: bool) {
             shared.update(|state| {
                 if let Ok(detail) = &result {
                     remember(state, detail.clone());
+                    if let Some(task) = state.tasks.get_mut(&detail.task.ts)
+                        && detail.task.seq >= task.seq
+                    {
+                        task.active_tasks = if !detail.active_tasks.is_empty() {
+                            detail.active_tasks.clone()
+                        } else {
+                            detail.task.active_tasks.clone()
+                        };
+                    }
                 }
                 if state.selection.as_deref() != Some(&ts) {
                     return;
@@ -1489,41 +1513,91 @@ impl Handle {
 }
 
 #[cfg(test)]
-#[test]
-fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
-    let (tx1, _rx1) = mpsc::channel();
-    let (tx2, _rx2) = mpsc::channel();
-    let mut pending = VecDeque::new();
-    enqueue(&mut pending, Command::Poll);
-    enqueue(&mut pending, Command::Refresh);
-    enqueue(&mut pending, Command::Select);
-    enqueue(
-        &mut pending,
-        Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
-    );
-    enqueue(
-        &mut pending,
-        Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
-    );
-    enqueue(&mut pending, Command::Stop);
-    let kinds: Vec<&str> = pending
-        .iter()
-        .map(|cmd| match cmd {
-            Command::Stop => "stop",
-            Command::Submit(..) => "submit",
-            Command::Reply(..) => "reply",
-            Command::Select => "select",
-            Command::Refresh => "refresh",
-            Command::Poll => "poll",
-            Command::Preview => "preview",
-            Command::ViewerClosed => "closed",
-            Command::Barrier(..) => "barrier",
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        ["stop", "submit", "reply", "select", "poll", "refresh"]
-    );
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
+        let (tx1, _rx1) = mpsc::channel();
+        let (tx2, _rx2) = mpsc::channel();
+        let mut pending = VecDeque::new();
+        enqueue(&mut pending, Command::Poll);
+        enqueue(&mut pending, Command::Refresh);
+        enqueue(&mut pending, Command::Select);
+        enqueue(
+            &mut pending,
+            Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
+        );
+        enqueue(
+            &mut pending,
+            Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
+        );
+        enqueue(&mut pending, Command::Stop);
+        let kinds: Vec<&str> = pending
+            .iter()
+            .map(|cmd| match cmd {
+                Command::Stop => "stop",
+                Command::Submit(..) => "submit",
+                Command::Reply(..) => "reply",
+                Command::Select => "select",
+                Command::Refresh => "refresh",
+                Command::Poll => "poll",
+                Command::Preview => "preview",
+                Command::ViewerClosed => "closed",
+                Command::Barrier(..) => "barrier",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["stop", "submit", "reply", "select", "poll", "refresh"]
+        );
+    }
+
+    #[test]
+    fn has_active_tasks_tracks_background_activity_even_when_conversation_done() {
+        use super::super::client::ActiveTaskStatusItem;
+
+        let mut state = State::default();
+        assert!(!has_active_tasks(&state));
+
+        let ts = "1796000001.000001".to_owned();
+        state.tasks.insert(
+            ts.clone(),
+            Task {
+                ts: ts.clone(),
+                origin: Origin::Dictation,
+                title: "Main".into(),
+                status: Status::Done,
+                seq: 2,
+                created_at: 1000,
+                updated_at: 2000,
+                active_tasks: vec![ActiveTaskStatusItem {
+                    task_id: "bg-1".into(),
+                    label: "Draft memo".into(),
+                    phase: Some("Gathering notes".into()),
+                    status: "running".into(),
+                    updated_at: 2000,
+                }],
+            },
+        );
+        assert!(has_active_tasks(&state));
+
+        state.tasks.get_mut(&ts).unwrap().active_tasks.clear();
+        assert!(!has_active_tasks(&state));
+
+        state.detail = Some(Ok(Detail {
+            task: state.tasks.get(&ts).unwrap().clone(),
+            messages: Vec::new(),
+            active_tasks: vec![ActiveTaskStatusItem {
+                task_id: "bg-2".into(),
+                label: "Sync CRM".into(),
+                phase: None,
+                status: "queued".into(),
+                updated_at: 2100,
+            }],
+        }));
+        assert!(has_active_tasks(&state));
+    }
 }
 
 #[cfg(test)]

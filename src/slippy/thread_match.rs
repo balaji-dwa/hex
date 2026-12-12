@@ -196,6 +196,7 @@ mod tests {
             seq: 1,
             created_at: 1,
             updated_at: 1,
+            active_tasks: Vec::new(),
         }
     }
 
