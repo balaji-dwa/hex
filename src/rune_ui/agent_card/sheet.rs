@@ -399,9 +399,9 @@ fn mcp_row(state: &AgentCard, p: Paint) -> El {
     };
     let copy = copy
         .variant(ButtonVariant::Neutral)
-        .on_press_tx(|ui: &mut Ui, tx| {
+        .on_press(|ui: &mut Ui, tx: &mut rune::Tx| {
             tx.copy(MCP_COMMAND.to_owned());
-            ui.agent_card.copy(Copied::Mcp);
+            ui.agent_card.copy(Copied::Mcp, tx);
         })
         .build_small_push(p.k)
         .key("agent-mcp-copy");
