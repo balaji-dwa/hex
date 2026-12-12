@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+mod active;
 mod media;
 
+use active::{has_active_tasks, selected_has_active_tasks};
 use media::{next_prewarm, preview, prewarm_one, thumbs};
 
 use super::cache::DiskCache;
@@ -568,42 +570,6 @@ impl Shared {
             IDLE
         }
     }
-}
-
-fn has_active_tasks(state: &State) -> bool {
-    state
-        .tasks
-        .values()
-        .any(|task| task.status.active() || !task.active_tasks.is_empty())
-        || state
-            .detail
-            .as_ref()
-            .and_then(|res| res.as_ref().ok())
-            .is_some_and(|detail| {
-                !detail.active_tasks.is_empty() || !detail.task.active_tasks.is_empty()
-            })
-        || state
-            .live_stream
-            .as_ref()
-            .is_some_and(|live| !live.active_tasks.is_empty())
-}
-
-fn selected_has_active_tasks(shared: &Shared) -> bool {
-    let state = shared.state.lock().unwrap();
-    let Some(ts) = state.selection.as_deref() else {
-        return false;
-    };
-    state
-        .tasks
-        .get(ts)
-        .is_some_and(|task| !task.active_tasks.is_empty())
-        || state.details.get(ts).is_some_and(|detail| {
-            !detail.active_tasks.is_empty() || !detail.task.active_tasks.is_empty()
-        })
-        || state
-            .live_stream
-            .as_ref()
-            .is_some_and(|live| live.ts == ts && !live.active_tasks.is_empty())
 }
 
 impl Worker {
@@ -1547,88 +1513,91 @@ impl Handle {
 }
 
 #[cfg(test)]
-#[test]
-fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
-    let (tx1, _rx1) = mpsc::channel();
-    let (tx2, _rx2) = mpsc::channel();
-    let mut pending = VecDeque::new();
-    enqueue(&mut pending, Command::Poll);
-    enqueue(&mut pending, Command::Refresh);
-    enqueue(&mut pending, Command::Select);
-    enqueue(
-        &mut pending,
-        Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
-    );
-    enqueue(
-        &mut pending,
-        Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
-    );
-    enqueue(&mut pending, Command::Stop);
-    let kinds: Vec<&str> = pending
-        .iter()
-        .map(|cmd| match cmd {
-            Command::Stop => "stop",
-            Command::Submit(..) => "submit",
-            Command::Reply(..) => "reply",
-            Command::Select => "select",
-            Command::Refresh => "refresh",
-            Command::Poll => "poll",
-            Command::Preview => "preview",
-            Command::ViewerClosed => "closed",
-            Command::Barrier(..) => "barrier",
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        ["stop", "submit", "reply", "select", "poll", "refresh"]
-    );
-}
+mod tests {
+    use super::*;
 
-#[cfg(test)]
-#[test]
-fn has_active_tasks_tracks_background_activity_even_when_conversation_done() {
-    use super::client::ActiveTaskStatusItem;
+    #[test]
+    fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
+        let (tx1, _rx1) = mpsc::channel();
+        let (tx2, _rx2) = mpsc::channel();
+        let mut pending = VecDeque::new();
+        enqueue(&mut pending, Command::Poll);
+        enqueue(&mut pending, Command::Refresh);
+        enqueue(&mut pending, Command::Select);
+        enqueue(
+            &mut pending,
+            Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
+        );
+        enqueue(
+            &mut pending,
+            Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
+        );
+        enqueue(&mut pending, Command::Stop);
+        let kinds: Vec<&str> = pending
+            .iter()
+            .map(|cmd| match cmd {
+                Command::Stop => "stop",
+                Command::Submit(..) => "submit",
+                Command::Reply(..) => "reply",
+                Command::Select => "select",
+                Command::Refresh => "refresh",
+                Command::Poll => "poll",
+                Command::Preview => "preview",
+                Command::ViewerClosed => "closed",
+                Command::Barrier(..) => "barrier",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["stop", "submit", "reply", "select", "poll", "refresh"]
+        );
+    }
 
-    let mut state = State::default();
-    assert!(!has_active_tasks(&state));
+    #[test]
+    fn has_active_tasks_tracks_background_activity_even_when_conversation_done() {
+        use super::super::client::ActiveTaskStatusItem;
 
-    let ts = "1796000001.000001".to_owned();
-    state.tasks.insert(
-        ts.clone(),
-        Task {
-            ts: ts.clone(),
-            origin: Origin::Dictation,
-            title: "Main".into(),
-            status: Status::Done,
-            seq: 2,
-            created_at: 1000,
-            updated_at: 2000,
-            active_tasks: vec![ActiveTaskStatusItem {
-                task_id: "bg-1".into(),
-                label: "Draft memo".into(),
-                phase: Some("Gathering notes".into()),
-                status: "running".into(),
+        let mut state = State::default();
+        assert!(!has_active_tasks(&state));
+
+        let ts = "1796000001.000001".to_owned();
+        state.tasks.insert(
+            ts.clone(),
+            Task {
+                ts: ts.clone(),
+                origin: Origin::Dictation,
+                title: "Main".into(),
+                status: Status::Done,
+                seq: 2,
+                created_at: 1000,
                 updated_at: 2000,
+                active_tasks: vec![ActiveTaskStatusItem {
+                    task_id: "bg-1".into(),
+                    label: "Draft memo".into(),
+                    phase: Some("Gathering notes".into()),
+                    status: "running".into(),
+                    updated_at: 2000,
+                }],
+            },
+        );
+        assert!(has_active_tasks(&state));
+
+        state.tasks.get_mut(&ts).unwrap().active_tasks.clear();
+        assert!(!has_active_tasks(&state));
+
+        state.detail = Some(Ok(Detail {
+            task: state.tasks.get(&ts).unwrap().clone(),
+            messages: Vec::new(),
+            active_tasks: vec![ActiveTaskStatusItem {
+                task_id: "bg-2".into(),
+                label: "Sync CRM".into(),
+                phase: None,
+                status: "queued".into(),
+                updated_at: 2100,
             }],
-        },
-    );
-    assert!(has_active_tasks(&state));
-
-    state.tasks.get_mut(&ts).unwrap().active_tasks.clear();
-    assert!(!has_active_tasks(&state));
-
-    state.detail = Some(Ok(Detail {
-        task: state.tasks.get(&ts).unwrap().clone(),
-        messages: Vec::new(),
-        active_tasks: vec![ActiveTaskStatusItem {
-            task_id: "bg-2".into(),
-            label: "Sync CRM".into(),
-            phase: None,
-            status: "queued".into(),
-            updated_at: 2100,
-        }],
-    }));
-    assert!(has_active_tasks(&state));
+        }));
+        assert!(has_active_tasks(&state));
+    }
 }
 
 #[cfg(test)]
