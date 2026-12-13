@@ -165,6 +165,10 @@ pub struct LabsSettings {
     pub airpods_stereo: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
+    /// When dictating into the OpenCode desktop app, paste the dictation's
+    /// audio alongside the words without saving anything to disk (macOS;
+    /// Labs › Paste dictation audio).
+    pub paste_dictation_audio: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
     pub copy_only: bool,
     /// A dictation pastes into the app its capture started in, bringing it
@@ -680,6 +684,7 @@ impl Default for LabsSettings {
             airpods_direct_capture: false,
             airpods_stereo: false,
             keep_on_clipboard: false,
+            paste_dictation_audio: false,
             copy_only: false,
             return_to_app: false,
             horizon_typing: false,
