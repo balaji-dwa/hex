@@ -392,6 +392,7 @@ mod tests {
     unsafe extern "C" {
         fn CFNumberCreate(allocator: *const c_void, kind: isize, value: *const c_void)
         -> CfTypeRef;
+        fn CFGetRetainCount(value: CfTypeRef) -> isize;
         static kCFBooleanFalse: CfTypeRef;
         static kCFNull: CfTypeRef;
     }
@@ -423,6 +424,21 @@ mod tests {
                 &raw const kCFTypeArrayCallBacks,
             )
         })
+    }
+
+    #[test]
+    fn element_iterator_owns_the_array_until_dropped() {
+        // Keep an independent reference so a regression fails before a dangling read.
+        let guard = array(&[&string("not an AX element"), &integer(1)]);
+        let count = || unsafe { CFGetRetainCount(guard.0) };
+        let before = count();
+        // SAFETY: the guard owns a live array. Transfer the extra retain to the iterator.
+        let owned = CfObject(unsafe { CFRetain(guard.0) });
+        let mut items = super::super::element_array_items(owned, 2).unwrap();
+        assert_eq!(count(), before + 1);
+        assert!(matches!(items.next(), Some(None)));
+        drop(items);
+        assert_eq!(count(), before);
     }
 
     #[test]
