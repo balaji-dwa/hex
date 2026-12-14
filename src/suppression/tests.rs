@@ -5931,3 +5931,12 @@ fn lock_active_transitions_hold_to_locked_so_key_release_keeps_recording() {
     );
     assert!(!hotkey.is_recording());
 }
+
+#[test]
+fn slippy_walk_keeps_clicks_drags_and_wheel_on_the_passive_tap() {
+    let (key, passive) = tap_masks(filters_mouse(RuntimeHotkeys::default()));
+    let pointer = MOUSE_MASK | CAPTURE_POINTER_MASK;
+    assert_eq!(key & pointer, 0);
+    assert_eq!(passive & pointer, pointer);
+    assert_eq!(tap_masks(true).0 & CAPTURE_POINTER_MASK, 0);
+}

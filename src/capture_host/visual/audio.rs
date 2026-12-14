@@ -199,8 +199,10 @@ impl AudioCollector {
     }
     pub fn voiced(&self) -> bool {
         self.pcm
-            .chunks_exact(320)
-            .filter(|b| {
+            .as_chunks::<320>()
+            .0
+            .iter()
+            .filter(|&b| {
                 let (r, p) = rms(b);
                 r >= 0.008 && p >= 0.018
             })

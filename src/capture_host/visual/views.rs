@@ -82,7 +82,7 @@ struct Record {
 pub(super) struct ViewTracker {
     geometry: Geometry,
     records: Vec<Record>,
-    generation: u64,
+    pub(super) generation: u64,
     registry: RegionRegistry,
     ring: FrameRing,
     trace: Vec<Sample>,

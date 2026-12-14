@@ -670,14 +670,14 @@ pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
         COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
     };
     use crate::rune_ui::labs::slippy::hud::{self, TapDisposition, TapEvent};
-    use std::time::Instant;
 
     // SAFETY: the caller supplies a valid flags or keyboard event.
     let flags = crate::app_settings::normalized_modifier_flags(
         unsafe { CGEventGetFlags(event) },
         physical_keys::snapshot(),
     );
-    let at = Instant::now();
+    // SAFETY: annotated session timestamps use nanoseconds.
+    let at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
     let option_down = flags & OPTION_KEY_MASK != 0;
     let fn_down = flags & FUNCTION_KEY_MASK != 0;
     let shift_down = flags & SHIFT_KEY_MASK != 0;
@@ -705,4 +705,42 @@ pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
         }
     };
     hud::tap_event(event) == TapDisposition::Swallow
+}
+
+/// Only observes events already on this tap. The Rune panel owns native input.
+pub(super) fn slippy_pointer(kind: u32, event: EventRef) {
+    use crate::rune_ui::labs::slippy::hud;
+    use scrawl_capture::visual::motion::Event;
+    let down = match kind {
+        EVENT_LEFT_MOUSE_DOWN | EVENT_RIGHT_MOUSE_DOWN | EVENT_OTHER_MOUSE_DOWN => Some(true),
+        EVENT_LEFT_MOUSE_UP | EVENT_RIGHT_MOUSE_UP | EVENT_OTHER_MOUSE_UP => Some(false),
+        _ => None,
+    };
+    if !hud::observing_pointer(down.is_some()) {
+        return;
+    }
+    let motion = match kind {
+        EVENT_MOUSE_MOVED => Event::Move,
+        EVENT_SCROLL_WHEEL => Event::Scroll,
+        EVENT_LEFT_MOUSE_DRAGGED | EVENT_RIGHT_MOUSE_DRAGGED | EVENT_OTHER_MOUSE_DRAGGED => {
+            Event::Drag
+        }
+        EVENT_KEY_DOWN => Event::Typing,
+        _ if down.is_some() => Event::Click,
+        _ => return,
+    };
+    // SAFETY: the callback excludes null and synthetic events.
+    let (at, point, button) = unsafe {
+        (
+            CaptureInstant::from_nanos(CGEventGetTimestamp(event)),
+            CGEventGetLocation(event),
+            down.map(|d| {
+                (
+                    CGEventGetIntegerValueField(event, MOUSE_EVENT_BUTTON_NUMBER) as u32,
+                    d,
+                )
+            }),
+        )
+    };
+    hud::observe_pointer(at, [point.x as f32, point.y as f32], motion, button);
 }

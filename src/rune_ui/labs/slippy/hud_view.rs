@@ -23,6 +23,10 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     let dark = cx.system_dark();
     let p = Paint::new(dark, cx.env().scale);
     cx.foreground(p.text());
+    if hud.mode == HudMode::Capture {
+        hud.capture.ribbon.set(cx.window_layout("recording"));
+        return super::capture_view::view(hud, p, state);
+    }
     let root = col()
         .key("slippy-hud")
         .w_full()

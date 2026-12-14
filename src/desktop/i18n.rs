@@ -705,6 +705,8 @@ mod tests {
         include_str!("../rune_ui/labs.rs"),
         include_str!("../rune_ui/labs/team_auth.rs"),
         include_str!("../rune_ui/labs/slippy/mod.rs"),
+        include_str!("../rune_ui/labs/slippy/capture_view.rs"),
+        include_str!("../rune_ui/labs/slippy/hud_composer.rs"),
         include_str!("../rune_ui/labs/slippy/pane.rs"),
         include_str!("../rune_ui/labs/slippy/dictation_pill.rs"),
         include_str!("../rune_ui/labs/group.rs"),

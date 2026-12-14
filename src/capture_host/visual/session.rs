@@ -238,6 +238,7 @@ pub(super) fn start(
                     hud.level = session.audio.level();
                     hud.marks = session.views.marks();
                     hud.private = session.views.private;
+                    hud.view_generation = session.views.generation;
                 }
                 thread::sleep(TICK);
             };

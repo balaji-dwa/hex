@@ -76,6 +76,7 @@ pub(crate) struct VisualHudSnapshot {
     pub marks: usize,
     pub status: Status,
     pub private: bool,
+    pub view_generation: u64,
 }
 
 pub(crate) enum VisualOutcome {
@@ -181,6 +182,7 @@ impl Shared {
                 marks: 0,
                 status: Status::Recording,
                 private: false,
+                view_generation: 0,
             }),
             action: Mutex::default(),
             outcome: Mutex::default(),
