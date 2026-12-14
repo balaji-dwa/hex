@@ -157,20 +157,7 @@ fn dock_insets_push_thread_right_of_left_dock_and_composer_above_bottom_dock() {
 fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_composer() {
     let mut hud = fixture(false);
     hud.single_conversation = true;
-    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-    let mut rt = offscreen::runtime(
-        hud,
-        |hud, cx| hud_view::view(hud, cx, |hud| hud),
-        SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-        text,
-    );
-    rt.on_key = Some(SlippyHud::key);
-    rt.settle_all();
-    rt.frame(0.0);
+    let mut rt = single(hud);
 
     // Exactly one right-anchored glass panel; left and center stay click-through.
     let regions = rt.hit_regions();
@@ -202,19 +189,7 @@ fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_compose
 fn single_conversation_tasks_peek_sits_on_the_right_and_opens_on_click() {
     let mut hud = fixture(true);
     hud.single_conversation = true;
-    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-    let mut rt = offscreen::runtime(
-        hud,
-        |hud, cx| hud_view::view(hud, cx, |hud| hud),
-        SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-        text,
-    );
-    rt.settle_all();
-    rt.frame(0.0);
+    let mut rt = single(hud);
 
     let regions = rt.hit_regions();
     assert_eq!(regions.len(), 1, "regions={regions:?}");
@@ -365,19 +340,7 @@ fn pre_composer_bg_activity_strip_renders_when_done_and_hides_when_empty() {
         detail.task.status = Status::Done;
         detail.active_tasks.clear();
     }
-    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-    let mut rt = offscreen::runtime(
-        hud,
-        |hud, cx| hud_view::view(hud, cx, |hud| hud),
-        SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-        text,
-    );
-    rt.settle_all();
-    rt.frame(0.0);
+    let mut rt = single(hud);
 
     // Hidden when active_tasks is empty.
     assert!(rt.find("slippy-hud-bg-activity").is_none());
@@ -447,19 +410,7 @@ fn peek_panel_shows_bg_activity_when_idle_and_hides_when_active_phase_present() 
             bg_task("bg-2", "Refresh sheet", None, "queued", 20),
         ];
     }
-    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-    let mut rt = offscreen::runtime(
-        hud,
-        |hud, cx| hud_view::view(hud, cx, |hud| hud),
-        SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-        text,
-    );
-    rt.settle_all();
-    rt.frame(0.0);
+    let mut rt = single(hud);
 
     assert!(rt.find("slippy-hud-bg-activity").is_some());
     assert!(rt.find("slippy-hud-bg-activity-more").is_some());
@@ -501,4 +452,176 @@ fn slippy_hud_goldens() {
             offscreen::compare_golden(&name, &path, w, h, &pixels).unwrap();
         }
     }
+}
+
+fn single(hud: SlippyHud) -> Runtime<SlippyHud> {
+    let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+    let mut rt = offscreen::runtime(
+        hud,
+        |hud, cx| hud_view::view(hud, cx, |hud| hud),
+        SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        text,
+    );
+    rt.on_key = Some(SlippyHud::key);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+fn rect(rt: &Runtime<SlippyHud>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key}"))
+        .rect
+}
+
+#[test]
+fn a_running_turn_shows_one_status_in_the_thread_and_no_strip_above_the_composer() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    hud.snapshot.tasks[0].status = Status::Running;
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.task.status = Status::Running;
+        detail.active_tasks = vec![bg_task(
+            "bg-1",
+            "Pull Q4 pipeline",
+            Some("Searching CRM"),
+            "running",
+            10,
+        )];
+    }
+    let mut rt = single(hud);
+    assert!(rt.find("live-phase").is_some());
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
+    // "Working…" alone gives way to what the background task is doing.
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Searching CRM · Pull Q4 pipeline"), "{tree}");
+    assert!(!tree.contains("Working…"), "{tree}");
+
+    // A live stream with its own phase keeps it, still once.
+    rt.update(|hud, _| {
+        hud.snapshot.live_stream = Some(LiveStream {
+            ts: hud.snapshot.selection.clone().unwrap(),
+            status: Status::Running,
+            phase: "Reading the brief".into(),
+            text: String::new(),
+            active_tasks: Vec::new(),
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Reading the brief"), "{tree}");
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
+}
+
+#[test]
+fn a_long_unbroken_token_wraps_inside_its_bubble_and_short_ones_stay_compact() {
+    use crate::slippy::{Message, Role};
+    let token = format!("https://example.com/{}", "a1b2c3d4e5".repeat(7));
+    assert!(token.len() >= 90);
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
+        detail.messages = [(Role::Assistant, token.as_str()), (Role::User, "Hi")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (role, text))| Message {
+                ts: format!("long.{index}"),
+                role,
+                text: text.into(),
+                files: Vec::new(),
+            })
+            .collect();
+    }
+    let rt = single(hud);
+    let [tx, ty, tw, th] = rect(&rt, "slippy-hud-thread");
+    let [lx, ly, lw, lh] = rect(&rt, "message-long.0");
+    assert!(
+        lx > tx && ly > ty && lx + lw < tx + tw && ly + lh < ty + th,
+        "bubble {:?} escapes thread {:?}",
+        [lx, ly, lw, lh],
+        [tx, ty, tw, th]
+    );
+    assert!(lw <= rt.state.bubble_max_w() + 0.5, "{lw}");
+    assert!(
+        lh > 40.0,
+        "a 90-character token wraps onto several lines: {lh}"
+    );
+    let [.., hi_w, _] = rect(&rt, "message-long.1");
+    assert!(hi_w < 120.0, "{hi_w}");
+}
+
+#[test]
+fn sending_takes_precedence_over_stream_and_background_status_even_before_detail_loads() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    hud.snapshot.live_stream = Some(LiveStream {
+        ts: hud.snapshot.selection.clone().unwrap(),
+        status: Status::Running,
+        phase: String::new(),
+        text: "Starting the brief".into(),
+        active_tasks: vec![bg_task("bg-1", "Review notes", None, "running", 1)],
+    });
+    let mut rt = single(hud);
+    assert!(rt.find("live-phase").is_some());
+    assert!(rt.find("slippy-hud-bg-activity").is_none());
+    assert!(rt.accessibility_json().to_string().contains("Review notes"));
+    rt.update(|hud, _| {
+        hud.pending = Some(super::Submission {
+            target: None,
+            text: "Next message".into(),
+            visual: false,
+            response: std::sync::mpsc::channel().1,
+        });
+    });
+    for loaded in [true, false] {
+        if !loaded {
+            rt.update(|hud, _| hud.snapshot.detail = None);
+        }
+        rt.settle_all();
+        rt.frame(0.);
+        assert!(rt.find("message-optimistic").is_some());
+        assert!(rt.find("slippy-hud-bg-activity").is_none());
+        assert!(rt.accessibility_json().to_string().contains("Sending…"));
+    }
+    rt.update(|hud, _| hud.pending = None);
+    rt.frame(0.);
+    assert!(rt.find("live-phase").is_none());
+    assert!(rt.find("slippy-hud-bg-activity").is_some());
+}
+
+#[test]
+fn long_drafts_scroll_inside_the_three_line_composer() {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    let mut rt = single(hud);
+    let (x, y) = rt.find(COMPOSER).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    let draft = "gypq".repeat(80);
+    press(&mut rt, Key::Text(draft.clone()), Mods::default());
+    rt.settle_all();
+    rt.frame(0.);
+    let [_, top, _, h] = rect(&rt, "scroll");
+    let [_, field_top, _, field_h] = rect(&rt, COMPOSER);
+    assert_eq!(rt.state.draft().unwrap().text, draft);
+    assert_eq!(h, 60.);
+    assert!(field_h > h && field_top < top);
+    assert!((field_top + field_h - top - h).abs() < 1.);
+    let [left, _, width, _] = rect(&rt, COMPOSER);
+    rt.pointer_down(left + 4., top + 10.);
+    rt.pointer_move(left + width / 2., top + 30.);
+    rt.pointer_up(left + width / 2., top + 30.);
+    rt.frame(0.);
+    let edit = rt.state.draft().unwrap();
+    assert_ne!(edit.anchor, edit.focus);
+    assert_eq!(rt.state.panel_width(), 368.);
+    assert!(rt.state.scroll_height().is_none());
 }

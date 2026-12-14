@@ -25,6 +25,9 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     cx.foreground(p.text());
     hud.capture.ribbon.set(cx.window_layout("recording"));
     hud.capture.chat.set(cx.window_layout("slippy-hud-thread"));
+    if hud.single_conversation {
+        hud.measure_panel(cx);
+    }
     if hud.mode == HudMode::Capture {
         return super::capture_view::view(hud, p, dark, state);
     }

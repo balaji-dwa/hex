@@ -1,23 +1,20 @@
 use rune::{
-    Color, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, TextEdit, Tx, col, el, row, text,
-    text_input,
+    Color, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, TextEdit, Transition, Tx, col,
+    el, row, text, text_input,
 };
 use rune_kit::ScrollBar;
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL};
 
 use super::capture_view;
-use super::hud::{COMPOSER, SlippyHud};
+use super::hud::{COMPOSER, SCROLL_MAX_H, SlippyHud, resize_handles};
 use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
+use crate::rune_ui::capture_capsule::ink;
 use crate::rune_ui::controls::{CAPSULE, Paint, pulsing_dot, status_dot};
-use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Role, Status};
+use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Message, Role, Status};
 
-pub(super) const SINGLE_PANEL_W: f32 = 368.0;
-const SINGLE_PEEK_W: f32 = 312.0;
-const SINGLE_SCROLL_MAX_H: f32 = 440.0;
 const PANEL_RADIUS: f32 = 18.0;
-const BUBBLE_MAX_W: f32 = 276.0;
 const BUBBLE_R: f32 = 16.0;
 const BUBBLE_TIGHT_R: f32 = 5.0;
 const GROUP_GAP: f32 = 3.0;
@@ -25,6 +22,8 @@ const TURN_GAP: f32 = 10.0;
 const PANEL_GAP: f32 = 8.0;
 const CLOSE_INSET: f32 = 8.0;
 const CLOSE_REST_OPACITY: f32 = 0.02;
+/// How far a take sent from the chat rises into the thread.
+const FLOAT_RISE: f32 = 22.0;
 
 fn slate() -> Color {
     rune::color::hex("#4E6A83").unwrap_or(Color::BLACK)
@@ -46,7 +45,7 @@ pub(super) fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
     let border = if dark {
         p.text().alpha(0.14)
     } else {
-        Color::WHITE.alpha(0.65)
+        p.k.c.border_base.alpha(0.40)
     };
     let contact = Shadow::core_animation(
         0.0,
@@ -69,34 +68,14 @@ pub(super) fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
         .radius(PANEL_RADIUS)
         .continuous_corners()
         .system_material(SystemMaterial::Glass)
-        .fill(p.k.c.bg_base.alpha(if dark { 0.58 } else { 0.66 }))
+        .fill(p.k.c.bg_base.alpha(if dark { 0.58 } else { 0.78 }))
         .border(p.hair, border)
         .box_shadow(contact)
         .box_shadow(ambient)
         .hit()
 }
 
-fn header_dot(hud: &SlippyHud, p: Paint, dark: bool) -> El {
-    let idle = p.text().alpha(if dark { 0.24 } else { 0.20 });
-    let dot = if hud.sending() {
-        pulsing_dot(slate_accent(p, dark))
-    } else if let Some(task) = hud.selected() {
-        let unread = hud.snapshot.unread.contains(&task.ts);
-        match task.status {
-            Status::Running => pulsing_dot(slate_accent(p, dark)),
-            Status::Waiting => pulsing_dot(p.warning()),
-            Status::Failed => status_dot(p.danger()),
-            Status::Queued => status_dot(p.faint()),
-            Status::Done if unread => status_dot(slate_accent(p, dark)),
-            Status::Done => status_dot(idle),
-        }
-    } else {
-        status_dot(idle)
-    };
-    dot.key("status-dot").a11y_hidden()
-}
-
-fn mini_pulsing_dot(p: Paint, dark: bool) -> El {
+pub(super) fn mini_pulsing_dot(p: Paint, dark: bool) -> El {
     pulsing_dot(slate_accent(p, dark))
         .size(6.0, 6.0)
         .radius(3.0)
@@ -160,6 +139,37 @@ fn bg_activity_strip(
         }))
 }
 
+/// A typed message still on its way, unless the thread already holds it.
+fn pending_shown(hud: &SlippyHud) -> Option<&str> {
+    hud.pending_text().filter(|pending| {
+        hud.detail()
+            .and_then(|detail| detail.messages.last())
+            .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
+    })
+}
+
+fn generic_phase(label: &str) -> bool {
+    let core = label.trim().trim_end_matches('…').trim_end_matches("...");
+    core.is_empty() || core.eq_ignore_ascii_case("working") || label.trim() == tr("Working…")
+}
+
+fn thread_phase_label(hud: &SlippyHud) -> Option<String> {
+    let detail = hud.detail()?;
+    let phase = match hud.live_stream() {
+        Some(live) => live.phase.trim().to_owned(),
+        None if detail.task.status.active() => String::new(),
+        None => return None,
+    };
+    if !generic_phase(&phase) {
+        return Some(phase);
+    }
+    let richer = hud
+        .current_bg_activity()
+        .map(|(item, ..)| bg_activity_text(&item))
+        .filter(|copy| !generic_phase(copy));
+    Some(richer.unwrap_or_else(|| tr("Working…").to_owned()))
+}
+
 fn assistant_surface(p: Paint, dark: bool) -> (Color, Color) {
     if dark {
         (p.text().alpha(0.09), p.text().alpha(0.08))
@@ -184,6 +194,44 @@ fn bubble_corners(role: Role, prev_same: bool) -> [f32; 4] {
     }
 }
 
+/// A chat bubble's frame: it hugs short text, stops at `max_w`, and clips
+/// to its own corners so nothing paints outside them.
+fn bubble_frame(key: impl Into<String>, max_w: f32, corners: [f32; 4]) -> El {
+    col()
+        .key(key.into())
+        .max_w(max_w)
+        .shrink()
+        .min_w(0.0)
+        .corners(corners)
+        .clip_corners(corners)
+        .continuous_corners()
+}
+
+/// Message copy that wraps at spaces and breaks a long URL or path only
+/// where it would overflow the bubble.
+fn body(copy: &str, p: Paint, color: Color) -> El {
+    text(copy)
+        .key("body")
+        .font(p.row_title())
+        .color(color)
+        .wrap_anywhere()
+        .min_w(0.0)
+}
+
+fn gap_after(prev: Option<Role>, role: Role) -> f32 {
+    match prev {
+        None => 0.0,
+        Some(prev) if prev == role => GROUP_GAP,
+        Some(_) => TURN_GAP,
+    }
+}
+
+pub(super) fn scroll_key(hud: &SlippyHud) -> String {
+    hud.selected()
+        .map(|task| format!("conversation-{}", task.ts))
+        .unwrap_or_else(|| "conversation-single".to_owned())
+}
+
 pub(super) fn view<S: 'static>(
     hud: &SlippyHud,
     p: Paint,
@@ -192,7 +240,7 @@ pub(super) fn view<S: 'static>(
     state: HudState<S>,
 ) -> El {
     let card = if hud.mode != HudMode::Interactive {
-        peek_panel(hud, p, dark, state)
+        peek::peek_panel(hud, p, dark, state)
     } else {
         interactive_panel(hud, p, dark, state)
     };
@@ -222,25 +270,41 @@ pub(super) fn view<S: 'static>(
 }
 
 fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
-    let scroll_key = hud
-        .selected()
-        .map(|task| format!("conversation-{}", task.ts))
-        .unwrap_or_else(|| "conversation-single".to_owned());
-
-    let viewport = col()
-        .key(scroll_key)
+    let mut viewport = col()
+        .key(scroll_key(hud))
         .shrink()
         .min_h(0.0)
-        .max_h(SINGLE_SCROLL_MAX_H)
+        .max_h(SCROLL_MAX_H);
+    let pending = pending_shown(hud);
+    let floating = hud.pending_visual();
+    let sending = pending.is_some() || floating.is_some();
+    let phase = if sending {
+        None
+    } else {
+        thread_phase_label(hud)
+    };
+    let mut messages = messages_column(hud, p, dark, pending, floating, phase.as_deref());
+    if let Some(h) = hud.scroll_height() {
+        viewport = viewport.h(h).max_h(h);
+        messages = messages.min_h(h).justify_end();
+    }
+    let viewport = viewport
         .scroll(ScrollSpec { stick_bottom: true })
-        .child(messages_column(hud, p, dark))
+        .child(messages)
         .scroll_bar(p.k);
 
-    single_glass(p, dark, "slippy-hud-thread", SINGLE_PANEL_W)
+    single_glass(p, dark, "slippy-hud-thread", hud.panel_width())
         .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
         .child(viewport)
         .child(divider(p, dark))
-        .child(composer_tray(hud, p, dark, state))
+        .child(composer_tray(
+            hud,
+            p,
+            dark,
+            state,
+            !sending && phase.is_none(),
+        ))
+        .children(resize_handles(state))
         .child(hover_close(hud, p, dark, state))
 }
 
@@ -260,7 +324,7 @@ fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudStat
         .size(CAPSULE.close, CAPSULE.close)
         .center()
         .radius(CAPSULE.close / 2.0)
-        .fill(p.k.c.bg_base.alpha(0.92))
+        .fill(p.k.c.bg_base.alpha(0.82))
         .border(p.hair, border)
         .opacity(if hud.chat_hovered || hud.close_focused {
             1.0
@@ -277,20 +341,17 @@ fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudStat
         ))
 }
 
-fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
-    let live = hud.live_stream();
-    let pending_text = hud.pending_text();
-    let task = hud.selected();
-
-    let Some(detail) = hud.detail() else {
-        if let Some(pending) = pending_text {
-            return col()
-                .key("messages")
-                .px(12.0)
-                .py(12.0)
-                .child(optimistic_bubble_row(pending, p, dark, false, 0.0))
-                .child(sending_caption_row(p));
-        }
+fn messages_column(
+    hud: &SlippyHud,
+    p: Paint,
+    dark: bool,
+    pending: Option<&str>,
+    floating: Option<&str>,
+    phase_label: Option<&str>,
+) -> El {
+    let max_w = hud.bubble_max_w();
+    let detail = hud.detail();
+    if detail.is_none() && pending.is_none() && floating.is_none() {
         if let Some(Err(error)) = &hud.snapshot.detail {
             return col().key("messages").px(16.0).py(24.0).child(
                 text(tr(error.message()))
@@ -300,7 +361,7 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                     .wrap(),
             );
         }
-        if task.is_some() {
+        if hud.selected().is_some() {
             return col().key("messages").px(16.0).py(24.0).child(
                 text(tr("Loading…"))
                     .key("detail-state")
@@ -325,96 +386,54 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                     .font(p.description())
                     .color(p.muted()),
             );
-    };
+    }
 
-    let task_ts = detail.task.ts.as_str();
-    let show_pending = pending_text.filter(|pending| {
-        detail
-            .messages
-            .last()
-            .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
-    });
-    let phase_label: Option<String> = if show_pending.is_some() {
-        None
-    } else if let Some(live) = live {
-        Some(if live.phase.is_empty() {
-            tr("Working…").to_owned()
-        } else {
-            live.phase.clone()
-        })
-    } else if detail.task.status.active() {
-        Some(tr("Working…").to_owned())
-    } else {
-        None
-    };
-
+    let live = detail.and_then(|_| hud.live_stream());
     let mut list = col().key("messages").px(12.0).py(12.0);
     let mut prev_role: Option<Role> = None;
 
-    for message in &detail.messages {
-        let prev_same = prev_role == Some(message.role);
-        let gap = match prev_role {
-            None => 0.0,
-            Some(_) if prev_same => GROUP_GAP,
-            Some(_) => TURN_GAP,
-        };
-        list = list.child(message_bubble_row(
-            hud,
-            p,
-            dark,
-            task_ts,
-            &message.ts,
-            message.role,
-            &message.text,
-            &message.files,
-            prev_same,
-            gap,
-        ));
-        prev_role = Some(message.role);
+    if let Some(detail) = detail {
+        for message in &detail.messages {
+            list = list.child(message_bubble_row(
+                hud,
+                p,
+                dark,
+                &detail.task.ts,
+                message,
+                prev_role,
+            ));
+            prev_role = Some(message.role);
+        }
     }
 
-    if let Some(pending) = show_pending {
+    if let Some(pending) = pending {
         let prev_same = prev_role == Some(Role::User);
-        let gap = match prev_role {
-            None => 0.0,
-            Some(_) if prev_same => GROUP_GAP,
-            Some(_) => TURN_GAP,
-        };
+        let gap = gap_after(prev_role, Role::User);
         list = list
-            .child(optimistic_bubble_row(pending, p, dark, prev_same, gap))
-            .child(sending_caption_row(p));
+            .child(optimistic_bubble_row(
+                pending, p, dark, prev_same, gap, max_w,
+            ))
+            .children(floating.is_none().then(|| sending_caption_row(p)));
         prev_role = Some(Role::User);
     }
 
     let streaming_text = live.filter(|l| !l.text.is_empty());
     if let Some(live) = streaming_text {
         let prev_same = prev_role == Some(Role::Assistant);
-        let gap = match prev_role {
-            None => 0.0,
-            Some(_) if prev_same => GROUP_GAP,
-            Some(_) => TURN_GAP,
-        };
         let (bg, border) = assistant_surface(p, dark);
-        let bubble = col()
-            .key("message-streaming")
-            .max_w(BUBBLE_MAX_W)
-            .shrink()
-            .min_w(0.0)
-            .px(12.0)
-            .py(8.0)
-            .corners(bubble_corners(Role::Assistant, prev_same))
-            .continuous_corners()
-            .fill(bg)
-            .border(p.hair, border)
-            .child(
-                text(&live.text)
-                    .key("body")
-                    .font(p.row_title())
-                    .color(p.text())
-                    .wrap(),
-            );
+        let bubble = bubble_frame(
+            "message-streaming",
+            max_w,
+            bubble_corners(Role::Assistant, prev_same),
+        )
+        .px(12.0)
+        .py(8.0)
+        .fill(bg)
+        .border(p.hair, border)
+        .child(body(&live.text, p, p.text()));
+        let gap = gap_after(prev_role, Role::Assistant);
         list = list.child(row().w_full().justify_start().mt(gap).child(bubble));
-        if let Some(phase) = &phase_label {
+        if let Some(phase) = phase_label {
             list = list.child(
                 row()
                     .w_full()
@@ -428,19 +447,19 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                         text(phase)
                             .key("live-phase")
                             .font(p.meta())
-                            .color(p.muted()),
+                            .color(p.muted())
+                            .shrink()
+                            .truncate(),
                     ),
             );
         }
     } else if let Some(phase) = phase_label {
-        let gap = match prev_role {
-            None => 0.0,
-            Some(Role::Assistant) => GROUP_GAP,
-            Some(Role::User) => TURN_GAP,
-        };
         let (bg, border) = assistant_surface(p, dark);
         let bubble = row()
             .key("phase-bubble")
+            .max_w(max_w)
+            .shrink()
+            .min_w(0.0)
             .px(12.0)
             .py(8.0)
             .gap(6.0)
@@ -451,30 +470,41 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
             .border(p.hair, border)
             .child(mini_pulsing_dot(p, dark))
             .child(
-                text(&phase)
+                text(phase)
                     .key("live-phase")
                     .font(p.meta())
-                    .color(p.muted()),
+                    .color(p.muted())
+                    .shrink()
+                    .truncate(),
             );
+        let gap = gap_after(prev_role, Role::Assistant);
         list = list.child(row().w_full().justify_start().mt(gap).child(bubble));
+    }
+
+    if let Some(summary) = floating {
+        let prev_same = prev_role == Some(Role::User) && streaming_text.is_none();
+        let gap = if streaming_text.is_some() {
+            TURN_GAP
+        } else {
+            gap_after(prev_role, Role::User)
+        };
+        list = list.child(floating_bubble_row(summary, p, dark, prev_same, gap, max_w));
     }
 
     list
 }
 
-#[allow(clippy::too_many_arguments)]
 fn message_bubble_row(
     hud: &SlippyHud,
     p: Paint,
     dark: bool,
     task_ts: &str,
-    msg_ts: &str,
-    role: Role,
-    body_text: &str,
-    files: &[AttachmentMeta],
-    prev_same: bool,
-    gap: f32,
+    message: &Message,
+    prev_role: Option<Role>,
 ) -> El {
+    let role = message.role;
+    let files = &message.files;
+    let body_text = &message.text;
     let has_text = !body_text.trim().is_empty();
     let image_only = !has_text && !files.is_empty();
     let text_color = match role {
@@ -482,14 +512,12 @@ fn message_bubble_row(
         Role::Assistant => p.text(),
     };
 
-    let mut bubble = col()
-        .key(format!("message-{msg_ts}"))
-        .max_w(BUBBLE_MAX_W)
-        .shrink()
-        .min_w(0.0)
-        .gap(6.0)
-        .corners(bubble_corners(role, prev_same))
-        .continuous_corners();
+    let mut bubble = bubble_frame(
+        format!("message-{}", message.ts),
+        hud.bubble_max_w(),
+        bubble_corners(role, prev_role == Some(role)),
+    )
+    .gap(6.0);
 
     bubble = if image_only {
         bubble.padding(6.0)
@@ -506,20 +534,14 @@ fn message_bubble_row(
     };
 
     if has_text {
-        bubble = bubble.child(
-            text(body_text)
-                .key("body")
-                .font(p.row_title())
-                .color(text_color)
-                .wrap(),
-        );
+        bubble = bubble.child(body(body_text, p, text_color));
     }
 
     if !files.is_empty() {
         bubble = bubble.child(attachments_row(hud, p, dark, task_ts, role, files));
     }
 
-    let wrapper = row().w_full().mt(gap);
+    let wrapper = row().w_full().mt(gap_after(prev_role, role));
     match role {
         Role::User => wrapper.justify_end().child(bubble),
         Role::Assistant => wrapper.justify_start().child(bubble),
@@ -598,26 +620,63 @@ fn attachments_row(
         }))
 }
 
-fn optimistic_bubble_row(pending: &str, p: Paint, dark: bool, prev_same: bool, gap: f32) -> El {
-    let bubble = col()
-        .key("message-optimistic")
-        .max_w(BUBBLE_MAX_W)
+fn optimistic_bubble_row(
+    pending: &str,
+    p: Paint,
+    dark: bool,
+    prev_same: bool,
+    gap: f32,
+    max_w: f32,
+) -> El {
+    let bubble = bubble_frame(
+        "message-optimistic",
+        max_w,
+        bubble_corners(Role::User, prev_same),
+    )
+    .px(12.0)
+    .py(8.0)
+    .fill(slate().alpha(0.72))
+    .border(p.hair, user_border(dark))
+    .child(body(pending, p, p.k.c.text_contrast.alpha(0.92)));
+    row().w_full().justify_end().mt(gap).child(bubble)
+}
+
+fn floating_bubble_row(
+    summary: &str,
+    p: Paint,
+    dark: bool,
+    prev_same: bool,
+    gap: f32,
+    max_w: f32,
+) -> El {
+    let corners = bubble_corners(Role::User, prev_same);
+    let bubble = row()
+        .key("message-optimistic-visual")
+        .max_w(max_w)
         .shrink()
         .min_w(0.0)
         .px(12.0)
         .py(8.0)
-        .corners(bubble_corners(Role::User, prev_same))
+        .gap(8.0)
+        .center_y()
+        .corners(corners)
+        .clip_corners(corners)
         .continuous_corners()
-        .fill(slate().alpha(0.72))
+        .fill(slate().alpha(0.84))
         .border(p.hair, user_border(dark))
+        .transition(Transition::offset(0.0, FLOAT_RISE).combined(Transition::opacity()))
         .child(
-            text(pending)
-                .key("body")
-                .font(p.row_title())
-                .color(p.k.c.text_contrast.alpha(0.92))
-                .wrap(),
-        );
-    row().w_full().justify_end().mt(gap).child(bubble)
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(ink::ink_red())
+                .a11y_hidden(),
+        )
+        .child(body(summary, p, p.k.c.text_contrast.alpha(0.92)).shrink());
+    col()
+        .w_full()
+        .mt(gap)
+        .child(row().w_full().justify_end().child(bubble))
+        .child(sending_caption_row(p))
 }
 
 fn sending_caption_row(p: Paint) -> El {
@@ -632,138 +691,6 @@ fn sending_caption_row(p: Paint) -> El {
 #[path = "hud_composer.rs"]
 mod composer;
 use composer::composer_tray;
-
-fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
-    let age = hud.selected().map(|task| age_for(hud, task.updated_at));
-    let header = row()
-        .key("peek-header")
-        .gap(8.0)
-        .center_y()
-        .child(header_dot(hud, p, dark))
-        .child(
-            text(tr("Slippy"))
-                .key("title")
-                .font(p.strong())
-                .color(p.text())
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
-        .children(age.filter(|a| !a.is_empty()).map(|age| {
-            text(&age)
-                .key("time")
-                .font(p.tabular(p.meta()))
-                .color(p.faint())
-        }));
-
-    let live = hud.live_stream();
-    let preview_text: Option<&str> = live
-        .filter(|l| !l.text.is_empty())
-        .map(|l| l.text.as_str())
-        .or_else(|| {
-            hud.detail().and_then(|detail| {
-                detail
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == Role::Assistant && !m.text.trim().is_empty())
-                    .or_else(|| detail.messages.last())
-                    .map(|m| m.text.as_str())
-            })
-        });
-    let phase_label: Option<String> = live
-        .map(|l| {
-            if l.phase.is_empty() {
-                tr("Working…").to_owned()
-            } else {
-                l.phase.clone()
-            }
-        })
-        .or_else(|| {
-            hud.selected()
-                .filter(|task| task.status.active())
-                .map(|_| tr("Working…").to_owned())
-        });
-
-    let active_tasks = hud.active_background_tasks();
-    let has_bg_activity = phase_label.is_none() && !active_tasks.is_empty();
-
-    let mut content = col().px(14.0).py(12.0).gap(8.0).child(header);
-    if let Some(preview) = preview_text {
-        let (bg, border) = assistant_surface(p, dark);
-        content = content.child(
-            col()
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .corners([12.0, 12.0, 12.0, 4.0])
-                .continuous_corners()
-                .fill(bg)
-                .border(p.hair, border)
-                .child(
-                    text(preview)
-                        .key("latest-message")
-                        .font(p.row_title())
-                        .color(p.text())
-                        .wrap()
-                        .max_lines(4),
-                ),
-        );
-    } else if phase_label.is_none() && !has_bg_activity {
-        content = content.child(
-            text(tr("No messages yet"))
-                .key("empty")
-                .font(p.description())
-                .color(p.muted()),
-        );
-    }
-
-    if let Some(phase) = phase_label {
-        content = content.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(mini_pulsing_dot(p, dark))
-                .child(
-                    text(&phase)
-                        .key("live-phase")
-                        .font(p.meta())
-                        .color(p.muted()),
-                ),
-        );
-    } else if let Some(first) = active_tasks.first() {
-        let total = active_tasks.len();
-        let copy = bg_activity_text(first);
-        content = content.child(
-            row()
-                .key("slippy-hud-bg-activity")
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(bg_activity_dot(&first.status, p, dark))
-                .child(
-                    text(&copy)
-                        .key("slippy-hud-bg-activity-text")
-                        .font(p.meta())
-                        .color(p.muted())
-                        .grow(1.0)
-                        .shrink()
-                        .truncate(),
-                )
-                .children((total > 1).then(|| {
-                    text(format!("+{}", total - 1))
-                        .key("slippy-hud-bg-activity-more")
-                        .font(p.tabular(p.meta()))
-                        .color(p.faint())
-                })),
-        );
-    }
-
-    single_glass(p, dark, "slippy-hud-thread", SINGLE_PEEK_W)
-        .hover(p.text().alpha(if dark { 0.04 } else { 0.025 }))
-        .role("button")
-        .label(tr("Open Slippy"))
-        .on_press(move |model: &mut S, tx: &mut Tx| state(model).open(tx))
-        .cursor(rune::Cursor::Pointer)
-        .child(content)
-}
+pub(super) use composer::{round_cancel, round_send};
+#[path = "hud_peek.rs"]
+mod peek;

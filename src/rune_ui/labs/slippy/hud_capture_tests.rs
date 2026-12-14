@@ -1,4 +1,6 @@
 use super::*;
+use crate::rune_ui::controls::MODAL;
+use crate::rune_ui::labs::slippy::hud_tasks_view::scroll_key;
 use crate::rune_ui::offscreen;
 use rune::{Env, Runtime, render::Gpu, text::TextSystem};
 
@@ -456,4 +458,185 @@ fn walk_uses_annotates_capped_path_and_discards_tiny_strokes() {
     assert!(!telemetry.shift_held.load(Ordering::Acquire));
     assert!(telemetry.live_ink.lock().unwrap().is_none());
     assert!(crate::capture_host::ink_source().is_none());
+}
+
+fn rect(rt: &Runtime<SlippyHud>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key}"))
+        .rect
+}
+
+fn drag(rt: &mut Runtime<SlippyHud>, key: &str, dx: f32, dy: f32) {
+    // The view reads the viewport's height a frame after it lays out.
+    rt.frame(0.);
+    rt.frame(0.);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.);
+    rt.pointer_move(x + dx / 2., y + dy / 2.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x + dx, y + dy);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + dx, y + dy);
+    rt.frame(0.);
+}
+
+#[test]
+fn tap_send_floats_the_take_into_the_open_chat() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    click(&mut rt, "capture-send");
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert!(rt.state.capture.hint.is_none());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("capture-panel").is_none());
+    assert!(rt.find(COMPOSER).is_some());
+    rt.settle_all();
+    rt.frame(0.);
+    let [tx, ty, tw, th] = rect(&rt, "slippy-hud-thread");
+    let [bx, by, bw, bh] = rect(&rt, "message-optimistic-visual");
+    assert!(bx > tx && by > ty && bx + bw < tx + tw && by + bh < ty + th);
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Screen recording · 00:12"), "{tree}");
+    assert!(tree.contains("Sending…"), "{tree}");
+    assert!(!tree.contains("Sent to Slippy"), "{tree}");
+    // A failure brings the take's panel back under the chat to retry.
+    rt.update(|hud, _| {
+        hud.capture.job = SettledJob::Failed;
+        hud.capture.inline = None;
+    });
+    rt.frame(0.);
+    assert!(rt.find("capture-panel").is_some());
+    assert!(rt.find("message-optimistic-visual").is_none());
+}
+
+#[test]
+fn resize_handles_widen_the_chat_and_its_capture_panel_together() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    assert_eq!(rect(&rt, "slippy-hud-thread")[2], 368.);
+    drag(&mut rt, "resize-w", -100., 0.);
+    let [chat_x, _, chat_w, h0] = rect(&rt, "slippy-hud-thread");
+    let [bar_x, _, bar_w, _] = rect(&rt, "recording");
+    assert_eq!(chat_w, 468.);
+    assert_eq!((bar_x, bar_w), (chat_x, chat_w));
+    assert_eq!(rt.state.bubble_max_w(), 376.);
+    // A corner grows both ways; the top edge follows the pointer because
+    // the centred panel grows at both ends.
+    drag(&mut rt, "resize-nw", -40., -30.);
+    let [_, _, w2, h2] = rect(&rt, "slippy-hud-thread");
+    assert_eq!(w2, 508.);
+    assert!((h2 - (h0 + 60.)).abs() < 1., "{h0} -> {h2}");
+    assert!(rt.state.scroll_height().is_some());
+    // The widest panel stops at its limit.
+    drag(&mut rt, "resize-w", -900., 0.);
+    assert_eq!(rect(&rt, "slippy-hud-thread")[2], 680.);
+    assert!(rt.find("close").is_some());
+}
+
+#[test]
+fn a_resized_chat_fits_a_smaller_display_and_restores_its_size_on_return() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    drag(&mut rt, "resize-nw", -900., -900.);
+    let wide = rt.state.panel_width();
+    let tall = rt.state.scroll_height().unwrap();
+    rt.set_viewport((560., 480.), 2.);
+    rt.settle_all();
+    rt.frame(0.);
+    let [x, y, w, _] = rect(&rt, "slippy-hud-thread");
+    let [bar_x, bar_y, bar_w, bar_h] = rect(&rt, "recording");
+    assert_eq!(rt.state.panel_width(), 560. - 2. * MODAL.margin - 48.);
+    assert_eq!((x, w), (bar_x, bar_w));
+    assert!(y >= rt.state.insets.top + MODAL.margin);
+    assert!(bar_y + bar_h <= 480. - MODAL.margin);
+    assert!(rt.state.scroll_height().unwrap() < tall);
+    click(&mut rt, "capture-cancel");
+    rt.update(|hud, tx| hud.close(tx));
+    rt.set_viewport(SIZE, 2.);
+    rt.update(|hud, tx| hud.open(tx));
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.state.panel_width(), wide);
+    assert_eq!(rt.state.scroll_height(), Some(tall));
+}
+
+#[test]
+fn a_voice_only_send_keeps_the_composer_and_survives_focus_loss() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, _| {
+        hud.capture.marks.clear();
+        hud.snapshot.selection = None;
+    });
+    rt.frame(0.);
+    click(&mut rt, "capture-send");
+    assert_eq!(rt.state.pending_visual(), Some("Screen recording · 00:12"));
+    rt.update(|hud, tx| hud.on_focus(true, tx));
+    rt.frame(0.);
+    rt.key(KeyEvent {
+        key: Key::Text("Next question".into()),
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.draft().unwrap().text, "Next question");
+    rt.update(|hud, tx| {
+        hud.snapshot.selection = Some(hud.snapshot.tasks[0].ts.clone());
+        hud.on_focus(false, tx);
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.draft().unwrap().text, "Next question");
+    assert_eq!(rt.state.capture.job, SettledJob::InFlight);
+    click(&mut rt, "close");
+    assert!(rt.state.pending_visual().is_none());
+    assert_eq!(rt.state.capture.job, SettledJob::InFlight);
+}
+
+#[test]
+fn the_snapshot_can_replace_the_bubble_before_the_worker_finishes() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    click(&mut rt, "capture-send");
+    rt.update(|hud, _| {
+        hud.snapshot.visual_writes += 1;
+        let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
+        detail.messages.push(slippy::Message {
+            ts: "1800000003.000000".into(),
+            role: slippy::Role::User,
+            text: "Submitted walkthrough".into(),
+            files: vec![],
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    assert!(rt.find("message-1800000003.000000").is_some());
+    assert!(rt.find("message-optimistic-visual").is_none());
+    assert!(rt.find("capture-panel").is_none());
+}
+
+#[test]
+fn resizing_a_long_chat_keeps_the_newest_message_visible_and_the_scrollbar_clear() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    click(&mut rt, "capture-cancel");
+    rt.update(|hud, _| {
+        let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
+        detail.messages[0].text = "Wrapping descenders gypq ".repeat(100);
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    drag(&mut rt, "resize-s", 0., -200.);
+    let key = scroll_key(&rt.state);
+    let [x, y, w, h] = rect(&rt, &key);
+    assert_eq!(rt.scroll_at_bottom(&key), Some(true));
+    let [_, last_y, _, last_h] = rect(&rt, "message-1800000001.000001");
+    assert!(last_y >= y && last_y + last_h <= y + h);
+    for key in ["resize-n", "resize-w", "resize-nw", "resize-sw", "resize-s"] {
+        let [left, top, width, _] = rect(&rt, key);
+        assert!(left + width <= x + w - 12. || top >= y + h, "{key}");
+    }
+    assert!(rt.scroll_max_f64(&key).unwrap().1 > 150.);
+    rt.wheel(x + w - 12., y + h / 2., 150.);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.scroll_at_bottom(&key), Some(false));
+    assert_eq!(rt.state.panel_width(), w);
+    click(&mut rt, "close");
+    assert_eq!(rt.state.mode, HudMode::Hidden);
 }

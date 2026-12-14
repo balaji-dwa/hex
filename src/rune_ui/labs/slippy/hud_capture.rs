@@ -3,6 +3,7 @@ use super::*;
 use crate::capture_host::visual::{
     self, SessionId, StartError, Status, VisualEntry, VisualHandle, VisualOutcome, VisualStartSpec,
 };
+use crate::desktop::i18n::{tr, tr_fill};
 use crate::slippy::{AccountEpoch, Attachment, Origin, SubmitDestination, SubmitPayload};
 use scrawl_capture::visual::{Pin, motion::Event};
 use std::sync::{
@@ -95,9 +96,13 @@ pub(in crate::rune_ui::labs::slippy) enum Control {
     Open,
 }
 
+pub(super) struct InlineSend {
+    summary: String,
+    visual_writes: u64,
+}
+
 #[derive(Default)]
 pub(in crate::rune_ui::labs::slippy) struct Capture {
-    pub enabled: bool,
     pub phase: InputPhase,
     pub job: SettledJob,
     pub display: Option<hud_insets::DisplayMetrics>,
@@ -116,6 +121,7 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub detail: String,
     pub hint: Option<(&'static str, Instant)>,
     pub staged: Option<Context>,
+    pub(super) inline: Option<InlineSend>,
     id: Option<SessionId>,
     epoch: Option<AccountEpoch>,
     generation: u64,
@@ -124,6 +130,10 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
 }
 
 impl Capture {
+    pub fn sending_inline(&self) -> bool {
+        self.inline.is_some() && matches!(self.job, SettledJob::Sealing | SettledJob::InFlight)
+    }
+
     fn valid_for(&self, epoch: Option<AccountEpoch>, generation: u64) -> bool {
         self.epoch.is_some() && self.epoch == epoch && self.generation == generation
     }
@@ -308,6 +318,12 @@ impl Capture {
 }
 
 impl SlippyHud {
+    pub(in crate::rune_ui::labs::slippy) fn pending_visual(&self) -> Option<&str> {
+        let inline = self.capture.inline.as_ref()?;
+        (self.capture.sending_inline() && inline.visual_writes == self.snapshot.visual_writes)
+            .then_some(inline.summary.as_str())
+    }
+
     pub(super) fn apply_action(&mut self, action: HudAction, tx: &mut Tx) -> bool {
         match action {
             HudAction::Begin(phase) => self.begin_capture(phase, tx),
@@ -346,7 +362,11 @@ impl SlippyHud {
                         h.cancel(at, Some(Duration::from_secs(3)));
                     } else {
                         h.stop_and_send(at.max(self.capture.last_mark_at.unwrap_or(at)));
-                        self.present(HudMode::Capture, tx);
+                        if self.mode == HudMode::Interactive {
+                            self.float_into_chat(tx);
+                        } else {
+                            self.present(HudMode::Capture, tx);
+                        }
                     }
                 } else {
                     self.finish_capture(None, tx);
@@ -360,14 +380,39 @@ impl SlippyHud {
         true
     }
 
+    fn float_into_chat(&mut self, tx: &mut Tx) {
+        let c = &mut self.capture;
+        let seconds = c.elapsed.as_secs();
+        let mut summary = format!(
+            "{} · {:02}:{:02}",
+            tr("Screen recording"),
+            seconds / 60,
+            seconds % 60
+        );
+        if !c.marks.is_empty() {
+            summary = format!(
+                "{summary} · {}",
+                tr_fill("Marks {}", &c.marks.len().to_string())
+            );
+        }
+        c.inline = Some(InlineSend {
+            summary,
+            visual_writes: self.snapshot.visual_writes,
+        });
+        if !self.fixture {
+            gesture(HudGestureMachine::promote);
+            if let Some(overlay) = OVERLAY.get() {
+                overlay.request_keys();
+            }
+        }
+        tx.focus(COMPOSER, false);
+    }
+
     /// Drops a walkthrough started from the chat at once, with no undo
     /// window, and keeps the chat open to read or type in.
     pub(super) fn discard_walkthrough(&mut self, tx: &mut Tx) {
         if self.fixture {
-            self.capture = Capture {
-                enabled: self.capture.enabled,
-                ..Default::default()
-            };
+            self.capture = Capture::default();
             return;
         }
         gesture(|m| {
@@ -392,7 +437,6 @@ impl SlippyHud {
             id: Some(id),
             phase,
             ready: matches!(phase, InputPhase::Walk(_)),
-            enabled: true,
             epoch: visual::account_epoch(),
             generation: crate::dictation::audio::visual::generation(),
             display: hud_insets::display_for_pointer(),
@@ -467,10 +511,7 @@ impl SlippyHud {
 
     fn finish_capture(&mut self, hint: Option<&'static str>, tx: &mut Tx) {
         input::listen(None);
-        self.capture = Capture {
-            enabled: input::enabled(),
-            ..Default::default()
-        };
+        self.capture = Capture::default();
         self.capture.hint = hint.map(|s| (s, Instant::now() + Duration::from_millis(1200)));
         let mode = gesture(|m| {
             m.settle(SettledJob::None);
@@ -485,10 +526,7 @@ impl SlippyHud {
     }
 
     pub(super) fn remove_context(&mut self) {
-        self.capture = Capture {
-            enabled: self.capture.enabled,
-            ..Default::default()
-        };
+        self.capture = Capture::default();
         if !self.fixture {
             gesture(|m| m.settle(SettledJob::None));
         }
@@ -507,6 +545,12 @@ impl SlippyHud {
             match control {
                 Control::Cancel if self.mode == HudMode::Interactive => {
                     self.discard_walkthrough(tx);
+                }
+                Control::Send if self.mode == HudMode::Interactive && self.capture.phase.live() => {
+                    self.capture.phase = InputPhase::Idle;
+                    self.capture.active = None;
+                    self.capture.job = SettledJob::InFlight;
+                    self.float_into_chat(tx);
                 }
                 Control::Cancel | Control::Discard => {
                     self.capture.job = SettledJob::None;
@@ -558,18 +602,15 @@ impl SlippyHud {
     }
 
     pub(super) fn poll_capture(&mut self, tx: &mut Tx) -> bool {
-        let enabled = input::enabled();
-        let changed = self.capture.enabled != enabled;
-        self.capture.enabled = enabled;
         if let Some((_, until)) = self.capture.hint {
-            if !enabled || Instant::now() >= until {
+            if !input::enabled() || Instant::now() >= until {
                 self.finish_capture(None, tx);
                 return true;
             }
             tx.wake_after(until.saturating_duration_since(Instant::now()));
         }
         if self.capture.id.is_none() {
-            return changed;
+            return false;
         }
         if !self.capture.valid() {
             tracing::warn!(target: "hex::slippy", "Capture no longer valid");
@@ -590,7 +631,7 @@ impl SlippyHud {
             Duration::from_millis(50)
         });
         let Some(handle) = self.capture.handle.as_ref() else {
-            return changed;
+            return false;
         };
         if self.capture.display.is_some_and(|display| {
             hud_insets::display_by_id(display.id)
@@ -633,6 +674,7 @@ impl SlippyHud {
                     input::listen(None);
                     self.capture.handle = None;
                     self.capture.marks.clear();
+                    self.capture.inline = None;
                     self.capture.job = SettledJob::Ready;
                     self.capture.staged = Some(Context::new(text_context, attachments));
                     gesture(|m| {
@@ -645,6 +687,7 @@ impl SlippyHud {
                     tracing::warn!(target: "hex::slippy", can_send, "Visual capture paused for review");
                     self.capture.can_send = can_send;
                     self.capture.detail = speech;
+                    self.capture.inline = None;
                 }
                 VisualOutcome::Failed {
                     message,
@@ -652,13 +695,16 @@ impl SlippyHud {
                 } => {
                     tracing::warn!(target: "hex::slippy", "Visual submission can be retried");
                     self.capture.detail = message.into();
+                    self.capture.inline = None;
                 }
                 VisualOutcome::Failed { message, .. } => {
                     tracing::warn!(target: "hex::slippy", "Visual submission failed");
                     self.finish_capture(Some(message), tx);
                 }
-                VisualOutcome::Sent => self.finish_capture(Some("Sent to Slippy"), tx),
-                VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
+                VisualOutcome::Sent if self.mode != HudMode::Interactive => {
+                    self.finish_capture(Some("Sent to Slippy"), tx)
+                }
+                VisualOutcome::Sent | VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
                     self.finish_capture(None, tx)
                 }
             }
@@ -667,77 +713,9 @@ impl SlippyHud {
     }
 }
 
-pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
-    let mut hud = fixture(false);
-    hud.single_conversation = true;
-    hud.capture.enabled = true;
-    // A 14-inch MacBook Pro's menu bar, except the ribbon, which records
-    // an external display's.
-    let bar: f32 = if scene == "mac-slippy-ribbon" {
-        24.
-    } else {
-        32.
-    };
-    let frame = [0., 0., 980., 760.];
-    hud.capture.display = Some(hud_insets::DisplayMetrics {
-        id: 1,
-        frame,
-        visible: [0., f64::from(bar), 980., 760. - f64::from(bar)],
-    });
-    hud.insets.top = bar;
-    // A tap from the chat records under its card; the rest show the panel alone.
-    if scene != "mac-slippy-chat-show" {
-        hud.mode = HudMode::Capture;
-    }
-    let c = &mut hud.capture;
-    c.elapsed = Duration::from_secs(12);
-    c.level = 0.86;
-    c.phase = match scene {
-        "mac-slippy-hold" => InputPhase::Hold,
-        "mac-slippy-ribbon" | "mac-slippy-chat-show" => InputPhase::Walk(InkState::Off),
-        "mac-slippy-inking" => InputPhase::Walk(InkState::Down),
-        "mac-slippy-undo" => {
-            c.job = SettledJob::Grace;
-            c.remaining = Duration::from_millis(2050);
-            return hud;
-        }
-        _ => unreachable!(),
-    };
-    c.view = 1;
-    let mark = |pin, shape, generation| Mark {
-        pin: scrawl_capture::visual::Pin(pin),
-        shape,
-        at: CaptureInstant::ZERO,
-        generation,
-    };
-    match c.phase {
-        InputPhase::Hold => {
-            c.marks
-                .push(mark(1, Shape::Box([114., 156.], [356., 244.]), 1));
-            c.marks
-                .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
-            c.marks
-                .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
-        }
-        InputPhase::Walk(InkState::Down) => {
-            let path: Vec<[f32; 2]> = (0..88)
-                .map(|i| {
-                    let angle = i as f32 * 0.08;
-                    [
-                        438. + 116. * angle.cos() + i as f32 * 0.22,
-                        342. + 54. * angle.sin() - i as f32 * 0.18,
-                    ]
-                })
-                .collect();
-            c.active = Some(mark(1, Shape::Ink(path), 1));
-        }
-        // A highlight from an earlier view, dimmed.
-        _ => c
-            .marks
-            .push(mark(1, Shape::Box([114., 156.], [356., 244.]), 0)),
-    }
-    hud
-}
+#[path = "hud_capture_fixture.rs"]
+mod scenes;
+pub(in crate::rune_ui) use scenes::capture_fixture;
 
 #[cfg(test)]
 #[path = "hud_capture_tests.rs"]
