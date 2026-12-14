@@ -28,6 +28,34 @@ impl CapsLockLight {
     }
 }
 
+/// Which rows lead with an icon under Labs › New settings layout.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRowsIcons {
+    /// Every row that has an icon shows it.
+    #[default]
+    All,
+    /// Only General's groups of unlike rows (Transcription, App, Agents) keep
+    /// theirs; the rest read by their heading.
+    Limited,
+    /// No row shows an icon.
+    None,
+}
+
+impl SettingsRowsIcons {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 3] = [Self::All, Self::Limited, Self::None];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Limited => "Limited",
+            Self::None => "None",
+        }
+    }
+}
+
 /// How a normal dictation's text is written (Labs › Dictation style): the
 /// iPhone app's four styles. Every choice is punctuation and case rules
 /// only, with no model.
@@ -129,7 +157,7 @@ pub struct LabsSettings {
     /// in Toggle: a held Hold capture and a double-tap lock take it too
     /// (every OS; Labs › Cancel in any mode).
     pub cancel_any_mode: bool,
-    /// The engine unloads the speech model after `unload_idle_minutes` (5, 15 default, 30, 60) unused (issue 442).
+    /// The engine unloads the speech model after `unload_idle_minutes` (1, 5, 15 default, 30, 60) unused (issue 442).
     pub unload_idle: bool,
     pub unload_idle_minutes: u32,
     /// With Release microphone while idle on, the microphone stays open for
@@ -425,6 +453,14 @@ pub struct LabsSettings {
     /// Auto picks only among `auto_languages` on a model that can be
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
+    /// Every settings view in flat groups, with General grouped by job, plainer
+    /// names and one-click controls (Labs › New settings layout).
+    pub settings_rows: bool,
+    /// Labs › New settings layout: which rows lead with an icon.
+    pub settings_rows_icons: SettingsRowsIcons,
+    /// Labs › New settings layout: the agent setup on General is finished
+    /// (a prompt was copied), so its steps fold away.
+    pub settings_rows_agents_done: bool,
     /// The languages Labs › Only my languages limits Auto to, as language
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
@@ -567,7 +603,7 @@ pub struct LabsSettings {
 pub const LOCAL_TEAM_AUTH_ORIGIN: &str = "http://127.0.0.1:8788";
 
 /// The idle times Labs › Free memory when idle offers, in minutes.
-pub const UNLOAD_IDLE_MINUTES: [u32; 4] = [5, 15, 30, 60];
+pub const UNLOAD_IDLE_MINUTES: [u32; 5] = [1, 5, 15, 30, 60];
 
 /// The gap above the Dock or the screen's bottom edge the dictation HUD
 /// keeps while Labs › HUD height is off, in points.
@@ -754,6 +790,9 @@ impl Default for LabsSettings {
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
             only_my_languages: false,
+            settings_rows: false,
+            settings_rows_icons: SettingsRowsIcons::All,
+            settings_rows_agents_done: false,
             auto_languages: Vec::new(),
             annotate_agent_tools: false,
             annotate_agent_install: false,
