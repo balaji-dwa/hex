@@ -4,6 +4,7 @@ use rune_theme_opencode::icons;
 
 use super::{Paint, Planner, Slide, model};
 
+mod day;
 mod slides;
 
 pub(super) fn copy(key: &str, value: impl Into<String>, p: Paint) -> El {
@@ -417,7 +418,7 @@ pub(super) fn view(planner: &Planner, cx: &mut Cx<Planner>) -> El {
         Slide::Today => slides::today_slide(planner, p),
         Slide::Outcome => slides::outcome_slide(planner, p),
         Slide::Breakdown => slides::breakdown(planner, p),
-        Slide::DayView => slides::day_view(planner, p),
+        Slide::DayView => day::day_view(planner, p),
     };
 
     // Keep outer and card padding identical across every slide so the header never jumps.
