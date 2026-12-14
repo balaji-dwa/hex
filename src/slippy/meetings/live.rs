@@ -34,7 +34,7 @@ use self::http::{
 use self::stream::{AskDeltaWire, INITIAL_RECONNECT_BACKOFF, run_sse_worker};
 pub(crate) use self::types::{ActiveTask, CardKind, LiveCard, PrepSheet, Snapshot, StreamingAsk};
 use self::types::{LiveEventWire, TurnRequestWire, TurnWire, build_turns, wire_event_to_card};
-use crate::meeting::{MeetingSource, TranscriptEntry};
+use crate::meeting::{MeetingSource, Speakers, TranscriptEntry};
 use crate::slippy::telemetry::{Emitter, duration_ms, live_beacon};
 use crate::team_auth::{Client, now_ms};
 
@@ -44,6 +44,7 @@ const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 
 enum Command {
     Entries(Arc<[TranscriptEntry]>),
+    Speakers(Speakers),
     Provisional(TurnWire),
     #[cfg(test)]
     Ask(String, Instant),
@@ -205,6 +206,14 @@ pub(crate) fn push_entries(local_id: &str, entries: Arc<[TranscriptEntry]>) {
         && session.local_id == local_id
     {
         let _ = session.tx.send(Command::Entries(entries));
+    }
+}
+
+pub(crate) fn update_speakers(local_id: &str, speakers: Speakers) {
+    if let Some(session) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && session.local_id == local_id
+    {
+        let _ = session.tx.send(Command::Speakers(speakers));
     }
 }
 
@@ -665,6 +674,20 @@ fn enqueue_live(pending: &mut VecDeque<Command>, command: Command) {
                 pending.push_back(Command::Provisional(turn));
             }
         }
+        Command::Speakers(speakers) => {
+            if let Some(slot) = pending
+                .iter_mut()
+                .find(|q| matches!(q, Command::Speakers(..)))
+            {
+                *slot = Command::Speakers(speakers);
+            } else {
+                let pos = pending
+                    .iter()
+                    .position(|q| matches!(q, Command::Entries(..) | Command::Provisional(..)))
+                    .unwrap_or(pending.len());
+                pending.insert(pos, Command::Speakers(speakers));
+            }
+        }
         Command::Entries(entries) => {
             if let Some(slot) = pending
                 .iter_mut()
@@ -810,6 +833,7 @@ fn run_session<F>(
     };
 
     let mut sent_turns: usize = 0;
+    let mut speakers = Speakers::default();
     let mut last_provisional_by_speaker: HashMap<String, String> = HashMap::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
 
@@ -858,11 +882,14 @@ fn run_session<F>(
                 });
                 let _ = control_tx.send(ControlCommand::CancelTask(task_id, Instant::now(), 0.0));
             }
+            Some(Command::Speakers(next)) => {
+                speakers = next;
+            }
             Some(Command::Entries(entries)) => {
                 if entries.len() <= sent_turns {
                     continue;
                 }
-                let delta = build_turns(&entries[sent_turns..], sent_turns);
+                let delta = build_turns(&entries[sent_turns..], sent_turns, &speakers);
                 if delta.is_empty() {
                     sent_turns = entries.len();
                     continue;

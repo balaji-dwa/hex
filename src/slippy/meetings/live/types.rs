@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::meeting::{MeetingSource, TranscriptEntry};
+use crate::meeting::{MeetingSource, NameSource, Speakers, TranscriptEntry};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +158,11 @@ pub(super) struct FeedbackRequestWire {
     pub(super) helpful: bool,
 }
 
-pub(super) fn build_turns(slice: &[TranscriptEntry], offset: usize) -> Vec<TurnWire> {
+pub(super) fn build_turns(
+    slice: &[TranscriptEntry],
+    offset: usize,
+    speakers: &Speakers,
+) -> Vec<TurnWire> {
     slice
         .iter()
         .enumerate()
@@ -170,7 +174,22 @@ pub(super) fn build_turns(slice: &[TranscriptEntry], offset: usize) -> Vec<TurnW
             let speaker = match entry.source {
                 MeetingSource::Microphone => "You".to_owned(),
                 MeetingSource::System => match entry.speaker {
-                    Some(ref id) => format!("Speaker {id}"),
+                    Some(ref id) => match speakers.get(id) {
+                        Some(found)
+                            if found.is_named()
+                                && matches!(
+                                    found.name_source(),
+                                    NameSource::CallApp | NameSource::User
+                                ) =>
+                        {
+                            found.display_label().to_owned()
+                        }
+                        Some(found) => found
+                            .voice_label()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("Speaker {}", id.number())),
+                        None => format!("Speaker {}", id.number()),
+                    },
                     None => "Remote".to_owned(),
                 },
             };

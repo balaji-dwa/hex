@@ -110,9 +110,9 @@ pub use recording::recording;
 #[cfg(test)]
 pub use retention::audio_expired;
 pub use retention::{expire, expire_audio, list, retention_for};
-pub use speakers::{Label, Labels, SpeakerName, Speakers, Tracks, VoiceCluster};
-#[cfg(test)]
-pub use speakers::{NameSource, SpeakerId};
+pub use speakers::{
+    Label, Labels, NameSource, SpeakerId, SpeakerName, Speakers, Tracks, VoiceCluster,
+};
 pub use transcript::{TranscriptReader, final_progress};
 pub use turn::coalesce_transcript;
 pub use warning::TrackWarning;
@@ -813,6 +813,8 @@ fn record_chapters(
 /// Saves the speaker table the in-call transcript's lines now point into.
 fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: Speakers) {
     keep_rename(directory, manifest);
+    #[cfg(target_os = "macos")]
+    crate::slippy::meetings::live::update_speakers(&manifest.id, speakers.clone());
     manifest.speakers = speakers;
     if let Err(error) = write_manifest(directory, manifest) {
         tracing::warn!(%error, meeting = manifest.id, "could not record meeting speakers");

@@ -87,6 +87,10 @@ static NOBODY: Speakers = Speakers(Vec::new());
 pub struct SpeakerId(NonZeroU32);
 
 impl SpeakerId {
+    pub fn number(&self) -> u32 {
+        self.0.get()
+    }
+
     pub(super) fn numbered(number: u32) -> Option<Self> {
         NonZeroU32::new(number).map(Self)
     }
@@ -291,6 +295,26 @@ pub struct Speaker {
 }
 
 impl Speaker {
+    pub fn id(&self) -> &SpeakerId {
+        &self.id
+    }
+
+    pub fn display_label(&self) -> &str {
+        self.display_str()
+    }
+
+    pub fn is_named(&self) -> bool {
+        self.name.is_some()
+    }
+
+    pub fn voice_label(&self) -> Option<&str> {
+        self.voice.as_ref().map(VoiceCluster::as_str)
+    }
+
+    pub fn name_source(&self) -> NameSource {
+        self.from
+    }
+
     pub(super) fn display_str(&self) -> &str {
         if let Some(ref name) = self.name {
             name.as_str()
@@ -328,6 +352,14 @@ pub struct Speakers(pub(super) Vec<Speaker>);
 impl Speakers {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Speaker> {
+        self.0.iter()
+    }
+
+    pub fn get(&self, id: &SpeakerId) -> Option<&Speaker> {
+        self.find(id)
     }
 
     pub(super) fn find(&self, id: &SpeakerId) -> Option<&Speaker> {
