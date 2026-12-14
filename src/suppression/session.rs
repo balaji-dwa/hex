@@ -69,6 +69,7 @@ pub(super) fn is_chord_evidence(code: u16, flags: u64, hotkeys: RuntimeHotkeys) 
         .any(|binding| is_own_globe_key(code, binding));
     code != ESCAPE_KEY_CODE
         && !own_globe_key
+        && !planner_press(code, flags)
         && !hotkeys
             .all()
             .iter()
@@ -115,6 +116,62 @@ pub(super) fn physical_event_instant(raw: u64, now: CaptureInstant) -> (CaptureI
 /// Signed milliseconds from `from` to `to`.
 pub(super) fn signed_ms(to: CaptureInstant, from: CaptureInstant) -> f64 {
     (i128::from(to.as_nanos()) - i128::from(from.as_nanos())) as f64 / 1e6
+}
+
+/// kVK_ANSI_P. Use the physical key, independent of the character the
+/// current input source produces for Option-Shift-P.
+const PLANNER_KEY: u16 = 35;
+
+pub(super) fn planner_binding() -> RuntimeHotkey {
+    use crate::app_settings::{HotkeyModifiers, ModifierSide};
+    RuntimeHotkey {
+        key_code: Some(PLANNER_KEY),
+        modifiers: HotkeyModifiers {
+            option: Some(ModifierSide::Either),
+            shift: Some(ModifierSide::Either),
+            ..Default::default()
+        },
+    }
+}
+
+pub(super) fn planner_press(code: u16, flags: u64) -> bool {
+    code == PLANNER_KEY
+        && crate::rune_ui::planner::macos::enabled_now()
+        && planner_binding().matches_key_press(code, flags)
+}
+
+/// Keep ownership until P comes up, even if the modifiers come up first or
+/// the lab is turned off. Only the first down reaches the shortcut reducer.
+fn planner_tap(context: &EventTapContext, event_type: u32, event: EventRef) -> bool {
+    // SAFETY: The session callback supplied a live keyboard event.
+    let code = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) as u16 };
+    if code != PLANNER_KEY {
+        return false;
+    }
+    let down = event_type == EVENT_KEY_DOWN;
+    // SAFETY: The session callback supplied a live keyboard event.
+    let flags = crate::app_settings::normalized_modifier_flags(
+        unsafe { CGEventGetFlags(event) },
+        physical_keys::snapshot(),
+    );
+    if down {
+        let take = !crate::app_settings::shortcuts_suspended() && planner_press(code, flags);
+        // SAFETY: This is a live keyboard event. A repeat can also be the
+        // first edge observed after the tap resumes.
+        if unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0 {
+            return context.planner_key_held.load(Ordering::Relaxed) || take;
+        }
+        context.planner_key_held.store(take, Ordering::Relaxed);
+        if !take {
+            return false;
+        }
+    } else if !context.planner_key_held.swap(false, Ordering::Relaxed) {
+        return false;
+    }
+    // SAFETY: Annotated session event timestamps are nanoseconds.
+    let at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
+    send_input(context, InputEvent::Key { code, down, flags }, at);
+    true
 }
 
 pub(super) unsafe extern "C" fn event_callback(
@@ -203,6 +260,11 @@ pub(super) unsafe extern "C" fn event_callback(
         EVENT_FLAGS_CHANGED | EVENT_KEY_DOWN | EVENT_KEY_UP
     ) && crate::rune_ui::labs::slippy::hud::is_active()
         && tap::slippy_hud_tap(event_type, event)
+    {
+        return ptr::null_mut();
+    }
+    if matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP)
+        && planner_tap(context, event_type, event)
     {
         return ptr::null_mut();
     }

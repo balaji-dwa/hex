@@ -366,7 +366,7 @@ impl Feature {
                 "A cancelled dictation keeps what you said in History, labeled Cancelled"
             }
             Self::Planner => {
-                "Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option."
+                "Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or with ⌥⇧P."
             }
             Self::TeamAuth => self.description(),
             Self::VocabularyFiles => {

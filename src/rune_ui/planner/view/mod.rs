@@ -406,21 +406,7 @@ pub(super) fn view(planner: &Planner, cx: &mut Cx<Planner>) -> El {
         planner.slide.title()
     };
 
-    let subtitle = if planner.slide == Slide::DayView {
-        match planner.option_mode {
-            super::OptionPeekMode::TapOrHold => {
-                "Check off steps here, tap or hold ⌥ Option, or use Today’s Steps in the menu bar."
-            }
-            super::OptionPeekMode::TapOnly => {
-                "Check off steps here, tap ⌥ Option to pin Today’s Steps, or hold it to glance."
-            }
-            super::OptionPeekMode::MenuBarOnly => {
-                "Check off steps here, or open Today’s Steps from Hex’s menu bar anytime."
-            }
-        }
-    } else {
-        planner.slide.subtitle()
-    };
+    let subtitle = planner.slide.subtitle();
 
     let body = match planner.slide {
         Slide::Progress => slides::weekly_review(planner, p),

@@ -224,7 +224,6 @@ pub fn listen(
         ),
     );
     hotkeys.configure(CaptureInstant::now());
-    let mut planner_option_tap = crate::rune_ui::planner::peek::OptionTapDetector::default();
     let hud = indicator;
     let caps_lock = crate::caps_lock_dictation::CapsLockDictation::new();
     let indicator = DictationSink {
@@ -968,20 +967,7 @@ pub fn listen(
             // An Annotate capture never takes the dictation shortcut: it
             // dictates as usual while the capture records, the capture's own
             // narration hearing the same microphone timeline.
-            let option_tapped = capture_actions::observe_planner_option_tap(
-                &mut planner_option_tap,
-                input_event,
-                capture_at,
-            );
             for (shortcut, action) in hotkeys.process(input_event, capture_at) {
-                // A clean short Option tap (< 280 ms) while Labs › Planner is on
-                // toggles Today's Steps; discard the provisional capture instead
-                // of transcribing stray background audio.
-                let action = if option_tapped && action == HotkeyAction::Finish {
-                    HotkeyAction::Cancel
-                } else {
-                    action
-                };
                 let (raw, print) = hotkeys.resolve_action(shortcut, action);
                 // Only a physical edge from the owner of a shortcut recording.
                 // Control requests also use CancelShortcut, but never come here.
@@ -1020,11 +1006,8 @@ pub fn listen(
                     emit_engine_state(&mut events, false, &dictation_worker, &input.device_name())?;
                     continue;
                 }
-                let defer_start_tone = hotkeys.defers_start_tone(
-                    shortcut,
-                    crate::rune_ui::planner::macos::enabled_now(),
-                    crate::rune_ui::labs::slippy::hud::is_active(),
-                );
+                let defer_start_tone = hotkeys
+                    .defers_start_tone(shortcut, crate::rune_ui::labs::slippy::hud::is_active());
                 let accepted = handle_hotkey_action(
                     action,
                     raw,
@@ -1052,9 +1035,6 @@ pub fn listen(
                     hotkeys.suspend(shortcut);
                 }
             }
-            if option_tapped && !hotkeys.any_recording() {
-                crate::rune_ui::planner::macos::on_option_tap();
-            }
         }
         if programmatic.is_none()
             && !hotkey_capture_suspended
@@ -1068,10 +1048,10 @@ pub fn listen(
             // The press is a real capture now: read its page once, here
             // rather than on every provisional press. A tap this loop never
             // sees that way asks when it finishes instead. A capture pressed
-            // while the microphone was released (or while bare-Option Hold
-            // mode shares short Option taps with Planner) still owes its tone
-            // here once its stream has delivered audio; before that, the audio
-            // owner reports `ReadyIntentional` with the first audio instead.
+            // while the microphone was released or while Slippy HUD shares
+            // the shortcut's first key still owes its tone once the stream
+            // delivers audio. Before that, the audio owner reports
+            // `ReadyIntentional` with the first audio instead.
             context.intend();
             crate::rune_ui::planner::macos::on_dictation_intentional();
             if release.take_deferred_tone() {
@@ -1081,7 +1061,6 @@ pub fn listen(
         if !hotkeys.any_recording() && programmatic.is_none() {
             crate::rune_ui::planner::macos::on_dictation_capture_ended();
         }
-        capture_actions::poll_planner_option_tap(&mut planner_option_tap, hotkeys.any_recording());
         // Only once every queued edge is handled, so a release already seen
         // ends the press first.
         if !hotkey_capture_suspended && input_monitor.pending_events().oldest().is_none() {

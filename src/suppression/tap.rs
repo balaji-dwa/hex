@@ -217,6 +217,7 @@ pub(super) fn run_event_tap(
         microphone_key: Mutex::new(crate::app_settings::MicrophoneKey::default()),
         shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
         function_held: AtomicBool::new(false),
+        planner_key_held: AtomicBool::new(false),
     });
     let context_ptr = &raw mut *context;
     // SAFETY: This is the dedicated event-tap thread's current run loop.

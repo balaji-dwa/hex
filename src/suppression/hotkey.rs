@@ -21,6 +21,7 @@ pub enum HotkeyAction {
     /// or Escape while a Hold capture is held.
     CancelShortcut,
     PasteLast,
+    PlannerSteps,
     /// Labs › Model switch shortcut: swap the dictation model with the saved
     /// other one. It records nothing and ends no capture.
     ModelSwitch,
@@ -327,8 +328,7 @@ impl DictationHotkey {
     }
 
     /// True when this shortcut is bare Option in Hold mode (not Toggle), so
-    /// Labs › Planner and Slippy HUD defer the start tone until the hold
-    /// registers.
+    /// Slippy HUD defers the start tone until the hold registers.
     pub fn is_bare_option_hold(&self) -> bool {
         let m = self.binding.modifiers;
         !self.toggle
@@ -859,7 +859,12 @@ impl DictationHotkey {
                 | HotkeyAction::CancelShortcut
                 | HotkeyAction::Discard(_),
             ) => self.cancel_confirm.ended(),
-            Some(HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting)
+            Some(
+                HotkeyAction::PasteLast
+                | HotkeyAction::PlannerSteps
+                | HotkeyAction::ModelSwitch
+                | HotkeyAction::Meeting,
+            )
             | None => {}
         }
         action
@@ -982,6 +987,16 @@ impl DictationHotkey {
             return None;
         }
 
+        if fresh_key_down
+            && let InputEvent::Key { code, flags, .. } = event
+            && planner_press(code, flags)
+        {
+            if self.is_locked() {
+                return None;
+            }
+            self.state = State::Dirty;
+            return Some(HotkeyAction::PlannerSteps);
+        }
         if fresh_key_down
             && let Some(action) = paste_action(event, crate::app_settings::runtime_hotkeys())
         {

@@ -167,25 +167,17 @@ impl Hotkeys {
             .any(DictationHotkey::is_recording)
     }
 
-    /// True when Planner or Slippy HUD shares this Hold shortcut's first key
-    /// (bare Option for Planner or Slippy HUD, bare Fn for Slippy HUD), so the
+    /// True when Slippy HUD shares the first key of a Hold shortcut, so the
     /// start tone waits until the hold is intentional. Never defers Raw,
     /// CapsLock, Toggle, or unrelated bindings.
-    pub(super) fn defers_start_tone(
-        &self,
-        shortcut: Shortcut,
-        planner_enabled: bool,
-        slippy_hud_active: bool,
-    ) -> bool {
+    pub(super) fn defers_start_tone(&self, shortcut: Shortcut, slippy_hud_active: bool) -> bool {
         if !matches!(shortcut, Shortcut::Dictation | Shortcut::Second) {
             return false;
         }
         let Some(machine) = self.machine(shortcut) else {
             return false;
         };
-        (planner_enabled && machine.is_bare_option_hold())
-            || (slippy_hud_active
-                && (machine.is_bare_option_hold() || machine.is_bare_function_hold()))
+        slippy_hud_active && (machine.is_bare_option_hold() || machine.is_bare_function_hold())
     }
 
     /// Whether a machine other than `shortcut`'s has a double-tap gesture
@@ -472,7 +464,7 @@ impl Hotkeys {
     }
 
     /// Cancels any active shortcut dictation capture (such as when the user
-    /// clicks a task on the Option-key Planner overlay) so releasing the key
+    /// clicks a task on the Planner overlay) so releasing the key
     /// afterward never transcribes or pastes.
     pub(super) fn cancel_active_capture(&mut self) -> bool {
         let mut cancelled = false;
@@ -569,6 +561,7 @@ impl Hotkeys {
                 (active.raw, None)
             }
             HotkeyAction::PasteLast
+            | HotkeyAction::PlannerSteps
             | HotkeyAction::Meeting
             | HotkeyAction::ModelSwitch
             | HotkeyAction::Cancel
@@ -609,6 +602,12 @@ impl Hotkeys {
         at: CaptureInstant,
     ) -> Vec<(Shortcut, HotkeyAction)> {
         let mut actions = Vec::new();
+        // Dispatch Planner on the owner of a provisional press so its
+        // capture metadata is withdrawn too. A locked owner ignores it.
+        let planner_owner = self
+            .active
+            .as_ref()
+            .map_or(Shortcut::Dictation, |active| active.shortcut);
         for shortcut in Shortcut::all() {
             // A Caps Lock machine whose Lab is off takes no input at all.
             if shortcut == Shortcut::CapsLock && !self.caps_lock_enabled {
@@ -622,8 +621,8 @@ impl Hotkeys {
                 Some(HotkeyAction::Start) if others_recording => {
                     machine.suspend();
                 }
-                // Every machine carries the shared Paste Last and model switch
-                // keys; one action is enough.
+                Some(HotkeyAction::PlannerSteps) if shortcut != planner_owner => {}
+                // All machines see shared shortcuts. Dispatch each only once.
                 Some(
                     HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting,
                 ) if shortcut != Shortcut::Dictation => {}
@@ -819,7 +818,7 @@ mod tests {
         assert!(!hotkeys.any_recording());
     }
 
-    /// Clicking a step on the Option-key Planner overlay cancels an active
+    /// Clicking a step on the Planner overlay cancels an active
     /// Option-hold dictation so releasing Option never transcribes or pastes.
     #[test]
     fn cancelling_active_capture_prevents_option_release_from_transcribing() {
@@ -961,7 +960,81 @@ mod tests {
     }
 
     #[test]
-    fn planner_only_defers_start_tone_for_bare_option_hold_dictation() {
+    fn planner_leaves_bare_option_alone_and_withdraws_a_provisional_chord() {
+        use crate::app_settings::{OPTION_KEY_MASK, SHIFT_KEY_MASK};
+        use crate::rune_ui::planner::macos::set_enabled_for_test;
+        let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
+        let option = InputEvent::Flags(OPTION_KEY_MASK);
+        let chord = OPTION_KEY_MASK | SHIFT_KEY_MASK;
+        let press = InputEvent::Key {
+            code: 35,
+            down: true,
+            flags: chord,
+        };
+        let release = InputEvent::Key {
+            code: 35,
+            down: false,
+            flags: 0,
+        };
+        assert!(hotkeys().process(press, at(0)).is_empty());
+        set_enabled_for_test(true);
+        for duration in [100, 500] {
+            let mut keys = hotkeys();
+            assert!(!keys.defers_start_tone(Shortcut::Dictation, false));
+            assert_eq!(
+                keys.process(option, at(0)),
+                [(Shortcut::Dictation, HotkeyAction::Start)]
+            );
+            assert_eq!(
+                keys.process(InputEvent::Flags(0), at(duration)),
+                [(Shortcut::Dictation, HotkeyAction::Finish)]
+            );
+        }
+        // Option first, with and without a separate Shift flags edge.
+        for shift_edge in [false, true] {
+            let mut keys = hotkeys();
+            keys.second = Some(DictationHotkey::with_binding(
+                false,
+                at(0),
+                false,
+                RuntimeHotkey::default(),
+            ));
+            for (shortcut, action) in keys.process(option, at(0)) {
+                keys.resolve_action(shortcut, action);
+            }
+            assert!(keys.any_recording());
+            if shift_edge {
+                for (shortcut, action) in keys.process(InputEvent::Flags(chord), at(20)) {
+                    assert!(matches!(action, HotkeyAction::Discard(_)));
+                    keys.resolve_action(shortcut, action);
+                }
+            }
+            let actions = keys.process(press, at(40));
+            assert_eq!(actions, [(Shortcut::Dictation, HotkeyAction::PlannerSteps)]);
+            keys.resolve_action(actions[0].0, actions[0].1);
+            assert!(!keys.any_recording());
+            assert!(keys.active.is_none());
+            assert!(keys.process(press, at(60)).is_empty());
+            assert!(
+                keys.process(InputEvent::Flags(OPTION_KEY_MASK), at(80))
+                    .is_empty()
+            );
+            assert!(keys.process(release, at(90)).is_empty());
+            assert!(keys.process(InputEvent::Flags(0), at(100)).is_empty());
+        }
+        let mut keys = hotkeys();
+        let mut second =
+            DictationHotkey::with_binding(false, at(0), false, RuntimeHotkey::default());
+        assert!(second.lock());
+        keys.second = Some(second);
+        keys.begin_capture(Shortcut::Second, false);
+        assert!(keys.process(press, at(120)).is_empty());
+        assert!(keys.any_recording(), "a hands-free recording stays active");
+        set_enabled_for_test(false);
+    }
+
+    #[test]
+    fn only_slippy_hud_defers_bare_option_and_fn_hold_start_tones() {
         let now = CaptureInstant::ZERO;
         let option = crate::app_settings::HotkeyBinding {
             modifiers: crate::app_settings::HotkeyModifiers {
@@ -1006,46 +1079,42 @@ mod tests {
         };
 
         assert!(
-            hotkeys.defers_start_tone(Shortcut::Dictation, true, false),
-            "bare-Option Hold dictation defers start tone while Planner is on"
-        );
-        assert!(
-            hotkeys.defers_start_tone(Shortcut::Dictation, false, true),
+            hotkeys.defers_start_tone(Shortcut::Dictation, true),
             "bare-Option Hold dictation defers start tone while Slippy HUD is active"
         );
         assert!(
-            !hotkeys.defers_start_tone(Shortcut::Dictation, false, false),
-            "neither Planner nor Slippy HUD active keeps provisional start tone"
+            !hotkeys.defers_start_tone(Shortcut::Dictation, false),
+            "without Slippy HUD, bare Option keeps its provisional start tone"
         );
         assert!(
-            !hotkeys.defers_start_tone(Shortcut::Second, true, true),
+            !hotkeys.defers_start_tone(Shortcut::Second, true),
             "non-Option/Fn second shortcut keeps its provisional start tone"
         );
         assert!(
-            !hotkeys.defers_start_tone(Shortcut::Raw, true, true),
+            !hotkeys.defers_start_tone(Shortcut::Raw, true),
             "raw shortcut keeps its provisional start tone"
         );
         assert!(
-            !hotkeys.defers_start_tone(Shortcut::CapsLock, true, true),
+            !hotkeys.defers_start_tone(Shortcut::CapsLock, true),
             "Caps Lock keeps its provisional start tone"
         );
 
         // Bare Option in Toggle mode never defers its start tone.
         hotkeys.dictation.set_toggle(true);
         assert!(
-            !hotkeys.defers_start_tone(Shortcut::Dictation, true, true),
+            !hotkeys.defers_start_tone(Shortcut::Dictation, true),
             "Toggle mode keeps its provisional start tone"
         );
 
-        // Second shortcut bound to bare Option in Hold mode defers for Planner or Slippy HUD.
+        // Second shortcut bound to bare Option in Hold mode defers only for Slippy HUD.
         hotkeys.second = Some(DictationHotkey::with_binding(false, now, true, option));
-        assert!(hotkeys.defers_start_tone(Shortcut::Second, true, false));
-        assert!(hotkeys.defers_start_tone(Shortcut::Second, false, true));
+        assert!(!hotkeys.defers_start_tone(Shortcut::Second, false));
+        assert!(hotkeys.defers_start_tone(Shortcut::Second, true));
 
-        // Bare Fn in Hold mode defers for Slippy HUD, not Planner.
+        // Bare Fn in Hold mode defers only for Slippy HUD.
         hotkeys.second = Some(DictationHotkey::with_binding(false, now, true, function));
-        assert!(!hotkeys.defers_start_tone(Shortcut::Second, true, false));
-        assert!(hotkeys.defers_start_tone(Shortcut::Second, false, true));
+        assert!(!hotkeys.defers_start_tone(Shortcut::Second, false));
+        assert!(hotkeys.defers_start_tone(Shortcut::Second, true));
     }
 
     /// Raw and print compose cleanly (`hex dictation start --raw --print` or

@@ -197,7 +197,7 @@ impl Feature {
             }
             Self::TeamAuth => "Sign in with your team Google account to sync Hex context later",
             Self::Planner => {
-                "A focused daily morning ritual and weekly review, saved locally on your Mac. Turns on Launch at login; Escape or Not now snoozes for five minutes. Open Today’s Steps from the menu bar (or with Option when not in Toggle dictation) to check off steps anytime. With Option alone as your Hold dictation key, the start tone waits until the hold registers so taps stay quiet."
+                "A focused daily morning ritual and weekly review, saved locally on your Mac. Turns on Launch at login; Escape or Not now snoozes for five minutes. Press ⌥⇧P (Option + Shift + P) or choose Today’s Steps from the menu bar to check off steps anytime."
             }
             Self::SpeakersOnly => {
                 "Apply \"While dictating\" only when sound plays through speakers; headphones are left alone"
