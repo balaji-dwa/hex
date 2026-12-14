@@ -1,13 +1,11 @@
-//! The single-conversation panel's size, for this session only. Its right
-//! edge sits on the screen's right margin and it is centred vertically, so
-//! its left edge and corners resize it, and a top or bottom edge moves
-//! twice as far as the pointer would on its own (both edges move).
+//! The chat stays right-aligned and vertically centred, so a vertical drag
+//! changes its height by twice the pointer travel.
 use std::cell::Cell;
 
-use rune::{Cursor, Drag, El, Phase, Tx, el};
+use rune::{Cursor, Cx, Drag, El, Phase, Tx, el};
 
-use super::super::hud_view::HudState;
-use super::{SlippyHud, hud_insets};
+use super::super::{hud_tasks_view::scroll_key, hud_view::HudState};
+use super::{HudMode, SlippyHud};
 use crate::rune_ui::controls::MODAL;
 
 const PANEL_W: f32 = 368.0;
@@ -31,8 +29,8 @@ pub(in crate::rune_ui::labs::slippy) struct PanelSize {
     w: Option<f32>,
     h: Option<f32>,
     start: Option<Start>,
-    /// The conversation viewport's height last frame, where a height drag starts.
-    pub viewport: Cell<Option<f32>>,
+    bounds: Cell<Option<(f32, f32)>>,
+    viewport: Cell<Option<f32>>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +41,7 @@ struct Start {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::rune_ui::labs::slippy) enum Edge {
+enum Edge {
     W,
     Nw,
     Sw,
@@ -98,13 +96,29 @@ impl Edge {
 }
 
 impl SlippyHud {
-    pub(in crate::rune_ui::labs::slippy) fn panel_width(&self) -> f32 {
-        self.size.w.unwrap_or(PANEL_W)
+    // Clamp the rendered size without losing the user's choice on a larger screen.
+    pub(in crate::rune_ui::labs::slippy) fn measure_panel<S>(&self, cx: &Cx<S>) {
+        let (w, h) = cx.window_size();
+        let i = &self.insets;
+        let room_w = w - i.left - i.right - 2.0 * MODAL.margin;
+        let room_h = h - i.top - i.bottom - 2.0 * MODAL.margin;
+        let max_w = (room_w - SIDE_ROOM)
+            .clamp(MIN_W, MAX_W)
+            .min(room_w.max(0.0));
+        let max_h = (room_h - CHROME_H).clamp(0.0, MAX_H);
+        self.size.bounds.set(Some((max_w, max_h)));
+        if self.mode == HudMode::Interactive {
+            let key = scroll_key(self);
+            self.size.viewport.set(cx.layout_size(&key).map(|[_, h]| h));
+        }
     }
 
-    /// The conversation's fixed height once someone has dragged it.
+    pub(in crate::rune_ui::labs::slippy) fn panel_width(&self) -> f32 {
+        self.size.w.unwrap_or(PANEL_W).min(self.size_bounds().0)
+    }
+
     pub(in crate::rune_ui::labs::slippy) fn scroll_height(&self) -> Option<f32> {
-        self.size.h
+        self.size.h.map(|h| h.min(self.size_bounds().1))
     }
 
     pub(in crate::rune_ui::labs::slippy) fn bubble_max_w(&self) -> f32 {
@@ -112,24 +126,12 @@ impl SlippyHud {
     }
 
     fn size_bounds(&self) -> (f32, f32) {
-        let display = self.capture.display.or_else(|| {
-            self.display_id
-                .filter(|_| !self.fixture)
-                .and_then(hud_insets::display_by_id)
-        });
-        let Some(display) = display else {
-            return (MAX_W, MAX_H);
-        };
-        let [.., w, h] = display.frame.map(|v| v as f32);
-        let i = &self.insets;
-        let room_w = w - i.left - i.right - 2.0 * MODAL.margin - SIDE_ROOM;
-        let room_h = h - i.top - i.bottom - 2.0 * MODAL.margin - CHROME_H;
-        (room_w.clamp(MIN_W, MAX_W), room_h.clamp(MIN_H, MAX_H))
+        self.size.bounds.get().unwrap_or((MAX_W, MAX_H))
     }
 
-    pub(in crate::rune_ui::labs::slippy) fn resize(&mut self, edge: Edge, drag: &Drag) {
+    fn resize(&mut self, edge: Edge, drag: &Drag) {
         if drag.phase == Phase::Down {
-            let h = self.size.h.or(self.size.viewport.get());
+            let h = self.size.viewport.get().or_else(|| self.scroll_height());
             self.size.start = Some(Start {
                 saved: (self.size.w, self.size.h),
                 w: self.panel_width(),
@@ -139,7 +141,7 @@ impl SlippyHud {
         let Some(start) = self.size.start else { return };
         if drag.phase == Phase::Up {
             self.size.start = None;
-            if drag.cancelled() {
+            if drag.cancelled() || (drag.dx == 0.0 && drag.dy == 0.0) {
                 (self.size.w, self.size.h) = start.saved;
                 return;
             }
@@ -147,12 +149,12 @@ impl SlippyHud {
         let (gw, gh) = edge.gain();
         let (max_w, max_h) = self.size_bounds();
         if gw != 0.0 {
-            self.size.w = Some((start.w + gw * drag.dx).clamp(MIN_W, max_w));
+            self.size.w = Some((start.w + gw * drag.dx).clamp(MIN_W.min(max_w), max_w));
         }
         if gh != 0.0 {
             // A short thread never jumps to the minimum on the first move.
-            let min_h = MIN_H.min(start.h);
-            self.size.h = Some((start.h + gh * drag.dy).clamp(min_h, max_h.max(min_h)));
+            let min_h = MIN_H.min(start.h).min(max_h);
+            self.size.h = Some((start.h + gh * drag.dy).clamp(min_h, max_h));
         }
     }
 }

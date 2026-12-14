@@ -96,9 +96,13 @@ pub(in crate::rune_ui::labs::slippy) enum Control {
     Open,
 }
 
+pub(super) struct InlineSend {
+    summary: String,
+    visual_writes: u64,
+}
+
 #[derive(Default)]
 pub(in crate::rune_ui::labs::slippy) struct Capture {
-    pub enabled: bool,
     pub phase: InputPhase,
     pub job: SettledJob,
     pub display: Option<hud_insets::DisplayMetrics>,
@@ -117,8 +121,7 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub detail: String,
     pub hint: Option<(&'static str, Instant)>,
     pub staged: Option<Context>,
-    /// What a take sent from the chat says in its bubble while it sends.
-    pub inline: Option<String>,
+    pub(super) inline: Option<InlineSend>,
     id: Option<SessionId>,
     epoch: Option<AccountEpoch>,
     generation: u64,
@@ -127,11 +130,8 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
 }
 
 impl Capture {
-    /// The bubble a take sent from the chat shows while it is on its way.
-    pub fn floating(&self) -> Option<&str> {
-        self.inline
-            .as_deref()
-            .filter(|_| matches!(self.job, SettledJob::Sealing | SettledJob::InFlight))
+    pub fn sending_inline(&self) -> bool {
+        self.inline.is_some() && matches!(self.job, SettledJob::Sealing | SettledJob::InFlight)
     }
 
     fn valid_for(&self, epoch: Option<AccountEpoch>, generation: u64) -> bool {
@@ -318,6 +318,12 @@ impl Capture {
 }
 
 impl SlippyHud {
+    pub(in crate::rune_ui::labs::slippy) fn pending_visual(&self) -> Option<&str> {
+        let inline = self.capture.inline.as_ref()?;
+        (self.capture.sending_inline() && inline.visual_writes == self.snapshot.visual_writes)
+            .then_some(inline.summary.as_str())
+    }
+
     pub(super) fn apply_action(&mut self, action: HudAction, tx: &mut Tx) -> bool {
         match action {
             HudAction::Begin(phase) => self.begin_capture(phase, tx),
@@ -374,8 +380,6 @@ impl SlippyHud {
         true
     }
 
-    /// A walkthrough tapped from the chat sends into it: its panel goes, and
-    /// a bubble stands in for the take until Slippy's own message arrives.
     fn float_into_chat(&mut self, tx: &mut Tx) {
         let c = &mut self.capture;
         let seconds = c.elapsed.as_secs();
@@ -391,7 +395,10 @@ impl SlippyHud {
                 tr_fill("Marks {}", &c.marks.len().to_string())
             );
         }
-        c.inline = Some(summary);
+        c.inline = Some(InlineSend {
+            summary,
+            visual_writes: self.snapshot.visual_writes,
+        });
         if !self.fixture {
             gesture(HudGestureMachine::promote);
             if let Some(overlay) = OVERLAY.get() {
@@ -405,10 +412,7 @@ impl SlippyHud {
     /// window, and keeps the chat open to read or type in.
     pub(super) fn discard_walkthrough(&mut self, tx: &mut Tx) {
         if self.fixture {
-            self.capture = Capture {
-                enabled: self.capture.enabled,
-                ..Default::default()
-            };
+            self.capture = Capture::default();
             return;
         }
         gesture(|m| {
@@ -433,7 +437,6 @@ impl SlippyHud {
             id: Some(id),
             phase,
             ready: matches!(phase, InputPhase::Walk(_)),
-            enabled: true,
             epoch: visual::account_epoch(),
             generation: crate::dictation::audio::visual::generation(),
             display: hud_insets::display_for_pointer(),
@@ -508,10 +511,7 @@ impl SlippyHud {
 
     fn finish_capture(&mut self, hint: Option<&'static str>, tx: &mut Tx) {
         input::listen(None);
-        self.capture = Capture {
-            enabled: input::enabled(),
-            ..Default::default()
-        };
+        self.capture = Capture::default();
         self.capture.hint = hint.map(|s| (s, Instant::now() + Duration::from_millis(1200)));
         let mode = gesture(|m| {
             m.settle(SettledJob::None);
@@ -526,10 +526,7 @@ impl SlippyHud {
     }
 
     pub(super) fn remove_context(&mut self) {
-        self.capture = Capture {
-            enabled: self.capture.enabled,
-            ..Default::default()
-        };
+        self.capture = Capture::default();
         if !self.fixture {
             gesture(|m| m.settle(SettledJob::None));
         }
@@ -605,18 +602,15 @@ impl SlippyHud {
     }
 
     pub(super) fn poll_capture(&mut self, tx: &mut Tx) -> bool {
-        let enabled = input::enabled();
-        let changed = self.capture.enabled != enabled;
-        self.capture.enabled = enabled;
         if let Some((_, until)) = self.capture.hint {
-            if !enabled || Instant::now() >= until {
+            if !input::enabled() || Instant::now() >= until {
                 self.finish_capture(None, tx);
                 return true;
             }
             tx.wake_after(until.saturating_duration_since(Instant::now()));
         }
         if self.capture.id.is_none() {
-            return changed;
+            return false;
         }
         if !self.capture.valid() {
             tracing::warn!(target: "hex::slippy", "Capture no longer valid");
@@ -637,7 +631,7 @@ impl SlippyHud {
             Duration::from_millis(50)
         });
         let Some(handle) = self.capture.handle.as_ref() else {
-            return changed;
+            return false;
         };
         if self.capture.display.is_some_and(|display| {
             hud_insets::display_by_id(display.id)
@@ -680,6 +674,7 @@ impl SlippyHud {
                     input::listen(None);
                     self.capture.handle = None;
                     self.capture.marks.clear();
+                    self.capture.inline = None;
                     self.capture.job = SettledJob::Ready;
                     self.capture.staged = Some(Context::new(text_context, attachments));
                     gesture(|m| {
@@ -706,12 +701,10 @@ impl SlippyHud {
                     tracing::warn!(target: "hex::slippy", "Visual submission failed");
                     self.finish_capture(Some(message), tx);
                 }
-                // In the chat, Slippy's own message replaces the bubble.
-                VisualOutcome::Sent if self.mode == HudMode::Interactive => {
-                    self.finish_capture(None, tx)
+                VisualOutcome::Sent if self.mode != HudMode::Interactive => {
+                    self.finish_capture(Some("Sent to Slippy"), tx)
                 }
-                VisualOutcome::Sent => self.finish_capture(Some("Sent to Slippy"), tx),
-                VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
+                VisualOutcome::Sent | VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
                     self.finish_capture(None, tx)
                 }
             }

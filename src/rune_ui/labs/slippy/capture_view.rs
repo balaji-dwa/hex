@@ -28,7 +28,6 @@ struct Metrics {
     halo: f32,
     core: f32,
     keycap_h: f32,
-    /// The bar's height and its controls', the composer's row and ↑.
     bar_h: f32,
     control_h: f32,
 }
@@ -50,7 +49,7 @@ const CAPTURE: Metrics = Metrics {
 /// or a brief result.
 /// A take sent from the chat shows as a bubble in the thread instead.
 pub(super) fn visible(c: &Capture) -> bool {
-    c.floating().is_none()
+    !c.sending_inline()
         && (c.phase.live()
             || c.hint.is_some()
             || !matches!(c.job, SettledJob::None | SettledJob::Ready))

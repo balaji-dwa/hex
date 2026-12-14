@@ -4,7 +4,6 @@ use super::*;
 /// The round ↑ and ✕ the composer and a recording's panel share.
 const ROUND: f32 = 26.0;
 
-/// The frosted fill and hairline every field and chip on the glass shares.
 fn frost(p: Paint, dark: bool, light_fill: f32) -> (Color, Color) {
     if dark {
         (p.text().alpha(0.06), p.text().alpha(0.10))
@@ -16,7 +15,6 @@ fn frost(p: Paint, dark: bool, light_fill: f32) -> (Color, Color) {
     }
 }
 
-/// The ↑ that sends: slate while it can, a quiet disc while it cannot.
 pub(in crate::rune_ui::labs::slippy) fn round_send<S: 'static>(
     p: Paint,
     dark: bool,
@@ -49,7 +47,6 @@ pub(in crate::rune_ui::labs::slippy) fn round_send<S: 'static>(
     }
 }
 
-/// The ✕ beside a recording's ↑, the same disc with a ghost hover.
 pub(in crate::rune_ui::labs::slippy) fn round_cancel<S: 'static>(
     p: Paint,
     dark: bool,
@@ -78,6 +75,7 @@ pub(super) fn composer_tray<S: 'static>(
     p: Paint,
     dark: bool,
     state: HudState<S>,
+    show_background: bool,
 ) -> El {
     let empty = TextEdit::default();
     let mut field = text_input(hud.draft().unwrap_or(&empty), p.row_title())
@@ -141,12 +139,7 @@ pub(super) fn composer_tray<S: 'static>(
         .child(input)
         .child(send);
 
-    // The thread's own status bubble says what Slippy is doing while a turn
-    // runs; this strip speaks only for background work after it ends.
-    let bg_activity = super::thread_phase_label(hud)
-        .is_none()
-        .then(|| hud.current_bg_activity())
-        .flatten();
+    let bg_activity = show_background.then(|| hud.current_bg_activity()).flatten();
     col()
         .key("slippy-hud-composer-tray")
         .px(12.0)

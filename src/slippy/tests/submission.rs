@@ -113,6 +113,47 @@ fn prepared_write_finishes_during_blocked_initial_poll() {
 }
 
 #[test]
+fn a_newer_task_list_does_not_hide_an_acknowledged_capture_while_detail_lags() {
+    let dir = TempDir::new();
+    let server = Mock::start(|request| {
+        if request.method == "GET" {
+            return ok(listed());
+        }
+        ok(accepted(2, M1))
+    });
+    let worker =
+        Worker::start_for_mode(server.client(&dir.0), MEMBER, false, true, Arc::new(|| {}))
+            .unwrap();
+    worker.handle.barrier();
+    {
+        let mut state = worker.handle.shared.state.lock().unwrap();
+        state.selection = Some(TS.into());
+        state.tasks.insert(
+            TS.into(),
+            serde_json::from_value(task(TS, "running", 3)).unwrap(),
+        );
+    }
+    worker
+        .handle
+        .submit_prepared(
+            visual(SubmitDestination::Primary, "capture"),
+            Arc::default(),
+        )
+        .unwrap()
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    let snapshot = worker.handle.snapshot();
+    worker.stop_and_join();
+    assert_eq!(snapshot.visual_writes, 1);
+    let detail = snapshot.detail.unwrap().unwrap();
+    assert_eq!(detail.messages[0].ts, M1);
+    assert_eq!(detail.task.status, Status::Running);
+    assert!(detail.task.seq < snapshot.tasks[0].seq);
+    assert_eq!(snapshot.tasks[0].seq, 3);
+}
+
+#[test]
 fn typed_reply_then_cancelled_then_prepared_share_one_fifo() {
     let dir = TempDir::new();
     let (begun, first_post) = mpsc::channel();

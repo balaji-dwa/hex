@@ -356,14 +356,18 @@ fn dispatch(
                 .record(&key, task.ts.clone(), Instant::now());
         }
         upsert(state, task.clone());
+        let latest = &state.tasks[&task.ts];
+        if client.dispatch_cancel.is_some() {
+            // The list can advance before a visual POST returns. Keep its
+            // newer status, but seed the message until detail catches up.
+            state.visual_writes = state.visual_writes.wrapping_add(1);
+        } else if latest.seq > task.seq {
+            return;
+        }
         if state
-            .tasks
+            .details
             .get(&task.ts)
-            .is_some_and(|current| current.seq > task.seq)
-            || state
-                .details
-                .get(&task.ts)
-                .is_some_and(|current| current.task.seq >= task.seq)
+            .is_some_and(|current| current.task.seq >= task.seq)
         {
             return;
         }
@@ -378,7 +382,7 @@ fn dispatch(
             &mut state.details,
             &mut state.detail,
             state.selection.as_deref(),
-            task,
+            latest,
             message_ts,
             text,
             !files.is_empty(),

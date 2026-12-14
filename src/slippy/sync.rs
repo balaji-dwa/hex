@@ -107,6 +107,7 @@ pub(super) struct Shared {
 #[derive(Default)]
 pub(super) struct State {
     version: u64,
+    visual_writes: u64,
     /// The first locally acknowledged write can precede the initial GET.
     first_write_seq: Option<u64>,
     pub(super) tasks: HashMap<String, Task>,
@@ -151,6 +152,8 @@ impl ImageCache {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     pub version: u64,
+    /// The HUD can see the acknowledged write before the capture worker sees its reply.
+    pub visual_writes: u64,
     pub tasks: Vec<Task>,
     pub unread: HashSet<String>,
     pub selection: Option<String>,
@@ -348,6 +351,7 @@ impl Handle {
         tasks.sort_by(|a, b| (&b.updated_at, &b.ts).cmp(&(&a.updated_at, &a.ts)));
         Snapshot {
             version: state.version,
+            visual_writes: state.visual_writes,
             tasks,
             unread: state.unread.clone(),
             selection: state.selection.clone(),

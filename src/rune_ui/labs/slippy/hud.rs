@@ -185,6 +185,9 @@ impl SlippyHud {
         }
         let was_hidden = self.mode == HudMode::Hidden;
         self.mode = mode;
+        if mode != HudMode::Interactive {
+            self.capture.inline = None;
+        }
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
         if overlay.is_some() {
             slippy::set_hud_open(mode != HudMode::Hidden);
@@ -248,16 +251,14 @@ impl SlippyHud {
         if self.mode != HudMode::Interactive {
             return;
         }
-        if self.capture.phase.live() {
-            if !self.fixture {
-                gesture(|m| m.composer_focused = focused);
-            }
-            if !focused {
-                self.had_keys = false;
-                self.blur_draft();
-                tx.blur();
-                return;
-            }
+        if self.capture.phase.live() && !self.fixture {
+            gesture(|m| m.composer_focused = focused);
+        }
+        if !focused && (self.capture.phase.live() || self.capture.sending_inline()) {
+            self.had_keys = false;
+            self.blur_draft();
+            tx.blur();
+            return;
         }
         if focused {
             self.had_keys = true;
@@ -287,7 +288,8 @@ impl SlippyHud {
         {
             let pending = self.pending.take().unwrap();
             let target = pending.target;
-            let was_editing = self.mode == HudMode::Interactive && target.as_ref() == self.target();
+            let was_editing =
+                self.mode == HudMode::Interactive && target.as_ref() == self.draft_target();
             match result {
                 Ok(task) => {
                     if pending.visual {
@@ -371,12 +373,18 @@ impl SlippyHud {
             .map(|task| &task.ts)
     }
 
+    // A follow-up typed during the first upload belongs to the same
+    // composer before and after Slippy assigns the conversation an ID.
+    fn draft_target(&self) -> Option<&String> {
+        self.target().filter(|_| !self.single_conversation)
+    }
+
     pub(super) fn draft(&self) -> Option<&TextEdit> {
-        self.drafts.get(&self.target().cloned())
+        self.drafts.get(&self.draft_target().cloned())
     }
 
     pub(super) fn draft_mut(&mut self) -> &mut TextEdit {
-        self.drafts.entry(self.target().cloned()).or_default()
+        self.drafts.entry(self.draft_target().cloned()).or_default()
     }
 
     pub(super) fn keep_new_draft(&mut self) {
@@ -389,7 +397,7 @@ impl SlippyHud {
     }
 
     fn blur_draft(&mut self) {
-        if let Some(draft) = self.drafts.get_mut(&self.target().cloned()) {
+        if let Some(draft) = self.drafts.get_mut(&self.draft_target().cloned()) {
             draft.focused = false;
         }
     }
@@ -397,13 +405,13 @@ impl SlippyHud {
     pub(super) fn sending(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|pending| pending.target.as_ref() == self.target())
+            .is_some_and(|pending| pending.target.as_ref() == self.draft_target())
     }
 
     pub(super) fn pending_text(&self) -> Option<&str> {
         self.pending
             .as_ref()
-            .filter(|pending| pending.target.as_ref() == self.target())
+            .filter(|pending| pending.target.as_ref() == self.draft_target())
             .map(|pending| pending.text.as_str())
     }
 
@@ -523,7 +531,7 @@ impl SlippyHud {
     pub(super) fn error(&self) -> Option<Error> {
         self.error
             .as_ref()
-            .filter(|(target, _)| target.as_ref() == self.target())
+            .filter(|(target, _)| target.as_ref() == self.draft_target())
             .map(|(_, error)| *error)
     }
 
@@ -545,7 +553,7 @@ impl SlippyHud {
         if self.fixture || !is_active() {
             return;
         }
-        let target = self.target().cloned();
+        let target = self.draft_target().cloned();
         let text = self.draft().unwrap().text.trim().to_owned();
         self.keep_new_draft();
         self.error = None;
@@ -553,7 +561,7 @@ impl SlippyHud {
         let response = if visual {
             self.capture.submit_note(&text)
         } else {
-            slippy::handle().and_then(|handle| match &target {
+            slippy::handle().and_then(|handle| match self.target() {
                 Some(ts) => handle.reply(ts.clone(), text.clone()),
                 None => handle.dictation(text.clone()),
             })
@@ -586,7 +594,6 @@ impl SlippyHud {
         if self.capture.phase.live() {
             let chat = self.mode == HudMode::Interactive;
             self.control(Control::Cancel, tx);
-            // Closing the chat also closes it, not just the walkthrough.
             if !chat || self.capture.phase.live() {
                 return;
             }

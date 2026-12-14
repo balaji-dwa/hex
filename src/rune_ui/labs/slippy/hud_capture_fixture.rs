@@ -4,7 +4,6 @@ use super::*;
 pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
     let mut hud = fixture(false);
     hud.single_conversation = true;
-    hud.capture.enabled = true;
     // A 14-inch MacBook Pro's menu bar, except the ribbon, which records
     // an external display's.
     let bar: f32 = if scene == "mac-slippy-ribbon" {

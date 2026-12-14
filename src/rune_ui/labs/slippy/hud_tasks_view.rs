@@ -12,7 +12,7 @@ use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::capture_capsule::ink;
 use crate::rune_ui::controls::{CAPSULE, Paint, pulsing_dot, status_dot};
-use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Detail, Role, Status};
+use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Message, Role, Status};
 
 const PANEL_RADIUS: f32 = 18.0;
 const BUBBLE_R: f32 = 16.0;
@@ -25,11 +25,11 @@ const CLOSE_REST_OPACITY: f32 = 0.02;
 /// How far a take sent from the chat rises into the thread.
 const FLOAT_RISE: f32 = 22.0;
 
-pub(super) fn slate() -> Color {
+fn slate() -> Color {
     rune::color::hex("#4E6A83").unwrap_or(Color::BLACK)
 }
 
-pub(super) fn slate_hover() -> Color {
+fn slate_hover() -> Color {
     rune::color::hex("#5A7894").unwrap_or_else(slate)
 }
 
@@ -140,11 +140,10 @@ fn bg_activity_strip(
 }
 
 /// A typed message still on its way, unless the thread already holds it.
-fn pending_shown<'a>(hud: &'a SlippyHud, detail: &Detail) -> Option<&'a str> {
+fn pending_shown(hud: &SlippyHud) -> Option<&str> {
     hud.pending_text().filter(|pending| {
-        detail
-            .messages
-            .last()
+        hud.detail()
+            .and_then(|detail| detail.messages.last())
             .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
     })
 }
@@ -154,15 +153,8 @@ fn generic_phase(label: &str) -> bool {
     core.is_empty() || core.eq_ignore_ascii_case("working") || label.trim() == tr("Working…")
 }
 
-/// The thread's one status line while Slippy works: the live phase, or what
-/// a background task is doing when the phase says no more than "Working…".
-/// `None` while a message is sending or once the turn is done, when the
-/// composer's background strip may speak instead.
-pub(super) fn thread_phase_label(hud: &SlippyHud) -> Option<String> {
+fn thread_phase_label(hud: &SlippyHud) -> Option<String> {
     let detail = hud.detail()?;
-    if pending_shown(hud, detail).is_some() || hud.capture.floating().is_some() {
-        return None;
-    }
     let phase = match hud.live_stream() {
         Some(live) => live.phase.trim().to_owned(),
         None if detail.task.status.active() => String::new(),
@@ -283,9 +275,15 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
         .shrink()
         .min_h(0.0)
         .max_h(SCROLL_MAX_H);
-    let mut messages = messages_column(hud, p, dark);
-    // Once dragged, the conversation keeps the height it was given, its
-    // latest messages at the bottom as the composer.
+    let pending = pending_shown(hud);
+    let floating = hud.pending_visual();
+    let sending = pending.is_some() || floating.is_some();
+    let phase = if sending {
+        None
+    } else {
+        thread_phase_label(hud)
+    };
+    let mut messages = messages_column(hud, p, dark, pending, floating, phase.as_deref());
     if let Some(h) = hud.scroll_height() {
         viewport = viewport.h(h).max_h(h);
         messages = messages.min_h(h).justify_end();
@@ -299,7 +297,13 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
         .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
         .child(viewport)
         .child(divider(p, dark))
-        .child(composer_tray(hud, p, dark, state))
+        .child(composer_tray(
+            hud,
+            p,
+            dark,
+            state,
+            !sending && phase.is_none(),
+        ))
         .children(resize_handles(state))
         .child(hover_close(hud, p, dark, state))
 }
@@ -337,23 +341,17 @@ fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudStat
         ))
 }
 
-fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
+fn messages_column(
+    hud: &SlippyHud,
+    p: Paint,
+    dark: bool,
+    pending: Option<&str>,
+    floating: Option<&str>,
+    phase_label: Option<&str>,
+) -> El {
     let max_w = hud.bubble_max_w();
-    let floating = hud.capture.floating();
-    let Some(detail) = hud.detail() else {
-        let pending = hud.pending_text();
-        if pending.is_some() || floating.is_some() {
-            let list = col().key("messages").px(12.0).py(12.0);
-            let list = match pending {
-                Some(pending) => list
-                    .child(optimistic_bubble_row(pending, p, dark, false, 0.0, max_w))
-                    .child(sending_caption_row(p)),
-                None => list,
-            };
-            return list.children(floating.map(|summary| {
-                floating_bubble_row(summary, p, dark, pending.is_some(), 0.0, max_w)
-            }));
-        }
+    let detail = hud.detail();
+    if detail.is_none() && pending.is_none() && floating.is_none() {
         if let Some(Err(error)) = &hud.snapshot.detail {
             return col().key("messages").px(16.0).py(24.0).child(
                 text(tr(error.message()))
@@ -388,39 +386,34 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
                     .font(p.description())
                     .color(p.muted()),
             );
-    };
+    }
 
-    let task_ts = detail.task.ts.as_str();
-    let live = hud.live_stream();
-    let phase_label = thread_phase_label(hud);
+    let live = detail.and_then(|_| hud.live_stream());
     let mut list = col().key("messages").px(12.0).py(12.0);
     let mut prev_role: Option<Role> = None;
 
-    for message in &detail.messages {
-        let prev_same = prev_role == Some(message.role);
-        list = list.child(message_bubble_row(
-            hud,
-            p,
-            dark,
-            task_ts,
-            &message.ts,
-            message.role,
-            &message.text,
-            &message.files,
-            prev_same,
-            gap_after(prev_role, message.role),
-        ));
-        prev_role = Some(message.role);
+    if let Some(detail) = detail {
+        for message in &detail.messages {
+            list = list.child(message_bubble_row(
+                hud,
+                p,
+                dark,
+                &detail.task.ts,
+                message,
+                prev_role,
+            ));
+            prev_role = Some(message.role);
+        }
     }
 
-    if let Some(pending) = pending_shown(hud, detail) {
+    if let Some(pending) = pending {
         let prev_same = prev_role == Some(Role::User);
         let gap = gap_after(prev_role, Role::User);
         list = list
             .child(optimistic_bubble_row(
                 pending, p, dark, prev_same, gap, max_w,
             ))
-            .child(sending_caption_row(p));
+            .children(floating.is_none().then(|| sending_caption_row(p)));
         prev_role = Some(Role::User);
     }
 
@@ -440,7 +433,7 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
         .child(body(&live.text, p, p.text()));
         let gap = gap_after(prev_role, Role::Assistant);
         list = list.child(row().w_full().justify_start().mt(gap).child(bubble));
-        if let Some(phase) = &phase_label {
+        if let Some(phase) = phase_label {
             list = list.child(
                 row()
                     .w_full()
@@ -477,7 +470,7 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
             .border(p.hair, border)
             .child(mini_pulsing_dot(p, dark))
             .child(
-                text(&phase)
+                text(phase)
                     .key("live-phase")
                     .font(p.meta())
                     .color(p.muted())
@@ -501,19 +494,17 @@ fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
     list
 }
 
-#[allow(clippy::too_many_arguments)]
 fn message_bubble_row(
     hud: &SlippyHud,
     p: Paint,
     dark: bool,
     task_ts: &str,
-    msg_ts: &str,
-    role: Role,
-    body_text: &str,
-    files: &[AttachmentMeta],
-    prev_same: bool,
-    gap: f32,
+    message: &Message,
+    prev_role: Option<Role>,
 ) -> El {
+    let role = message.role;
+    let files = &message.files;
+    let body_text = &message.text;
     let has_text = !body_text.trim().is_empty();
     let image_only = !has_text && !files.is_empty();
     let text_color = match role {
@@ -522,9 +513,9 @@ fn message_bubble_row(
     };
 
     let mut bubble = bubble_frame(
-        format!("message-{msg_ts}"),
+        format!("message-{}", message.ts),
         hud.bubble_max_w(),
-        bubble_corners(role, prev_same),
+        bubble_corners(role, prev_role == Some(role)),
     )
     .gap(6.0);
 
@@ -550,7 +541,7 @@ fn message_bubble_row(
         bubble = bubble.child(attachments_row(hud, p, dark, task_ts, role, files));
     }
 
-    let wrapper = row().w_full().mt(gap);
+    let wrapper = row().w_full().mt(gap_after(prev_role, role));
     match role {
         Role::User => wrapper.justify_end().child(bubble),
         Role::Assistant => wrapper.justify_start().child(bubble),
@@ -650,8 +641,6 @@ fn optimistic_bubble_row(
     row().w_full().justify_end().mt(gap).child(bubble)
 }
 
-/// A take sent from the chat, rising into the thread as the user's own
-/// message while it sends.
 fn floating_bubble_row(
     summary: &str,
     p: Paint,
