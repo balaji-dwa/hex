@@ -3,6 +3,7 @@ use super::*;
 use crate::capture_host::visual::{
     self, SessionId, StartError, Status, VisualEntry, VisualHandle, VisualOutcome, VisualStartSpec,
 };
+use crate::rune_ui::capture_capsule::ink::{INK_FADE_MS, INK_HOLD_MS};
 use crate::slippy::{AccountEpoch, Attachment, Origin, SubmitDestination, SubmitPayload};
 use scrawl_capture::visual::{Pin, motion::Event};
 use std::sync::{
@@ -549,7 +550,7 @@ impl SlippyHud {
         let drawing = self.capture.phase == InputPhase::Walk(InkState::Down);
         let fading = self.capture.marks.iter().any(|m| {
             m.ended_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(1300))
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(INK_HOLD_MS + INK_FADE_MS))
         });
         tx.wake_after(if drawing || fading {
             Duration::from_micros(16_667)
@@ -642,6 +643,22 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
     let mut hud = fixture(false);
     hud.single_conversation = true;
     hud.capture.enabled = true;
+    // A 14-inch MacBook Pro's notch and menu bar, except the ribbon,
+    // which records a flat external display.
+    let (notch, bar) = if scene == "mac-slippy-ribbon" {
+        (None, 24.)
+    } else {
+        (Some([185., 32.]), 32.)
+    };
+    let frame = [0., 0., 980., 760.];
+    hud.capture.display = Some(hud_insets::DisplayMetrics {
+        id: 1,
+        frame,
+        visible: [0., f64::from(bar), 980., 760. - f64::from(bar)],
+        notch,
+        bar_height: bar,
+    });
+    hud.insets.top = bar;
     if scene == "mac-slippy-chat-show" {
         hud.capture.ready = true;
         hud.capture.phase = InputPhase::Walk(InkState::Off);
@@ -670,27 +687,32 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
         ended_at: None,
         generation,
     };
-    c.marks.push(mark(
-        1,
-        Shape::Box([114., 156.], [356., 244.]),
-        u64::from(c.phase == InputPhase::Hold),
-    ));
-    if c.phase == InputPhase::Hold {
-        c.marks
-            .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
-        c.marks
-            .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
-    } else if c.phase == InputPhase::Walk(InkState::Down) {
-        let path = (0..88)
-            .map(|i| {
-                let angle = i as f32 * 0.08;
-                [
-                    438. + 116. * angle.cos() + i as f32 * 0.22,
-                    342. + 54. * angle.sin() - i as f32 * 0.18,
-                ]
-            })
-            .collect();
-        c.active = Some(mark(2, Shape::Ink(path), 1));
+    match c.phase {
+        InputPhase::Hold => {
+            c.marks
+                .push(mark(1, Shape::Box([114., 156.], [356., 244.]), 1));
+            c.marks
+                .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
+            c.marks
+                .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
+        }
+        InputPhase::Walk(InkState::Down) => {
+            let path: Vec<[f32; 2]> = (0..88)
+                .map(|i| {
+                    let angle = i as f32 * 0.08;
+                    [
+                        438. + 116. * angle.cos() + i as f32 * 0.22,
+                        342. + 54. * angle.sin() - i as f32 * 0.18,
+                    ]
+                })
+                .collect();
+            c.pointer = path.last().copied();
+            c.active = Some(mark(1, Shape::Ink(path), 1));
+        }
+        // A highlight from an earlier view, dimmed.
+        _ => c
+            .marks
+            .push(mark(1, Shape::Box([114., 156.], [356., 244.]), 0)),
     }
     hud
 }

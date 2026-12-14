@@ -1,14 +1,21 @@
 //! All positions are display-local points. Marks never contribute a hit
-//! region. Only the box shield extends beyond the controls.
+//! region. Only the box shield extends beyond the pill.
+//!
+//! The pill always draws dark (recording pills do, per the design system)
+//! at the top centre: fused with the notch where the display has one, or
+//! floating below the menu bar where it doesn't. Marks and ink use
+//! Annotate's red, and lifted ink fades as Annotate's does.
 use super::{
     hud::{Capture, Control, Mark, Shape, SlippyHud},
     hud_gesture::{InkState, InputPhase, SettledJob},
     hud_view::HudState,
 };
 use crate::desktop::i18n::{tr, tr_fill};
+use crate::rune_ui::capture_capsule::ink;
 use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
-use rune::{Anim, El, LineCap, Tx, canvas, col, el, row, text};
+use rune::{Anim, Color, El, LineCap, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
+use scrawl_capture::sketch::smooth_ink_points;
 
 struct Metrics {
     stroke: f32,
@@ -16,34 +23,80 @@ struct Metrics {
     stale_opacity: f32,
     tint: f32,
     undo_w: f32,
+    /// How far the notch island reaches past the notch on each side.
+    flare: f32,
+    /// The notch island's bottom corners.
+    island_radius: f32,
+    /// The pill's gap below the menu bar on a display without a notch.
+    bar_gap: f32,
+    /// The recording dot's halo and core.
+    halo: f32,
+    core: f32,
+    divider_h: f32,
+    keycap_h: f32,
 }
 
 const CAPTURE: Metrics = Metrics {
     stroke: 2.,
     badge: 20.,
     stale_opacity: 0.35,
-    tint: 0.12,
+    tint: 0.08,
     undo_w: 96.,
+    flare: 24.,
+    island_radius: 18.,
+    bar_gap: 8.,
+    halo: 16.,
+    core: 8.,
+    divider_h: 16.,
+    keycap_h: 18.,
 };
 
-fn shell(p: Paint, mut body: El) -> El {
-    for shadow in &p.k.elevation.overlay {
-        body = body.box_shadow(*shadow);
+/// Buttons sit as far in from the pill's end as from its top and bottom.
+const BUTTON_INSET: f32 = (CAPSULE.banner_h - CAPSULE.close) / 2.;
+
+/// The pill's surface: a black island fused with the notch, or a floating
+/// capsule below the menu bar. While recording it is keyed `recording`, so
+/// the HUD's window layout of that key covers the whole pill.
+fn pill(dp: Paint, notch: Option<[f32; 2]>, live: bool, body: El) -> El {
+    let mut shell = row().justify_center().hit();
+    if live {
+        shell = shell.key("recording");
     }
-    body.radius(CAPSULE.radius)
-        .continuous_corners()
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
-        .hit()
+    for shadow in &dp.k.elevation.overlay {
+        shell = shell.box_shadow(*shadow);
+    }
+    match notch {
+        Some([w, h]) => shell
+            .min_w(w + 2. * CAPTURE.flare)
+            .pt(h)
+            .corners([0., 0., CAPTURE.island_radius, CAPTURE.island_radius])
+            .continuous_corners()
+            // The notch is black hardware; the island continues it.
+            .fill(Color::BLACK)
+            .border_sides([0., dp.hair, dp.hair, dp.hair], dp.k.light(0.10)),
+        None => shell
+            .radius(CAPSULE.radius)
+            .continuous_corners()
+            .fill(dp.k.c.bg_base)
+            .border_gradient(dp.hair, dp.k.light(0.12), dp.k.light(0.03)),
+    }
+    .child(body)
 }
 
 fn banner() -> El {
     row()
         .h(CAPSULE.banner_h)
         .pl(CAPSULE.text_rail())
-        .pr(CAPSULE.button_inset)
+        .pr(BUTTON_INSET)
         .center_y()
         .gap(METRICS.label_gap)
+}
+
+fn divider(dp: Paint) -> El {
+    el().w(1.)
+        .h(CAPTURE.divider_h)
+        .fill(dp.k.light(0.10))
+        .a11y_hidden()
 }
 
 pub(super) fn button<S: 'static>(p: Paint, control: Control, state: HudState<S>) -> El {
@@ -81,67 +134,86 @@ pub(super) fn button<S: 'static>(p: Paint, control: Control, state: HudState<S>)
     }
 }
 
-fn mark(p: Paint, m: &Mark, view: u64) -> El {
+fn mark(p: Paint, m: &Mark, view: u64) -> Option<El> {
     let number = m.pin.0;
-    let warning = p.warning();
-    let mut layer = el()
+    let red = ink::ink_red();
+    let layer = el()
         .key(format!("capture-mark-{number}"))
         .absolute(0., 0.)
         .w_full()
         .h_full()
         .role("group")
-        .label(tr_fill("Highlight {}", &number.to_string()))
-        .opacity(if m.generation == view {
-            1.
-        } else {
-            CAPTURE.stale_opacity
-        });
+        .label(tr_fill("Highlight {}", &number.to_string()));
+    let stale = if m.generation == view {
+        1.
+    } else {
+        CAPTURE.stale_opacity
+    };
     match &m.shape {
         Shape::Box(a, b) => {
-            let point = Mark::point(*a, *b);
             let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
             let radius = CAPTURE.badge / 2.;
-            if !point {
-                layer = layer.child(
-                    el().absolute(x, y)
-                        .size(
-                            (a[0] - b[0]).abs().max(CAPTURE.stroke),
-                            (a[1] - b[1]).abs().max(CAPTURE.stroke),
-                        )
-                        .radius(p.k.radius.xs)
-                        .border(CAPTURE.stroke, warning)
-                        .fill(warning.alpha(CAPTURE.tint)),
+            let frame = (!Mark::point(*a, *b)).then(|| {
+                el().absolute(x, y)
+                    .size(
+                        (a[0] - b[0]).abs().max(CAPTURE.stroke),
+                        (a[1] - b[1]).abs().max(CAPTURE.stroke),
+                    )
+                    .radius(p.k.radius.md)
+                    .border(CAPTURE.stroke, red)
+                    .fill(red.alpha(CAPTURE.tint))
+            });
+            let badge = el()
+                .key("badge")
+                .absolute((x - radius).max(0.), (y - radius).max(0.))
+                .size(CAPTURE.badge, CAPTURE.badge)
+                .radius(radius)
+                .fill(red)
+                .center()
+                .child(
+                    text(number.to_string())
+                        .font(p.tabular(p.strong()))
+                        .color(Color::WHITE)
+                        .a11y_hidden(),
                 );
-            }
-            layer.child(
-                el().key("badge")
-                    .absolute((x - radius).max(0.), (y - radius).max(0.))
-                    .size(CAPTURE.badge, CAPTURE.badge)
-                    .radius(radius)
-                    .fill(warning)
-                    .center()
-                    .child(
-                        text(number.to_string())
-                            .font(p.tabular(p.strong()))
-                            .color(p.k.c.bg_base)
-                            .a11y_hidden(),
-                    ),
-            )
+            Some(layer.opacity(stale).children(frame).child(badge))
         }
         Shape::Ink(points) => {
-            let path = rune::Shape::new().stroke_with(
-                points.clone(),
-                false,
-                CAPTURE.stroke * 2.,
-                LineCap::Round,
-                crate::rune_ui::capture_capsule::ink::ink_red(),
-            );
-            layer.child(canvas(path).w_full().h_full().inert())
+            // Lifted ink holds, then fades as Annotate's does.
+            let alpha = m
+                .ended_at
+                .map_or(1., |t| ink::ink_alpha(t.elapsed().as_millis() as u64));
+            if alpha <= 0. {
+                return None;
+            }
+            let stroke = ink::stroke(&smooth_ink_points(points))?;
+            Some(layer.opacity(stale * alpha).child(stroke.inert()))
         }
     }
 }
 
-fn meter(p: Paint, level: f32) -> El {
+/// The recording dot with its soft halo.
+fn dot(dp: Paint) -> El {
+    let red = dp.danger();
+    let inset = (CAPTURE.halo - CAPTURE.core) / 2.;
+    el().size(CAPTURE.halo, CAPTURE.halo)
+        .a11y_hidden()
+        .child(
+            el().absolute(0., 0.)
+                .size(CAPTURE.halo, CAPTURE.halo)
+                .radius(CAPTURE.halo / 2.)
+                .fill(red.alpha(0.22)),
+        )
+        .child(
+            el().absolute(inset, inset)
+                .size(CAPTURE.core, CAPTURE.core)
+                .radius(CAPTURE.core / 2.)
+                .fill(red)
+                .shadow(0., 6., red.alpha(0.55)),
+        )
+}
+
+fn meter(dp: Paint, level: f32) -> El {
     let mut bars = row()
         .center_y()
         .gap(CAPSULE.row_gap)
@@ -151,83 +223,88 @@ fn meter(p: Paint, level: f32) -> El {
         let h = (METRICS.icon * gain * level).max(CAPTURE.stroke);
         bars = bars.child(
             el().size(CAPTURE.stroke, h)
-                .radius(p.k.radius.xs)
-                .fill(p.text()),
+                .radius(CAPTURE.stroke / 2.)
+                .fill(dp.text().alpha(0.85)),
         );
     }
     bars
 }
 
-fn recording<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
+fn keycap(dp: Paint, label: &str) -> El {
+    row()
+        .h(CAPTURE.keycap_h)
+        .px(CAPSULE.chip_inset + CAPSULE.row_gap)
+        .center_y()
+        .radius(dp.k.radius.sm)
+        .border(dp.hair, dp.k.light(0.16))
+        .fill(dp.k.light(0.04))
+        .child(text(label).font(dp.meta()).color(dp.muted()))
+}
+
+fn recording<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
+    let walk = c.phase != InputPhase::Hold;
+    if walk && c.ready {
+        return banner()
+            .child(status_dot(dp.success()).a11y_hidden())
+            .child(text(tr("Ready")).font(dp.strong()).color(dp.text()))
+            .child(divider(dp))
+            .child(
+                text(tr("Hold Shift to draw"))
+                    .font(dp.description())
+                    .color(dp.muted()),
+            )
+            .child(button(dp, Control::Cancel, state))
+            .child(button(dp, Control::Send, state));
+    }
     let seconds = c.elapsed.as_secs();
     let count = c.marks.len() + usize::from(c.active.is_some());
     let last_seconds = !c.remaining.is_zero() && c.remaining.as_secs_f32() <= 5.;
-    let info = banner()
-        .key("recording")
-        .child(status_dot(if c.ready { p.success() } else { p.danger() }).a11y_hidden())
+    let status = banner()
+        .child(dot(dp))
         .child(
-            text(if c.ready {
-                tr("Ready").to_owned()
-            } else {
-                format!("{:02}:{:02}", seconds / 60, seconds % 60)
-            })
-            .font(p.clock())
-            .color(p.muted()),
+            text(format!("{:02}:{:02}", seconds / 60, seconds % 60))
+                .font(dp.tabular(dp.clock()))
+                .color(dp.text()),
         )
-        .children((!c.ready).then(|| meter(p, c.level)))
-        .child(
+        .child(meter(dp, c.level))
+        .children((count > 0).then(|| {
             text(tr_fill("Marks {}", &count.to_string()))
-                .font(p.tabular(p.meta()))
-                .color(p.muted()),
-        )
+                .font(dp.tabular(dp.meta()))
+                .color(dp.muted())
+        }))
         .children(last_seconds.then(|| {
             text(tr_fill(
                 "Recording stops in {} s",
                 &c.remaining.as_secs_f32().ceil().to_string(),
             ))
-            .font(p.meta())
-            .color(p.warning())
+            .font(dp.meta())
+            .color(dp.warning())
         }))
         .children(
             c.private
-                .then(|| text(tr("Private view")).font(p.meta()).color(p.warning())),
-        );
-    if c.phase == InputPhase::Hold {
-        let cancel = banner()
-            .key("floating-cancel")
-            .pl(CAPSULE.button_inset)
-            .child(button(p, Control::Cancel, state))
-            .child(text(tr("Esc")).font(p.meta()).color(p.muted()));
-        return row()
-            .gap(METRICS.label_gap)
-            .center_y()
-            .child(shell(p, info.pr(CAPSULE.text_rail())))
-            .child(shell(p, cancel));
+                .then(|| text(tr("Private view")).font(dp.meta()).color(dp.warning())),
+        )
+        .child(divider(dp));
+    if !walk {
+        return status
+            .pr(CAPSULE.text_rail())
+            .child(button(dp, Control::Cancel, state))
+            .child(keycap(dp, tr("Esc")));
     }
-    let hint = match c.phase {
-        InputPhase::Unlocking => tr("Release Fn + Option to interact"),
-        InputPhase::Walk(InkState::Down) => tr("Drawing…"),
-        _ => tr("Hold Shift to draw"),
+    let (hint, color) = match c.phase {
+        InputPhase::Unlocking => (tr("Release Fn + Option to interact"), dp.muted()),
+        InputPhase::Walk(InkState::Down) => (tr("Drawing…"), ink::ink_red()),
+        _ => (tr("Hold Shift to draw"), dp.muted()),
     };
-    shell(
-        p,
-        info.shrink()
-            .min_w(0.)
-            .child(
-                text(hint)
-                    .font(p.description())
-                    .color(p.muted())
-                    .shrink()
-                    .truncate(),
-            )
-            .child(button(p, Control::Cancel, state))
-            .child(button(p, Control::Send, state).disabled(c.phase == InputPhase::Unlocking)),
-    )
+    status
+        .child(text(hint).font(dp.description()).color(color))
+        .child(button(dp, Control::Cancel, state))
+        .child(button(dp, Control::Send, state).disabled(c.phase == InputPhase::Unlocking))
 }
 
-fn undo<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
+fn undo<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
     let (w, h) = (CAPTURE.undo_w, CAPSULE.close);
-    let r = p.k.radius.md;
+    let r = dp.k.radius.md;
     let mut points = Vec::new();
     for (i, [x, y]) in [[w - r, r], [w - r, h - r], [r, h - r], [r, r]]
         .into_iter()
@@ -258,10 +335,16 @@ fn undo<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
         }
     }
     let ring = rune::Shape::new()
-        .stroke_with(path, false, CAPTURE.stroke, LineCap::Round, p.warning())
+        .stroke_with(
+            path,
+            false,
+            CAPTURE.stroke,
+            LineCap::Round,
+            dp.text().alpha(0.65),
+        )
         .view_box(w, h);
     el().size(w, h)
-        .child(button(p, Control::Undo, state).w(w))
+        .child(button(dp, Control::Undo, state).w(w))
         .child(
             canvas(ring)
                 .absolute(0., 0.)
@@ -271,62 +354,74 @@ fn undo<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
         )
 }
 
-fn stopped<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
-    let label = |s: &str| text(s).font(p.strong()).color(p.text()).truncate().shrink();
-    let body = if let Some((hint, _)) = c.hint {
-        banner()
-            .child(label(tr(hint)))
-            .children((hint == "Sent to Slippy").then(|| button(p, Control::Open, state)))
-    } else {
-        match c.job {
-            SettledJob::Grace => banner()
-                .child(label(tr("Cancelled")))
-                .child(undo(p, c, state)),
-            SettledJob::Paused | SettledJob::Failed => {
-                let failed = c.job == SettledJob::Failed;
-                let detail = if failed {
-                    tr(&c.detail)
-                } else if !c.can_send {
-                    tr("Capture unavailable")
-                } else if c.detail.is_empty() {
-                    tr("Recording stopped")
+fn stopped<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
+    let label = |s: &str| text(s).font(dp.strong()).color(dp.text());
+    if let Some((hint, _)) = c.hint {
+        let sent = hint == "Sent to Slippy";
+        return banner()
+            .children(sent.then(|| status_dot(dp.success()).a11y_hidden()))
+            .child(label(tr(hint)).max_w(METRICS.copy_w).wrap())
+            .children(sent.then(|| button(dp, Control::Open, state)))
+            .pr(if sent {
+                BUTTON_INSET
+            } else {
+                CAPSULE.text_rail()
+            });
+    }
+    match c.job {
+        SettledJob::Grace => banner()
+            .child(label(tr("Cancelled")))
+            .child(divider(dp))
+            .child(undo(dp, c, state)),
+        SettledJob::Paused | SettledJob::Failed => {
+            let failed = c.job == SettledJob::Failed;
+            let detail = if failed {
+                tr(&c.detail)
+            } else if !c.can_send {
+                tr("Capture unavailable")
+            } else if c.detail.is_empty() {
+                tr("Recording stopped")
+            } else {
+                &c.detail
+            };
+            banner()
+                .child(status_dot(if failed { dp.danger() } else { dp.faint() }).a11y_hidden())
+                .child(label(detail).max_w(METRICS.copy_w).wrap())
+                .child(divider(dp))
+                .child(button(dp, Control::Discard, state))
+                .child(if failed {
+                    button(dp, Control::Retry, state)
                 } else {
-                    &c.detail
-                };
-                banner()
-                    .child(label(detail).max_w(METRICS.copy_w))
-                    .child(button(p, Control::Discard, state))
-                    .child(if failed {
-                        button(p, Control::Retry, state)
-                    } else {
-                        button(p, Control::Send, state).disabled(!c.can_send)
-                    })
-            }
-            _ => banner()
-                .pr(CAPSULE.text_rail())
-                .child(label(tr("Sending to Slippy…"))),
+                    button(dp, Control::Send, state).disabled(!c.can_send)
+                })
         }
-    };
-    shell(p, body)
+        _ => banner()
+            .pr(CAPSULE.text_rail())
+            .child(label(tr("Sending to Slippy…"))),
+    }
 }
 
 pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
     let c = &hud.capture;
+    // Recording pills always draw dark.
+    let dp = Paint::new(true, 1. / p.hair);
+    let notch = c.display.and_then(|d| d.notch);
     let mut root = col()
         .key("slippy-capture")
         .w_full()
         .h_full()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     if c.phase.live() {
-        root = root.child(
-            el().absolute(0., 0.)
-                .w_full()
-                .h_full()
-                .border(CAPTURE.stroke, p.warning())
-                .inert(),
+        root = root.children(
+            c.marks
+                .iter()
+                .chain(&c.active)
+                .filter_map(|m| mark(p, m, c.view)),
         );
-        for m in c.marks.iter().chain(&c.active) {
-            root = root.child(mark(p, m, c.view));
+        if c.phase == InputPhase::Walk(InkState::Down)
+            && let Some(at) = c.pointer
+        {
+            root = root.child(ink::tip(at).inert());
         }
     }
     if c.phase.shield() {
@@ -339,23 +434,22 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) ->
                 .on_drag(move |s: &mut S, d: &mut rune::Drag, _| state(s).capture.drag(d)),
         );
     }
-    let line = if c.phase == InputPhase::Hold {
+    let body = if c.phase.live() {
+        recording(dp, c, state)
+    } else {
+        stopped(dp, c, state)
+    };
+    let top = match notch {
+        Some(_) => 0.,
+        None => {
+            let bar = c.display.map_or(0., |d| d.bar_height);
+            (bar + CAPTURE.bar_gap).max(MODAL.margin + hud.insets.top)
+        }
+    };
+    root.pt(top).child(
         row()
             .w_full()
-            .justify_end()
-            .pr(MODAL.margin + hud.insets.right)
-    } else {
-        row().w_full().justify_center()
-    };
-    let line = line.child(if c.phase.live() {
-        recording(p, c, state)
-    } else {
-        stopped(p, c, state)
-    });
-    if c.phase == InputPhase::Hold {
-        root = root.justify_center();
-    } else {
-        root = root.pt(MODAL.margin + hud.insets.top);
-    }
-    root.child(line)
+            .justify_center()
+            .child(pill(dp, notch, c.phase.live(), body)),
+    )
 }
