@@ -6,7 +6,7 @@ use rune_kit::ScrollBar;
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL};
 
 use super::capture_view;
-use super::hud::{COMPOSER, SCROLL_MAX_H, SlippyHud, resize_handles};
+use super::hud::{COMPOSER, SCROLL_MAX_H, SlippyHud, movable, place_panel, resize_handles};
 use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
@@ -268,15 +268,8 @@ pub(super) fn view<S: 'static>(
     } else {
         card
     };
-    let stage = row()
-        .key("slippy-hud-stage")
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .justify_end()
-        .center_y()
-        .child(panel);
-    root.child(stage)
+    let stage = row().key("slippy-hud-stage").grow(1.0).shrink().min_h(0.0);
+    root.child(place_panel(hud, stage, panel))
 }
 
 fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
@@ -303,7 +296,8 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
         .child(messages)
         .scroll_bar(p.k);
 
-    single_glass(p, dark, "slippy-hud-thread", hud.panel_width())
+    let card = single_glass(p, dark, "slippy-hud-thread", hud.panel_width());
+    movable(hud, card, state)
         .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
         .child(viewport)
         .child(divider(p, dark))

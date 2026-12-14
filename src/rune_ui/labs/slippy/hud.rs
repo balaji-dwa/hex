@@ -51,7 +51,7 @@ mod capture;
 pub(super) use capture::{Capture, Control, Mark, Shape};
 #[path = "hud_resize.rs"]
 mod resize;
-pub(super) use resize::{SCROLL_MAX_H, handles as resize_handles};
+pub(super) use resize::{SCROLL_MAX_H, handles as resize_handles, movable, place as place_panel};
 
 pub(super) fn install(app: &mut rune::App<Ui>) {
     let overlay = app.overlay(
