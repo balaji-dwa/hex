@@ -53,6 +53,10 @@ impl Owner {
                     let _ = reply.send(false);
                     return true;
                 }
+                #[cfg(hex_capture)]
+                if let Some(mask) = self.capture_sink.as_ref().and_then(|s| s.mask.as_ref()) {
+                    mask.begin(at);
+                }
                 self.state.capture_generation.fetch_add(1, Ordering::AcqRel);
                 if self.input.is_open() {
                     self.start_capture_at(kind, at);
@@ -185,6 +189,10 @@ impl Owner {
             }
             Command::SetAway(away) => {
                 self.away = away;
+                #[cfg(hex_capture)]
+                if away {
+                    visual::invalidate();
+                }
                 // The lab's window never outlives the person's absence.
                 self.linger.clear();
                 self.bluetooth_policy.clear();
@@ -199,13 +207,20 @@ impl Owner {
                 sink,
                 since,
                 history,
+                mask,
                 reply,
             } => {
-                if self.capture_sink.is_some() {
+                if self.capture_sink.is_some() || (mask.is_some() && self.away) {
                     let _ = reply.send(None);
                     return true;
                 }
                 let mut sink = CaptureSink::new(sink, since);
+                if let Some(mask) = &mask
+                    && !matches!(self.slot, CaptureSlot::Idle)
+                {
+                    mask.begin(since);
+                }
+                sink.mask = mask;
                 if history {
                     self.copy_history(&mut sink, since);
                 }
@@ -369,6 +384,10 @@ impl Owner {
         crate::audio::airpods_stereo::note_dictation_finished();
         self.first_audio = FirstAudio::default();
         self.slot = CaptureSlot::Idle;
+        #[cfg(hex_capture)]
+        if let Some(mask) = self.capture_sink.as_ref().and_then(|s| s.mask.as_ref()) {
+            mask.end(CaptureInstant::now());
+        }
         self.state.recording.store(false, Ordering::Release);
     }
 

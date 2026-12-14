@@ -94,6 +94,7 @@ impl Feature {
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
             Self::AnnotateLastSession => "Suggest the last session",
             Self::AnnotateRepeatSend => "Repeat the last send",
+            Self::SlippyVisualCapture => "Show Slippy your screen",
             Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
@@ -384,6 +385,9 @@ impl Feature {
             }
             Self::AnnotateLastSession => {
                 "Suggests the session your last capture of the same site, terminal folder, or app went to"
+            }
+            Self::SlippyVisualCapture => {
+                "Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only."
             }
             Self::AnnotateArrowSuggestions => {
                 "Opens a finished capture's top five sessions so the arrow keys and Return send it"

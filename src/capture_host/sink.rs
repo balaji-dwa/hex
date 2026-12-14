@@ -49,6 +49,8 @@ pub struct CaptureSinkClosed {
 /// sink drops audio and records the span as a gap to send once it has room.
 pub struct CaptureSink {
     pub lease: CaptureLease,
+    #[cfg(target_os = "macos")]
+    pub(crate) mask: Option<crate::dictation::audio::visual::Mask>,
     sender: SyncSender<CaptureAudio>,
     /// The capture's start: only audio before it is trimmed.
     since: CaptureInstant,
@@ -60,6 +62,8 @@ impl CaptureSink {
     pub fn new(sender: SyncSender<CaptureAudio>, since: CaptureInstant) -> Self {
         Self {
             lease: CaptureLease::fresh(),
+            #[cfg(target_os = "macos")]
+            mask: None,
             sender,
             since,
             accounted_through: since,

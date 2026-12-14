@@ -38,6 +38,25 @@ pub(crate) fn slippy_tasks_enabled() -> bool {
     true
 }
 
+#[cfg(all(target_os = "macos", hex_capture))]
+#[allow(dead_code, reason = "called by the visual capture HUD")]
+pub(crate) fn slippy_visual_capture(settings: &AppSettings) -> bool {
+    Feature::SlippyVisualCapture.enabled_under(settings, crate::policy::Policy::current())
+        && crate::slippy::active()
+}
+
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) fn slippy_visual_capture_enabled() -> bool {
+    slippy_visual_capture_permitted() && crate::slippy::active()
+}
+
+/// A transient authentication failure deactivates Slippy while its account
+/// can still own an unsent pack. Revoking the Lab always purges that pack.
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) fn slippy_visual_capture_permitted() -> bool {
+    feature_on(Feature::SlippyVisualCapture)
+}
+
 /// Live text: provisional words beside the HUD (read as each dictation starts).
 pub fn live_text() -> bool {
     feature_on(Feature::LiveText)

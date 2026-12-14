@@ -104,6 +104,8 @@ impl AppearanceTheme {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
+    /// Temporary in-memory screen and voice context for Slippy (macOS).
+    pub slippy_visual_capture: bool,
     /// Daily and weekly planning, macOS only.
     pub planner: bool,
     /// Live text beside the HUD while dictating.
@@ -665,6 +667,7 @@ where
 impl Default for LabsSettings {
     fn default() -> Self {
         Self {
+            slippy_visual_capture: false,
             planner: false,
             live_text: false,
             faster_live_text: false,

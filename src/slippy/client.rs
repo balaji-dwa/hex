@@ -96,6 +96,7 @@ pub struct Message {
     pub files: Vec<AttachmentMeta>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Attachment {
     pub name: &'static str,
     pub mime_type: &'static str,
@@ -395,7 +396,7 @@ fn validate_key(key: &str) -> Result<(), Error> {
     }
 }
 
-fn idempotency_key() -> Result<String, Error> {
+pub(crate) fn idempotency_key() -> Result<String, Error> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
     Ok(hex_bytes(&bytes))

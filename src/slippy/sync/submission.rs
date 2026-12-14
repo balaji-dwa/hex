@@ -3,12 +3,14 @@
 use super::*;
 use std::sync::mpsc::SyncSender;
 
+#[derive(Clone)]
 pub(crate) enum SubmitDestination {
     Primary,
     Explicit(String),
     Recent(Option<ThreadContextKey>),
 }
 
+#[derive(Clone)]
 pub(crate) struct SubmitPayload {
     pub origin: Origin,
     pub text: String,
@@ -342,7 +344,13 @@ fn dispatch(
             .filter(|f| f.mime_type.starts_with("image/"))
             .enumerate()
         {
-            shared.cache.stage(&task.ts, message_ts, index, &file.raw);
+            if client.dispatch_cancel.is_some() || crate::slippy::visual_pack::is_context(&text) {
+                shared
+                    .cache
+                    .stage_visual(&task.ts, message_ts, index, &file.raw);
+            } else {
+                shared.cache.stage(&task.ts, message_ts, index, &file.raw);
+            }
         }
     }
     shared.update(|state| {

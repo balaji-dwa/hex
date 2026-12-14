@@ -23,6 +23,11 @@ impl SckFrameSource {
         self.size
     }
 
+    pub fn bounds(&self) -> [f64; 4] {
+        let b = self.display.bounds();
+        [b.origin.x, b.origin.y, b.size.width, b.size.height]
+    }
+
     pub fn new(display_id: u32, overlays: &[u32]) -> Result<Self> {
         let content = SCShareableContent::get()
             .ok()
@@ -55,6 +60,7 @@ impl SckFrameSource {
             .iter()
             .filter(|app| {
                 owners.contains(&app.process_id())
+                    || private_bundle(&app.bundle_identifier())
                     || app.bundle_identifier() == "com.apple.notificationcenterui"
             })
             .collect::<Vec<_>>();
@@ -91,6 +97,15 @@ impl SckFrameSource {
             size,
         })
     }
+}
+
+pub fn private_bundle(bundle: &str) -> bool {
+    let bundle = bundle.to_ascii_lowercase();
+    bundle.starts_with("com.agilebits.")
+        || bundle.starts_with("com.1password.")
+        || bundle.starts_with("com.bitwarden.")
+        || bundle == "com.apple.keychainaccess"
+        || bundle == "com.apple.passwords"
 }
 
 fn dimensions(display: &CGDisplay) -> (u32, u32) {

@@ -55,9 +55,10 @@ fn take(count: u16) -> Take {
         mode: Mode::Hold,
         duration: 3400,
         views: vec![view(1, count)],
+        omitted: vec![],
         speech: vec![Phrase {
             at: 920,
-            view: ViewId(1),
+            view: Some(ViewId(1)),
             text: "update this valuation 🦊".into(),
             bindings: vec![Binding::Bound(Pin(10))],
         }],

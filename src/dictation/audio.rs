@@ -23,6 +23,8 @@ mod bluetooth_policy;
 mod first_audio;
 mod input;
 mod owner;
+#[cfg(hex_capture)]
+pub(crate) mod visual;
 use bluetooth_policy::BluetoothPolicy;
 use first_audio::FirstAudio;
 
@@ -197,6 +199,7 @@ enum Command {
         sink: SyncSender<CaptureAudio>,
         since: CaptureInstant,
         history: bool,
+        mask: Option<visual::Mask>,
         reply: SyncSender<Option<CaptureLease>>,
     },
     #[cfg(hex_capture)]
@@ -343,6 +346,8 @@ impl DictationAudio {
                 .name("dictation-audio".into())
                 .spawn(move || owner.run())?,
         );
+        #[cfg(hex_capture)]
+        visual::register(&audio);
         Ok(audio)
     }
 
@@ -489,6 +494,7 @@ impl DictationAudio {
             sink,
             since,
             history,
+            mask: None,
             reply,
         })?
         .ok_or_else(|| eyre!("capture sink already in use"))
@@ -2303,6 +2309,7 @@ pub(crate) mod tests {
             sink,
             since,
             history: false,
+            mask: None,
             reply,
         })
         .unwrap();
@@ -2605,6 +2612,7 @@ pub(crate) mod tests {
                 sink,
                 since: at,
                 history: true,
+                mask: None,
                 reply,
             }),
             None
@@ -2640,6 +2648,7 @@ pub(crate) mod tests {
                 sink,
                 since: at.checked_sub(Duration::from_millis(5)).unwrap(),
                 history: true,
+                mask: None,
                 reply,
             })
             .unwrap();

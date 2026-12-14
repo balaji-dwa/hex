@@ -328,3 +328,26 @@ fn reply_previews_claim_their_own_files_on_a_shared_task() {
     }
     worker.stop_and_join();
 }
+
+#[test]
+fn visual_upload_and_subsequent_refresh_never_populate_the_disk_cache() {
+    let dir = TempDir::new();
+    let path = dir.0.join("cache");
+    let cache = DiskCache::new(path.clone());
+    let detail: crate::slippy::Detail = serde_json::from_value(json!({
+        "task":task(TS,"queued",1),
+        "messages":[{"ts":M1,"role":"user","text":"[Hex · Hold 1.0s · ctx 1]\nprivate",
+        "files":[{"id":"f0","name":"01.webp","mimeType":"image/webp"}]}]
+    }))
+    .unwrap();
+    cache.stage_visual(TS, M1, 0, &[1, 2, 3]);
+    cache.store_detail(&detail);
+    cache.claim_uploads(&detail);
+    assert_eq!(&*cache.full(TS, "f0").unwrap(), &[1, 2, 3]);
+    assert!(cache.thumb(TS, "f0").is_some());
+    assert!(!path.exists());
+    let refreshed = DiskCache::new(path.clone());
+    refreshed.store_detail(&detail);
+    refreshed.store(TS, "f0", &[4, 5, 6]);
+    assert!(!path.exists());
+}

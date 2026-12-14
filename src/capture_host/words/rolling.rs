@@ -80,7 +80,9 @@ impl Rolling {
         cancel: CancelToken,
         config: RollingConfig,
     ) -> Option<Self> {
-        if !(1..=PIECE_SAMPLES).contains(&config.window_samples) || !uses_hex() {
+        if !(1..=PIECE_SAMPLES).contains(&config.window_samples)
+            || (config.tail_policy == TailPolicy::FullClip && !uses_hex())
+        {
             return None;
         }
         let (_, selection) = crate::app_settings::transcription_selection();
@@ -133,7 +135,18 @@ impl Rolling {
         }
     }
 
-    /// Called only by the WAV collector, never the microphone callback.
+    /// Widen the next cut without losing a partial window or pending piece.
+    pub(in crate::capture_host) fn widen(&mut self, config: RollingConfig) {
+        assert!(config.window_samples >= self.config.window_samples);
+        self.config = config;
+    }
+
+    pub(in crate::capture_host) fn finish_pcm(mut self, kept: usize) -> Option<TranscriptData> {
+        self.samples.truncate(kept.checked_sub(self.submitted)?);
+        self.finish(STOP_BUDGET)
+    }
+
+    /// Called only by collectors, never the microphone callback.
     /// Quantize exactly like audio.wav, so rolling and fallback hear the same
     /// samples. Oversized gap blocks cannot grow the rolling buffer.
     pub(in crate::capture_host) fn push(&mut self, mut samples: &[f32]) {

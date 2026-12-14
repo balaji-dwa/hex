@@ -90,7 +90,37 @@ impl FrameRing {
             .find(|r| r.slot == slot)
             .context("frame already sealed")?;
         raw.marks.push(stamp);
+        self.invalidate(slot);
         Ok(())
+    }
+
+    fn invalidate(&mut self, slot: Slot) {
+        if let Some(i) = self.cache.iter().position(|(id, _)| *id == slot) {
+            self.cached_bytes -= self.cache.remove(i).unwrap().1.images.bytes();
+        }
+    }
+
+    /// Warm the bounded cache without closing the slot to later marks.
+    /// RgbaFrame clones share their backing allocation.
+    pub fn preencode(&mut self, slot: Slot) {
+        self.invalidate(slot);
+        let Some(raw) = self.raw.iter().find(|r| r.slot == slot) else {
+            return;
+        };
+        let Ok(prepared) = (Raw {
+            slot,
+            view: raw.view,
+            frame: raw.frame.clone(),
+            marks: raw.marks.clone(),
+        })
+        .prepare() else {
+            return;
+        };
+        let needed = prepared.images.bytes();
+        if needed <= CACHE_BYTES - self.cached_bytes {
+            self.cached_bytes += needed;
+            self.cache.push_back((slot, prepared));
+        }
     }
 
     /// Reserve before asking SCK for pixels. Never lose an existing mark to
@@ -103,6 +133,9 @@ impl FrameRing {
             .find(|&i| self.raw[i].marks.is_empty())
             .unwrap_or(1);
         let raw = self.raw.remove(index).unwrap();
+        if self.cache.iter().any(|(slot, _)| *slot == raw.slot) {
+            return Ok(());
+        }
         let pinned = !raw.marks.is_empty();
         let slot = raw.slot;
         let backup = pinned.then(|| Raw {
@@ -168,6 +201,7 @@ impl FrameRing {
     /// Consume exactly the requested slot, never a later substitute.
     pub fn take(&mut self, slot: Slot) -> Result<PreparedFrame> {
         if let Some(i) = self.cache.iter().position(|(id, _)| *id == slot) {
+            self.raw.retain(|r| r.slot != slot);
             let frame = self.cache.remove(i).unwrap().1;
             self.cached_bytes -= frame.images.bytes();
             return Ok(frame);

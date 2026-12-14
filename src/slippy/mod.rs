@@ -37,8 +37,8 @@ pub(crate) use sync::{
 #[allow(unused_imports, reason = "prepared visual submissions")]
 pub(crate) use {
     bundle::{VISUAL_PNG_NAMES, VISUAL_WEBP_NAMES},
-    client::Attachment,
-    sync::{SubmitDestination, SubmitPayload},
+    client::{Attachment, idempotency_key},
+    sync::{AccountEpoch, SubmitDestination, SubmitPayload},
 };
 
 use std::path::PathBuf;

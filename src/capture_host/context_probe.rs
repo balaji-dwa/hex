@@ -194,7 +194,7 @@ fn probe_early(pid: Option<i32>, bundle_id: Option<&str>) -> EarlySnapshot {
     snapshot
 }
 
-fn is_chromium(bundle_id: Option<&str>) -> bool {
+pub(super) fn is_chromium(bundle_id: Option<&str>) -> bool {
     matches!(
         bundle_id,
         Some(

@@ -77,7 +77,19 @@ pub(crate) struct Handle {
 
 pub(super) type ChangeListener = Box<dyn Fn() -> bool + Send>;
 
+/// Each replacement worker gets a fresh identity, even for the same member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AccountEpoch(pub(crate) u64);
+
+impl Handle {
+    pub(crate) fn visual_epoch(&self) -> Option<AccountEpoch> {
+        (self.shared.tasks_mode && !self.shared.cancelled.load(Ordering::Acquire))
+            .then_some(self.shared.epoch)
+    }
+}
+
 pub(super) struct Shared {
+    epoch: AccountEpoch,
     telemetry: Mutex<TelemetryTracker>,
     pub(super) auth: Arc<AuthClient>,
     pub(super) member: String,
@@ -543,7 +555,10 @@ impl Worker {
         let origin = auth.origin().to_owned();
         let cache = DiskCache::new(auth.cache_dir(member));
         let auth = Arc::new(auth);
+        use std::sync::atomic::AtomicU64;
+        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
         let shared = Arc::new(Shared {
+            epoch: AccountEpoch(NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)),
             auth: Arc::clone(&auth),
             telemetry: Mutex::new(TelemetryTracker::new(telemetry)),
             member: member.to_owned(),

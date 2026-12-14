@@ -9,6 +9,11 @@ impl CaptureHost {
         environment: &Environment,
     ) -> Option<Self> {
         if !crate::app_settings::capture_on() {
+            // Slippy leases the listener independently of standalone Annotate.
+            #[cfg(target_os = "macos")]
+            if let Some(engine) = engine.as_ref() {
+                use_engine(engine);
+            }
             return None;
         }
         #[cfg(target_os = "macos")]

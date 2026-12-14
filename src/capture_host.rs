@@ -15,12 +15,8 @@
 //! global shortcuts. [`CaptureHost::start`] does nothing unless the
 //! experiment is on and the person turned captures on (`capture.enabled`).
 //!
-//! Step 4 adds the capture shortcut (`recognition`), and the pointer, Shift,
-//! and key input the session tap reports while a capture records
-//! ([`report_input`]), which the `capture-input` thread hands to the
-//! capture's `InputSink` through the engine's pure input rules
-//! (`scrawl_capture::hosted_input`).
-//!
+//! Slippy visual sessions share the microphone lease and model, bypassing
+//! the standalone bundle, recording, and clipboard paths.
 //! While a capture records it holds a recording-environment session with
 //! "While dictating" (`recording_audio_behavior`, read at each start),
 //! released when it stops, is cancelled, or Hex quits; dictation's own
@@ -90,6 +86,12 @@ pub(crate) mod routing;
 mod screen_access;
 mod sink;
 mod timeline;
+#[cfg(target_os = "macos")]
+#[allow(
+    dead_code,
+    reason = "entry points for the Slippy gesture and HUD layer"
+)]
+pub(crate) mod visual;
 mod wav_file;
 mod words;
 
@@ -592,7 +594,6 @@ fn hex_engine_config() -> EngineConfig {
 static DICTATION_ENGINE: Mutex<Option<Weak<TranscriptionEngine>>> = Mutex::new(None);
 
 /// Points captures at the listener's new engine after a model change.
-#[cfg(not(target_os = "macos"))]
 pub fn use_engine(engine: &Arc<TranscriptionEngine>) {
     *DICTATION_ENGINE
         .lock()

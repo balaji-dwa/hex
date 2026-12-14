@@ -256,6 +256,9 @@ impl Feature {
             Self::AnnotateRepeatSend => {
                 "After you pick a session for a capture, the next capture of the same site, terminal folder, or app within five minutes is sent to that session when the Undo countdown ends, marked Same as last. Each send keeps the run going for another five minutes. Undo takes the capture back and ends the run, and a saved rule still decides first. The picks stay on this computer in Hex's data folder"
             }
+            Self::SlippyVisualCapture => {
+                "Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only."
+            }
             Self::AnnotateArrowSuggestions => {
                 "When a capture finishes and Hex has sessions to offer, the capsule opens with up to five of them, most likely first and the best one highlighted. Up and Down move the highlight, Return sends the capture there, Shift-Return also saves a rule, and Escape or a click elsewhere folds the list. While the list is open those keys go to Hex and not to the app in front; everything else you type still reaches the app (macOS)"
             }
