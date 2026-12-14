@@ -23,13 +23,19 @@ pub(super) trait Runtime {
     fn now(&self) -> CaptureInstant {
         CaptureInstant::now()
     }
-    fn wait(&mut self) {
-        thread::sleep(TICK);
+    fn wait(&mut self, shared: &Shared) {
+        drop(
+            shared
+                .acted
+                .wait_timeout_while(shared.action.lock().unwrap(), TICK, |a| a.is_none())
+                .unwrap(),
+        );
     }
     fn submit(
         &mut self,
         payload: SubmitPayload,
         cancelled: Arc<AtomicBool>,
+        http: Arc<OnceLock<Duration>>,
     ) -> Result<slippy::Task, slippy::Error>;
 }
 
@@ -47,12 +53,13 @@ impl Runtime for Live {
         &mut self,
         payload: SubmitPayload,
         cancelled: Arc<AtomicBool>,
+        http: Arc<OnceLock<Duration>>,
     ) -> Result<Task, slippy::Error> {
         let handle = slippy::handle()?;
         if handle.visual_epoch() != Some(self.epoch) || !self.valid() {
             return Err(slippy::Error::Unavailable);
         }
-        let response = handle.submit_prepared(payload, cancelled.clone())?;
+        let response = handle.submit_prepared_timed(payload, cancelled.clone(), Some(http))?;
         loop {
             match response.recv_timeout(Duration::from_millis(50)) {
                 Ok(answer) => return answer,
@@ -101,6 +108,9 @@ pub(super) fn start(
                 drop(audio);
                 complete(&shared, VisualOutcome::Cancelled);
                 return;
+            }
+            if !cfg!(test) {
+                slippy::prewarm_connection();
             }
             let Ok(source) = SckFrameSource::new(spec.display_id) else {
                 tracing::warn!(target: "hex::slippy", "Cannot initialize display source");
@@ -161,7 +171,10 @@ fn record(
             tracing::warn!(target: "hex::slippy", "Capture permission, display or session changed");
             shared.discard();
         }
-        let signal = shared.stop.lock().unwrap().clone();
+        let mut signal = shared.stop.lock().unwrap().clone();
+        if let Some(stop) = &mut signal {
+            stop.wake = now.duration_since(stop.cutoff);
+        }
         let through = signal.as_ref().map_or(now, |s| s.cutoff);
         let batch = inputs.drain(through);
         let onset = session.drain_audio(&batch);
@@ -190,7 +203,7 @@ fn record(
             && (generation != session.views.generation || onset || Instant::now() >= next_frame)
             && session.cap().is_none_or(|cap| now < cap)
         {
-            if !session.views.private {
+            if !session.views.private && shared.stop.lock().unwrap().is_none() {
                 session.views.sample(&mut session.source, t);
             }
             generation = session.views.generation;
@@ -214,6 +227,7 @@ fn record(
         if signal.is_some() || cap.is_some_and(|cap| now >= cap) {
             let mut stop = signal.unwrap_or_else(|| StopSignal {
                 cutoff: now,
+                wake: Duration::ZERO,
                 cancelled: shared.cancelled.clone(),
                 undo: None,
             });
@@ -238,7 +252,7 @@ fn record(
             hud.private = session.views.private;
             hud.view_generation = session.views.generation;
         }
-        thread::sleep(TICK);
+        shared.wait_for_stop(TICK);
     };
     // Consume only already delivered evidence. Never join the AX/bridge worker.
     for ready in probe.iter().flat_map(|p| p.ready.try_iter()) {
@@ -259,8 +273,7 @@ fn failed(error: slippy::Error, retryable_payload: Option<SessionId>) -> VisualO
 }
 fn complete(shared: &Shared, result: VisualOutcome) {
     *shared.outcome.lock().unwrap() = Some(result);
-    shared.hud.lock().unwrap().status = Status::Done;
-    shared.released.notify_all();
+    shared.transition(Status::Done, |_| {});
 }
 
 pub(super) struct Session<F: FrameSource> {
@@ -334,8 +347,17 @@ impl<F: FrameSource> Session<F> {
         shared: &Shared,
         runtime: &mut impl Runtime,
     ) -> VisualOutcome {
+        let seal_start = Instant::now();
+        let stop_wake = stop.wake;
         let cancelled = stop.cancelled.load(Ordering::Acquire);
-        self.audio.freeze(stop.cutoff, cancelled);
+        // A last audio packet can establish Walk onset. Cancellation must
+        // release the lease before we offer Undo.
+        let frozen = if cancelled || self.audio.onset_ms().is_none() {
+            self.audio.freeze(stop.cutoff, cancelled);
+            Some(seal_start.elapsed())
+        } else {
+            None
+        };
         if self.audio.onset_ms().is_none() {
             return if cancelled {
                 VisualOutcome::Cancelled
@@ -347,21 +369,23 @@ impl<F: FrameSource> Session<F> {
         let Self {
             spec,
             mode,
-            audio,
+            mut audio,
             views,
             source,
         } = self;
         drop(source);
         let marks = views.marks();
-        {
-            let mut hud = shared.hud.lock().unwrap();
-            hud.status = Status::Sealing;
-            shared.released.notify_all();
-            hud.ready = false;
-            hud.elapsed = Duration::from_millis(duration);
-            hud.marks = marks;
-            hud.mode = mode;
-            hud.level = 0.;
+        let released = || {
+            shared.transition(Status::Sealing, |hud| {
+                hud.ready = false;
+                hud.elapsed = Duration::from_millis(duration);
+                hud.marks = marks;
+                hud.mode = mode;
+                hud.level = 0.;
+            })
+        };
+        if frozen.is_some() {
+            released();
         }
         let mut review = capped;
         if cancelled {
@@ -388,16 +412,27 @@ impl<F: FrameSource> Session<F> {
         if shared.action.lock().unwrap().as_ref() == Some(&Action::Discard) {
             return VisualOutcome::Cancelled;
         }
-        let (heard, rendered) = thread::scope(|scope| {
+        let (heard, rendered, encode) = thread::scope(|scope| {
             let branch = scope.spawn(move || {
+                let freeze = frozen.unwrap_or_else(|| {
+                    let start = Instant::now();
+                    audio.freeze(stop.cutoff, false);
+                    let elapsed = start.elapsed();
+                    released();
+                    elapsed
+                });
+                let start = Instant::now();
                 let voiced = audio.voiced();
                 let omitted = omissions(&audio);
-                (voiced, omitted, audio.finish())
+                let transcript = if voiced { audio.finish_voiced() } else { None };
+                (voiced, omitted, transcript, freeze, start.elapsed())
             });
+            let start = Instant::now();
             let rendered = views.render(duration);
-            (branch.join().unwrap(), rendered)
+            let encode = start.elapsed();
+            (branch.join().unwrap(), rendered, encode)
         });
-        let (voiced, mut omitted, transcript) = heard;
+        let (voiced, mut omitted, transcript, freeze, asr) = heard;
         if !runtime.valid() || stop.cancelled.load(Ordering::Acquire) {
             tracing::warn!(target: "hex::slippy", "Capture revoked during rendering");
             return VisualOutcome::Cancelled;
@@ -428,6 +463,7 @@ impl<F: FrameSource> Session<F> {
         let pack = slippy::idempotency_key()
             .ok()
             .and_then(|key| take.build(spec.destination, key).ok());
+        let seal = seal_start.elapsed();
         if pack.is_none() || rendered.missed > 0 || (voiced && speech.is_empty()) {
             tracing::warn!(target: "hex::slippy", packed = pack.is_some(), missed = rendered.missed, transcription_missing = voiced && speech.is_empty(), "Visual take needs review");
             review = true;
@@ -447,7 +483,7 @@ impl<F: FrameSource> Session<F> {
                 return VisualOutcome::Cancelled;
             }
         }
-        let Some(pack) = pack else {
+        let Some(mut pack) = pack else {
             return failed(slippy::Error::Image, None);
         };
         if shared.stage.load(Ordering::Acquire) || (mode == Mode::Hold && marks > 0 && !voiced) {
@@ -457,7 +493,23 @@ impl<F: FrameSource> Session<F> {
                 attachments: payload.files,
             };
         }
-        dispatch(runtime, shared, pack, duration, marks)
+        let pack_ms = pack.include_render_time(encode);
+        let metrics = Metrics {
+            duration_ms: duration,
+            marks,
+            files: pack.payload.files.len(),
+            bytes: pack.payload.files.iter().map(|f| f.raw.len()).sum(),
+            tier: pack.tier,
+            stop_wake,
+            freeze,
+            asr,
+            encode,
+            pack_ms,
+            seal,
+            encode_hits: rendered.encode_hits,
+            encode_misses: rendered.encode_misses,
+        };
+        dispatch(runtime, shared, pack, metrics)
     }
 }
 
@@ -483,15 +535,11 @@ fn wait_action(
         if remaining.is_zero() || !runtime.valid() {
             return false;
         }
-        {
-            let mut hud = shared.hud.lock().unwrap();
-            hud.status = status;
-            hud.remaining = remaining;
-        }
+        shared.transition(status, |hud| hud.remaining = remaining);
         if let Some(action) = shared.action.lock().unwrap().take() {
             return action == expected;
         }
-        runtime.wait();
+        runtime.wait(shared);
     }
 }
 
@@ -501,25 +549,33 @@ struct Metrics {
     files: usize,
     bytes: usize,
     tier: Tier,
+    stop_wake: Duration,
+    freeze: Duration,
+    asr: Duration,
+    encode: Duration,
+    pack_ms: f64,
+    seal: Duration,
+    encode_hits: usize,
+    encode_misses: usize,
 }
 
 impl Metrics {
-    fn new(pack: &Pack, duration_ms: u64, marks: usize) -> Self {
-        Self {
-            duration_ms,
-            marks,
-            files: pack.payload.files.len(),
-            bytes: pack.payload.files.iter().map(|f| f.raw.len()).sum(),
-            tier: pack.tier,
-        }
-    }
-    fn record(&self, ok: bool) {
+    fn record(&self, ok: bool, http: Duration) {
         tracing::info!(
             duration_ms = self.duration_ms,
             marks = self.marks,
             files = self.files,
             bytes = self.bytes,
             tier = ?self.tier,
+            stop_wake_ms = self.stop_wake.as_millis() as u64,
+            freeze_ms = self.freeze.as_millis() as u64,
+            asr_ms = self.asr.as_millis() as u64,
+            encode_ms = self.encode.as_millis() as u64,
+            pack_ms = self.pack_ms as u64,
+            seal_ms = self.seal.as_millis() as u64,
+            http_ms = http.as_millis() as u64,
+            encode_hits = self.encode_hits,
+            encode_misses = self.encode_misses,
             ok,
             "Slippy visual capture"
         );
@@ -530,18 +586,17 @@ fn dispatch(
     runtime: &mut impl Runtime,
     shared: &Shared,
     pack: Pack,
-    duration: u64,
-    marks: usize,
+    metrics: Metrics,
 ) -> VisualOutcome {
-    let metrics = Metrics::new(&pack, duration, marks);
     let mut expiry = None;
     loop {
         if !runtime.valid() || shared.cancelled.load(Ordering::Acquire) {
             return VisualOutcome::Cancelled;
         }
-        shared.hud.lock().unwrap().status = Status::Sending;
-        let answer = runtime.submit(pack.payload.clone(), shared.cancelled.clone());
-        metrics.record(answer.is_ok());
+        shared.transition(Status::Sending, |_| {});
+        let http = Arc::new(OnceLock::new());
+        let answer = runtime.submit(pack.payload.clone(), shared.cancelled.clone(), http.clone());
+        metrics.record(answer.is_ok(), http.get().copied().unwrap_or_default());
         if !runtime.valid() || shared.cancelled.load(Ordering::Acquire) {
             return VisualOutcome::Cancelled;
         }

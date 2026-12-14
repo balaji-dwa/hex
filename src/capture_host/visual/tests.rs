@@ -90,7 +90,7 @@ impl Runtime for Fake {
     fn valid(&self) -> bool {
         self.epoch == AccountEpoch(3)
     }
-    fn wait(&mut self) {
+    fn wait(&mut self, _: &Shared) {
         assert!(self.stopped.load(Ordering::Acquire));
         let hud = *self.shared.hud.lock().unwrap();
         self.seen.push(hud.status);
@@ -122,8 +122,10 @@ impl Runtime for Fake {
         &mut self,
         payload: SubmitPayload,
         cancelled: Arc<AtomicBool>,
+        http: Arc<OnceLock<Duration>>,
     ) -> Result<Task, slippy::Error> {
         assert!(!cancelled.load(Ordering::Acquire));
+        http.set(Duration::from_millis(137)).unwrap();
         self.sent.push(payload);
         if std::mem::take(&mut self.fail) {
             return Err(slippy::Error::Unavailable);
@@ -454,6 +456,20 @@ fn telemetry_has_no_words_urls_selectors_labels_or_paths() {
     });
     let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("Slippy visual capture") && text.contains("bytes="));
+    assert!(text.contains("http_ms=137"));
+    for field in [
+        "stop_wake_ms",
+        "freeze_ms",
+        "asr_ms",
+        "encode_ms",
+        "pack_ms",
+        "seal_ms",
+        "http_ms",
+        "encode_hits",
+        "encode_misses",
+    ] {
+        assert!(text.contains(&format!("{field}=")));
+    }
     for forbidden in [
         "confidential",
         "example.org",
@@ -782,4 +798,51 @@ fn motion_and_clicks_never_freeze_a_view_or_consume_the_mark_budget() {
     assert_eq!(frame.marks.len(), 1);
     assert_eq!(frame.marks[0].pin, Pin(1));
     assert_eq!(rendered.missed, 0);
+}
+
+#[test]
+fn stop_wakes_the_capture_worker_and_never_loses_an_early_stop() {
+    let shared = Shared::new(&spec());
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            shared.wait_for_stop(Duration::from_secs(5));
+            shared.wait_for_stop(Duration::from_secs(5));
+            tx.send(()).unwrap();
+        });
+        shared.stop(t(100), false, None);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    });
+}
+
+#[test]
+fn hud_wakes_once_per_status_change_outside_the_snapshot_lock() {
+    let shared = Arc::new(Shared::new(&spec()));
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let events = observed.clone();
+    let read = shared.clone();
+    set_hud_waker(Arc::new(move || {
+        events
+            .lock()
+            .unwrap()
+            .push(read.hud.try_lock().unwrap().status);
+    }));
+    for status in [
+        Status::Sealing,
+        Status::Paused,
+        Status::Paused,
+        Status::Sending,
+        Status::Done,
+    ] {
+        shared.transition(status, |_| {});
+    }
+    assert_eq!(
+        *observed.lock().unwrap(),
+        [
+            Status::Sealing,
+            Status::Paused,
+            Status::Sending,
+            Status::Done
+        ]
+    );
 }

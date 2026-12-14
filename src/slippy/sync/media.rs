@@ -1,13 +1,14 @@
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use super::{
     Command, FileKey, MAX_IMAGES, PREWARM_LIMIT, Shared, current, enqueue, remember, report,
 };
-use crate::slippy::client::{AttachmentMeta, Client, Detail, Error};
+use crate::slippy::client::{Client, Detail, Error};
 use crate::team_auth::AuthError;
 
 /// Picks the newest recent task whose detail or thumbnails are not yet cached
@@ -47,6 +48,7 @@ pub(super) fn next_prewarm(
 }
 
 pub(super) fn prewarm_one(
+    pool: &mut Pool,
     shared: &Shared,
     client: &Client,
     ts: &str,
@@ -94,7 +96,7 @@ pub(super) fn prewarm_one(
     {
         return;
     }
-    thumbs(shared, client, &detail);
+    thumbs(shared, pool, &detail);
     tracing::info!(
         target: "hex::slippy",
         ts = %ts,
@@ -103,59 +105,166 @@ pub(super) fn prewarm_one(
     );
 }
 
-/// Loads the selected thread's image thumbnails not yet in memory: from
-/// this Mac's cache, from an upload Hex just sent, or downloaded (and kept)
-/// once. A transient failure leaves the image loading for the next detail;
-/// one that won't change (not found, not an image) shows the file's name
-/// instead.
-pub(super) fn thumbs(shared: &Shared, client: &Client, detail: &Detail) {
-    let is_image = |file: &&AttachmentMeta| file.mime_type.starts_with("image/");
-    shared.cache.claim_uploads(detail);
-    let wanted = detail
-        .messages
-        .iter()
-        .flat_map(|message| &message.files)
-        .filter(is_image)
-        .map(|file| (detail.task.ts.clone(), file.id.clone()))
-        .take(MAX_IMAGES);
-    for key in wanted {
-        if shared.cancelled.load(Ordering::Acquire) {
+#[derive(Default)]
+struct Jobs {
+    pending: VecDeque<FileKey>,
+    active: HashSet<FileKey>,
+    closed: bool,
+}
+
+/// Account-scoped. Join before the reader clears the disk cache on sign-out.
+pub(super) struct Pool {
+    shared: Arc<Shared>,
+    jobs: Arc<(Mutex<Jobs>, Condvar)>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Pool {
+    pub(super) fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: shared.clone(),
+            jobs: Arc::default(),
+            workers: Vec::new(),
+        }
+    }
+
+    fn schedule(&mut self, keys: Vec<FileKey>, foreground: bool) {
+        if keys.is_empty() {
             return;
         }
-        if shared
-            .state
-            .lock()
-            .unwrap()
-            .thumbs
-            .entries
-            .contains_key(&key)
-        {
-            continue;
+        let (lock, wake) = &*self.jobs;
+        let mut jobs = lock.lock().unwrap();
+        let state = self.shared.state.lock().unwrap();
+        let mut fresh = VecDeque::new();
+        for key in keys {
+            if jobs.active.contains(&key)
+                || state.thumbs.entries.contains_key(&key)
+                || fresh.contains(&key)
+            {
+                continue;
+            }
+            if let Some(i) = jobs.pending.iter().position(|pending| *pending == key) {
+                if !foreground {
+                    continue;
+                }
+                jobs.pending.remove(i);
+            }
+            fresh.push_back(key);
         }
-        let started = Instant::now();
-        if let Some(thumb) = shared.cache.thumb(&key.0, &key.1) {
-            tracing::info!(
-                target: "hex::slippy",
-                ts = %key.0,
-                file = %key.1,
-                source = "disk",
-                bytes = thumb.len(),
-                ms = started.elapsed().as_millis() as u64,
-                "Slippy thumbnail ready"
-            );
-            shared.update(|state| state.thumbs.insert(key, Some(thumb)));
-            continue;
+        drop(state);
+        if foreground {
+            fresh.append(&mut jobs.pending);
+            jobs.pending = fresh;
+        } else {
+            jobs.pending.append(&mut fresh);
         }
-        let thumb = match download(shared, client, &key) {
+        jobs.pending.truncate(MAX_IMAGES);
+        while self.workers.len() < 4.min(jobs.pending.len() + jobs.active.len()) {
+            let queue = self.jobs.clone();
+            let shared = self.shared.clone();
+            let Ok(worker) = thread::Builder::new()
+                .name("hex-slippy-thumb".into())
+                .spawn(move || {
+                    let client = Client::reader(&shared);
+                    let (lock, wake) = &*queue;
+                    loop {
+                        let mut jobs = wake
+                            .wait_while(lock.lock().unwrap(), |j| !j.closed && j.pending.is_empty())
+                            .unwrap();
+                        if jobs.closed {
+                            break;
+                        }
+                        let key = jobs.pending.pop_front().unwrap();
+                        jobs.active.insert(key.clone());
+                        drop(jobs);
+                        if !super::should_stop(&shared) {
+                            fetch_thumb(&shared, &client, &key);
+                        }
+                        lock.lock().unwrap().active.remove(&key);
+                        wake.notify_all();
+                    }
+                })
+            else {
+                if self.workers.is_empty() {
+                    jobs.pending.clear();
+                }
+                break;
+            };
+            self.workers.push(worker);
+        }
+        wake.notify_all();
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain(&self) {
+        let (lock, wake) = &*self.jobs;
+        drop(
+            wake.wait_while(lock.lock().unwrap(), |j| {
+                !j.pending.is_empty() || !j.active.is_empty()
+            })
+            .unwrap(),
+        );
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.jobs;
+        lock.lock().unwrap().closed = true;
+        wake.notify_all();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub(super) fn thumbs(shared: &Shared, pool: &mut Pool, detail: &Detail) {
+    shared.cache.claim_uploads(detail);
+    let ts = &detail.task.ts;
+    let state = shared.state.lock().unwrap();
+    let foreground = state.selection.as_ref() == Some(ts);
+    let wanted: Vec<_> = detail
+        .messages
+        .iter()
+        .rev()
+        .flat_map(|message| &message.files)
+        .filter(|file| file.mime_type.starts_with("image/"))
+        .take(MAX_IMAGES)
+        .map(|file| (ts.clone(), file.id.clone()))
+        .filter(|key| !state.thumbs.entries.contains_key(key))
+        .collect();
+    drop(state);
+    let mut ready = Vec::new();
+    let mut missing = Vec::new();
+    for key in wanted {
+        if let Some(thumb) = shared.cache.thumb(ts, &key.1) {
+            ready.push((key, thumb));
+        } else {
+            missing.push(key);
+        }
+    }
+    if !ready.is_empty() {
+        shared.update(|state| {
+            for (key, thumb) in ready {
+                state.thumbs.insert(key, Some(thumb));
+            }
+        });
+    }
+    pool.schedule(missing, foreground);
+}
+
+fn fetch_thumb(shared: &Shared, client: &Client, key: &FileKey) {
+    let started = Instant::now();
+    // An upload or a preview can finish while the key waits in the queue.
+    let thumb = if let Some(thumb) = shared.cache.thumb(&key.0, &key.1) {
+        Some(thumb)
+    } else {
+        match download(shared, client, key) {
             Ok(Some(bytes)) => {
-                let raw_bytes = bytes.len();
                 let thumb = shared.cache.store(&key.0, &key.1, &bytes);
                 tracing::info!(
                     target: "hex::slippy",
-                    ts = %key.0,
-                    file = %key.1,
-                    source = "download",
-                    raw_bytes,
+                    raw_bytes = bytes.len(),
                     thumb_bytes = thumb.len(),
                     ms = started.elapsed().as_millis() as u64,
                     "Slippy thumbnail ready"
@@ -164,9 +273,9 @@ pub(super) fn thumbs(shared: &Shared, client: &Client, detail: &Detail) {
             }
             Ok(None) => None,
             Err(()) => return,
-        };
-        shared.update(|state| state.thumbs.insert(key, thumb));
-    }
+        }
+    };
+    shared.update(|state| state.thumbs.insert(key.clone(), thumb));
 }
 
 /// Downloads the open preview's full-size image when this Mac has none.
@@ -203,7 +312,7 @@ fn download(shared: &Shared, client: &Client, key: &FileKey) -> Result<Option<Ve
         Err(_) => return Err(()),
     };
     if bytes.is_none() {
-        tracing::warn!(target: "hex::slippy", ts = %key.0, file = %key.1, "Slippy attachment unavailable");
+        tracing::warn!(target: "hex::slippy", "Slippy attachment unavailable");
     }
     Ok(bytes)
 }

@@ -381,7 +381,16 @@ fn visual_upload_and_subsequent_refresh_never_populate_the_disk_cache() {
         "files":[{"id":"f0","name":"01.webp","mimeType":"image/webp"}]}]
     }))
     .unwrap();
-    cache.stage_visual(TS, M1, 0, &[1, 2, 3]);
+    cache.stage_visual(
+        &detail.task,
+        Some(M1),
+        &detail.messages[0].text,
+        &[Attachment {
+            name: VISUAL_WEBP_NAMES[0],
+            mime_type: "image/webp",
+            raw: vec![1, 2, 3],
+        }],
+    );
     cache.store_detail(&detail);
     cache.claim_uploads(&detail);
     assert_eq!(&*cache.full(TS, "f0").unwrap(), &[1, 2, 3]);
@@ -391,4 +400,221 @@ fn visual_upload_and_subsequent_refresh_never_populate_the_disk_cache() {
     refreshed.store_detail(&detail);
     refreshed.store(TS, "f0", &[4, 5, 6]);
     assert!(!path.exists());
+}
+
+#[test]
+fn tasks_write_without_message_id_loads_ram_preview_before_poll_and_streams_without_refetch() {
+    let dir = TempDir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let auth = test_client(
+        dir.0.join("session.json"),
+        &format!("http://{addr}"),
+        MEMBER,
+        "access",
+    );
+    let cache = auth.cache_dir(MEMBER);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let requests = log.clone();
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let server = thread::spawn(move || {
+        let mut live = None;
+        let mut posted = false;
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let Some(r) = read(&mut socket) else { break };
+            assert_eq!(r.query["mode"], "tasks");
+            let terminal = done.load(Ordering::Acquire);
+            let mut task = if terminal {
+                task(TS, "done", 2)
+            } else {
+                task(TS, "running", 1)
+            };
+            task["activeTasks"] =
+                json!([{"taskId":"1","label":"test","status":"running","updatedAt":1}]);
+            let body = if r.method == "POST" {
+                posted = true;
+                json!({"task": task, "deduplicated":false})
+            } else if r.path.ends_with("/stream") {
+                // Leave the event stream open while the ordinary polls run.
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: snapshot\ndata: {{\"status\":\"running\",\"text\":\"\",\"activeTasks\":{}}}\n\n", task["activeTasks"]).unwrap();
+                live = Some(socket);
+                continue;
+            } else if r.path == "/api/hex/tasks" {
+                if !posted {
+                    listed()
+                } else {
+                    requests.lock().unwrap().push("poll");
+                    json!({"cursor":task["seq"], "tasks":[task]})
+                }
+            } else if r.path.ends_with(TS) {
+                requests.lock().unwrap().push("detail");
+                json!({"task":task, "messages":[{"ts":M1,"role":"user","text":"Use these views",
+                       "files":[{"id":"F1","name":"01.png","mimeType":"image/png"}]}]})
+            } else {
+                requests.lock().unwrap().push("download");
+                respond(&mut socket, 404, &[], &json!({}));
+                continue;
+            };
+            respond(&mut socket, 200, &[], &body);
+        }
+        drop(live);
+    });
+
+    let worker = Worker::start_for_mode(auth, MEMBER, true, true, Arc::new(|| {})).unwrap();
+    worker.handle.barrier();
+    worker.handle.shared.state.lock().unwrap().selection = Some(TS.into());
+    let mut payload = visual(SubmitDestination::Primary, "visual-1");
+    let raw = png(32, 20, |_, _| [5, 7, 9]);
+    payload.files = vec![Attachment {
+        name: VISUAL_PNG_NAMES[0],
+        mime_type: "image/png",
+        raw: raw.clone(),
+    }];
+    worker
+        .handle
+        .submit_prepared(payload, Arc::default())
+        .unwrap()
+        .recv()
+        .unwrap()
+        .unwrap();
+    worker.handle.barrier();
+    assert_eq!(&log.lock().unwrap()[..2], &["detail", "poll"]);
+    let key = (TS.to_owned(), "F1".to_owned());
+    let thumb = worker.handle.snapshot().thumbs[&key].clone().unwrap();
+    assert_eq!(&thumb[..2], &[0xff, 0xd8]);
+    assert!(Arc::ptr_eq(
+        &thumb,
+        &worker.handle.shared.cache.thumb(TS, "F1").unwrap()
+    ));
+    assert_eq!(&*worker.handle.shared.cache.full(TS, "F1").unwrap(), raw);
+    wait_until("live SSE snapshot", || {
+        worker.handle.snapshot().live_stream.is_some()
+    });
+    let details = || {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|&&r| r == "detail")
+            .count()
+    };
+    worker.handle.poll_now();
+    worker.handle.barrier();
+    assert_eq!(details(), 1);
+    finished.store(true, Ordering::Release);
+    worker.handle.poll_now();
+    worker.handle.barrier();
+    assert_eq!(details(), 2, "settle already loaded the final detail");
+    worker.handle.poll_now();
+    worker.handle.barrier();
+    assert_eq!(details(), 3, "background activity outlived the turn");
+    assert!(!log.lock().unwrap().contains(&"download"));
+    assert!(!cache.exists());
+    worker.stop_and_join();
+    drop(TcpStream::connect(addr).unwrap());
+    server.join().unwrap();
+}
+
+#[test]
+fn exact_visual_ids_take_priority_and_unidentified_uploads_claim_newest_first() {
+    let dir = TempDir::new();
+    let cache = DiskCache::new(dir.0.join("cache"));
+    let detail: crate::slippy::Detail = serde_json::from_value(json!({
+        "task":task(TS,"queued",3),
+        "messages":([TS,M1,M2].iter().enumerate().map(|(i,ts)| json!({
+            "ts":ts, "role":"user", "text":"server-formatted text",
+            "files":[{"id":format!("F{i}"), "name":"01.webp", "mimeType":"image/webp"}]
+        })).collect::<Vec<_>>())
+    }))
+    .unwrap();
+    for (i, message) in [None, Some(M1), None].into_iter().enumerate() {
+        cache.stage_visual(
+            &detail.task,
+            message,
+            "client text",
+            &[Attachment {
+                name: VISUAL_WEBP_NAMES[0],
+                mime_type: "image/webp",
+                raw: vec![i as u8],
+            }],
+        );
+    }
+    let mut stale = detail.clone();
+    stale.task.seq -= 1;
+    cache.claim_uploads(&stale);
+    assert!(cache.full(TS, "F0").is_none());
+    cache.claim_uploads(&detail);
+    cache.claim_uploads(&detail);
+    for i in 0..3 {
+        assert_eq!(&*cache.full(TS, &format!("F{i}")).unwrap(), &[i]);
+    }
+}
+
+#[test]
+fn thumbnail_workers_prioritize_recent_images_and_leave_the_reader_free() {
+    let dir = TempDir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let auth = test_client(
+        dir.0.join("session.json"),
+        &format!("http://{addr}"),
+        MEMBER,
+        "access",
+    );
+    let (events, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut blocked = Vec::new();
+        let mut reads = 0;
+        let mut files = vec![];
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let Some(r) = read(&mut socket) else { break };
+            if r.path.contains("/files/") {
+                let file = r.path.rsplit('/').next().unwrap().to_owned();
+                files.push(file.clone());
+                events.send(file).unwrap();
+                if reads == 1 {
+                    blocked.push(socket);
+                } else {
+                    respond(&mut socket, 404, &[], &json!({}));
+                }
+            } else if r.path.ends_with(TS) {
+                reads += 1;
+                let messages: Vec<_> = (0..6).map(|i| json!({
+                    "ts":format!("991795815721.{i:06}"), "role":"assistant", "text":"",
+                    "files":[{"id":format!("F{i}"), "name":"image.png", "mimeType":"image/png"}]
+                })).collect();
+                respond(
+                    &mut socket,
+                    200,
+                    &[],
+                    &json!({"task":task(TS,"done",1),"messages":messages}),
+                );
+                if reads == 2 {
+                    events.send("refresh".into()).unwrap();
+                    for mut held in blocked.drain(..) {
+                        respond(&mut held, 404, &[], &json!({}));
+                    }
+                }
+            } else {
+                respond(&mut socket, 200, &[], &listed());
+            }
+        }
+        files.sort();
+        files
+    });
+    let worker = Worker::start(auth, MEMBER, true, Arc::new(|| {})).unwrap();
+    worker.handle.barrier();
+    worker.handle.select(TS.into());
+    let next = || rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    let mut newest = (0..4).map(|_| next()).collect::<Vec<_>>();
+    newest.sort();
+    assert_eq!(newest, ["F2", "F3", "F4", "F5"]);
+    worker.handle.refresh();
+    assert_eq!(next(), "refresh");
+    worker.handle.barrier();
+    worker.stop_and_join();
+    drop(TcpStream::connect(addr).unwrap());
+    assert_eq!(server.join().unwrap(), ["F0", "F1", "F2", "F3", "F4", "F5"]);
 }

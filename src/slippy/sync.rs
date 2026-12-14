@@ -585,13 +585,7 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("hex-slippy".into())
             .spawn(move || {
-                let client = Client {
-                    dispatch_cancel: None,
-                    auth: &auth,
-                    member: &worker_member,
-                    cancel: &worker_shared.cancelled,
-                    tasks_mode,
-                };
+                let client = Client::reader(&worker_shared);
                 let cursor_path = auth.cursor_path(&worker_member);
                 run(
                     &worker_shared,

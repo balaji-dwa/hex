@@ -5,7 +5,7 @@
 //! the least recently used go once the folder passes [`CAP`]. An upload Hex
 //! just sent waits as `.sent` until its thread names the file's id. The
 //! worker deletes the folder when it stops: sign-out, the lab off, or
-//! another account.
+//! another account. Visual captures and their thread details only live in RAM.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use super::client::{Detail, FILE_BYTES, Role, valid_file_id, valid_ts};
+use super::client::{Attachment, Detail, FILE_BYTES, Message, Role, Task, valid_file_id, valid_ts};
 use super::sync::FileKey;
 
 /// The folder's largest total size before the least recently used go.
@@ -25,24 +25,98 @@ const KINDS: [&str; 4] = ["img", "thumb", "sent", "detail"];
 // memory. Even an evicted preview must stay off disk when downloaded again.
 #[derive(Default)]
 struct Volatile {
-    previews: VecDeque<Preview>,
+    uploads: VecDeque<Upload>,
     files: HashSet<FileKey>,
 }
 
-struct Preview {
+struct Upload {
     task: String,
-    message: String,
-    index: usize,
+    seq: u64,
+    message: Option<String>,
+    text: String,
+    previews: Vec<Preview>,
+}
+
+struct Preview {
+    name: &'static str,
     file: Option<String>,
     bytes: Arc<[u8]>,
+    thumb: Arc<[u8]>,
+}
+
+fn images(message: &Message) -> impl Iterator<Item = &super::AttachmentMeta> {
+    message
+        .files
+        .iter()
+        .filter(|f| f.mime_type.starts_with("image/"))
 }
 
 impl Volatile {
-    fn get(&self, ts: &str, id: &str) -> Option<Arc<[u8]>> {
-        self.previews
+    fn get(&self, ts: &str, id: &str) -> Option<&Preview> {
+        self.uploads
             .iter()
-            .find(|p| p.task == ts && p.file.as_deref() == Some(id))
-            .map(|p| p.bytes.clone())
+            .rev()
+            .filter(|u| u.task == ts)
+            .flat_map(|u| &u.previews)
+            .find(|p| p.file.as_deref() == Some(id))
+    }
+
+    fn bind(&mut self, detail: &Detail) {
+        let task = &detail.task;
+        if !self
+            .uploads
+            .iter()
+            .any(|u| u.task == task.ts && u.previews.iter().any(|p| p.file.is_none()))
+        {
+            return;
+        }
+        let mut claimed: HashSet<_> = self
+            .uploads
+            .iter()
+            .filter(|u| u.task == task.ts)
+            .filter_map(|u| u.message.clone())
+            .collect();
+        // Reserve exact message IDs first, then reconcile whole uploads in
+        // reverse order. A stale detail (including an optimistic seed) cannot
+        // steal the preview of a later write with the same filenames.
+        for upload in self.uploads.iter_mut().rev().filter(|u| u.task == task.ts) {
+            if upload.previews.iter().all(|p| p.file.is_some()) {
+                continue;
+            }
+            let mut users = detail
+                .messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == Role::User);
+            let message = if let Some(ts) = &upload.message {
+                users.find(|m| m.ts == *ts)
+            } else if task.seq >= upload.seq {
+                // The privacy set also contains unclaimed files observed by
+                // a concurrent poll before the POST was acknowledged.
+                let mut candidates =
+                    users.filter(|m| !claimed.contains(&m.ts) && images(m).next().is_some());
+                candidates
+                    .clone()
+                    .find(|m| m.text.trim() == upload.text)
+                    .or_else(|| {
+                        candidates.find(|m| {
+                            images(m)
+                                .map(|f| f.name.as_str())
+                                .eq(upload.previews.iter().map(|p| p.name))
+                        })
+                    })
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                claimed.insert(message.ts.clone());
+                upload.message = Some(message.ts.clone());
+                for (preview, file) in upload.previews.iter_mut().zip(images(message)) {
+                    preview.file = Some(file.id.clone());
+                    self.files.insert((task.ts.clone(), file.id.clone()));
+                }
+            }
+        }
     }
 }
 
@@ -68,12 +142,8 @@ impl DiskCache {
     /// The attachment's thumbnail, made again from its full bytes when only
     /// those are here.
     pub(super) fn thumb(&self, ts: &str, file_id: &str) -> Option<Arc<[u8]>> {
-        if let Some(full) = self.volatile.lock().unwrap().get(ts, file_id) {
-            return Some(
-                super::image::thumbnail(&full)
-                    .map(Arc::from)
-                    .unwrap_or(full),
-            );
+        if let Some(preview) = self.volatile.lock().unwrap().get(ts, file_id) {
+            return Some(preview.thumb.clone());
         }
         let thumb = self.path(ts, file_id, "thumb")?;
         if let Some(bytes) = read(&thumb) {
@@ -93,7 +163,12 @@ impl DiskCache {
 
     /// The attachment's full bytes, for the preview.
     pub(super) fn full(&self, ts: &str, file_id: &str) -> Option<Arc<[u8]>> {
-        let preview = self.volatile.lock().unwrap().get(ts, file_id);
+        let preview = self
+            .volatile
+            .lock()
+            .unwrap()
+            .get(ts, file_id)
+            .map(|p| p.bytes.clone());
         preview.or_else(|| read(&self.path(ts, file_id, "img")?).map(Arc::from))
     }
 
@@ -125,19 +200,56 @@ impl DiskCache {
         thumb.unwrap_or_else(|| full.to_vec()).into()
     }
 
-    pub(super) fn stage_visual(&self, task: &str, message: &str, index: usize, full: &[u8]) {
+    pub(super) fn stage_visual(
+        &self,
+        task: &Task,
+        message: Option<&str>,
+        text: &str,
+        files: &[Attachment],
+    ) {
+        // Do the ImageIO work once, outside the lock and off the reader thread.
+        let previews: Vec<_> = files
+            .iter()
+            .filter(|f| f.mime_type.starts_with("image/"))
+            .map(|f| {
+                let bytes: Arc<[u8]> = f.raw.as_slice().into();
+                let thumb = super::image::thumbnail(&bytes)
+                    .map(Arc::from)
+                    .unwrap_or_else(|| bytes.clone());
+                Preview {
+                    name: f.name,
+                    file: None,
+                    bytes,
+                    thumb,
+                }
+            })
+            .collect();
+        if previews.is_empty() {
+            return;
+        }
         let mut state = self.volatile.lock().unwrap();
-        state.previews.push_back(Preview {
-            task: task.to_owned(),
-            message: message.to_owned(),
-            index,
-            file: None,
-            bytes: full.into(),
+        state.uploads.push_back(Upload {
+            task: task.ts.clone(),
+            seq: task.seq,
+            message: message.map(str::to_owned),
+            text: text.trim().to_owned(),
+            previews,
         });
-        while state.previews.len() > 64
-            || state.previews.iter().map(|v| v.bytes.len()).sum::<usize>() > 8 << 20
+        while state
+            .uploads
+            .iter()
+            .map(|u| u.previews.len())
+            .sum::<usize>()
+            > 64
+            || state
+                .uploads
+                .iter()
+                .flat_map(|u| &u.previews)
+                .map(|p| p.bytes.len())
+                .sum::<usize>()
+                > 8 << 20
         {
-            state.previews.pop_front();
+            state.uploads.pop_front();
         }
     }
 
@@ -173,12 +285,7 @@ impl DiskCache {
 
     /// Saves `detail` beside its attachments.
     pub(super) fn store_detail(&self, detail: &Detail) {
-        if detail
-            .messages
-            .iter()
-            .any(|m| super::visual_pack::is_context(&m.text))
-        {
-            self.claim_uploads(detail);
+        if self.claim_uploads(detail) {
             return;
         }
         let Some(path) = self.detail_path(&detail.task.ts) else {
@@ -195,29 +302,35 @@ impl DiskCache {
 
     /// A reply's image zero belongs to that message alone. The original
     /// task message retains its legacy staging path across upgrades.
-    pub(super) fn claim_uploads(&self, detail: &Detail) {
-        for message in detail.messages.iter().filter(|msg| msg.role == Role::User) {
-            for (index, file) in message
-                .files
-                .iter()
-                .filter(|f| f.mime_type.starts_with("image/"))
-                .enumerate()
-            {
-                let mut state = self.volatile.lock().unwrap();
-                if let Some(preview) = state.previews.iter_mut().find(|p| {
-                    p.task == detail.task.ts && p.message == message.ts && p.index == index
-                }) {
-                    preview.file = Some(file.id.clone());
-                } else if !super::visual_pack::is_context(&message.text) {
-                    drop(state);
-                    self.claim(&detail.task.ts, &message.ts, index, &file.id);
-                    continue;
+    pub(super) fn claim_uploads(&self, detail: &Detail) -> bool {
+        let ts = &detail.task.ts;
+        let mut state = self.volatile.lock().unwrap();
+        state.bind(detail);
+        let mut private = false;
+        let mut regular = Vec::new();
+        for message in &detail.messages {
+            let visual = super::visual_pack::is_context(&message.text)
+                || (message.role == Role::User
+                    && images(message).any(|f| {
+                        super::VISUAL_WEBP_NAMES.contains(&f.name.as_str())
+                            || super::VISUAL_PNG_NAMES.contains(&f.name.as_str())
+                    }));
+            private |= visual;
+            for (index, file) in images(message).enumerate() {
+                let key = (ts.clone(), file.id.clone());
+                if visual || state.files.contains(&key) {
+                    state.files.insert(key);
+                    private = true;
+                } else if message.role == Role::User {
+                    regular.push((&message.ts, index, &file.id));
                 }
-                state
-                    .files
-                    .insert((detail.task.ts.clone(), file.id.clone()));
             }
         }
+        drop(state);
+        for (message, index, file) in regular {
+            self.claim(ts, message, index, file);
+        }
+        private
     }
 
     /// Loads thumbnails already present on disk. Never touches the network.

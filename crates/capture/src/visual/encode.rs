@@ -121,6 +121,7 @@ fn webp(frame: &RgbaFrame, quality: f32, limit: usize) -> Option<Vec<u8>> {
     let mut config = webp::WebPConfig::new().ok()?;
     config.quality = quality;
     config.method = 1;
+    config.thread_level = i32::from(frame.width.max(frame.height) >= 1200);
     let encoder = webp::Encoder::from_rgba(&frame.rgba, frame.width, frame.height);
     let data = encoder.encode_advanced(&config).ok()?;
     (data.len() <= limit).then(|| data.to_vec())
@@ -187,25 +188,39 @@ pub fn native_crop(clean: &RgbaFrame, r: Rect, stamps: &[RegionStamp]) -> Result
 }
 
 pub fn render(clean: &RgbaFrame, stamps: &[RegionStamp]) -> Result<Images> {
-    let mut result = Images {
-        overview: overview(clean, stamps)?,
-        crops: Vec::new(),
-        omitted: Vec::new(),
-    };
-    let mut total = result.bytes();
-    for crop in plan_crops(clean, stamps) {
+    let mut crops = plan_crops(clean, stamps).into_iter().map(|crop| {
         let selected = stamps
             .iter()
             .filter(|s| crop.pins.contains(&s.pin))
             .cloned()
             .collect::<Vec<_>>();
-        if let Ok(image) = native_crop(clean, crop.rect, &selected)
+        (crop.pins, native_crop(clean, crop.rect, &selected))
+    });
+    // Overlap the largest two pieces without an unbounded worker per pin.
+    // Account for the overview first, preserving the original crop budget.
+    let (overview, first) = if crops.len() == 0 {
+        (overview(clean, stamps)?, None)
+    } else {
+        std::thread::scope(|scope| {
+            let branch = scope.spawn(|| overview(clean, stamps));
+            let first = crops.next();
+            branch.join().unwrap().map(|image| (image, first))
+        })?
+    };
+    let mut result = Images {
+        overview,
+        crops: Vec::new(),
+        omitted: Vec::new(),
+    };
+    let mut total = result.bytes();
+    for (pins, image) in first.into_iter().chain(crops) {
+        if let Ok(image) = image
             && total + image.bytes.len() <= super::ring::CACHE_BYTES
         {
             total += image.bytes.len();
-            result.crops.push((crop.pins, image));
+            result.crops.push((pins, image));
         } else {
-            result.omitted.extend(crop.pins);
+            result.omitted.extend(pins);
         }
     }
     Ok(result)

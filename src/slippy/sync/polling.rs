@@ -13,12 +13,12 @@ pub(super) fn run(
     crate::slippy::notify::authorize();
     tracing::info!(
         target: "hex::slippy",
-        origin = client.auth.origin(),
         "Slippy worker started"
     );
     let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
     let mut pending: VecDeque<Command> = VecDeque::new();
     let mut watcher = StreamWatcher::default();
+    let mut pool = media::Pool::new(shared);
     let mut state = SyncState {
         path,
         cursor: Cursor::load(path),
@@ -35,7 +35,7 @@ pub(super) fn run(
             None => {
                 if let Some((ts, seq)) = next_prewarm(shared, &prewarmed) {
                     prewarmed.insert((ts.clone(), seq));
-                    prewarm_one(shared, client, &ts, &commands, &mut pending);
+                    prewarm_one(&mut pool, shared, client, &ts, &commands, &mut pending);
                     continue;
                 }
                 match commands.recv_timeout(shared.interval()) {
@@ -71,23 +71,38 @@ pub(super) fn run(
                 break;
             }
             Command::Poll | Command::Refresh => {
+                let before = selected_seq(&shared.state.lock().unwrap());
                 poll(shared, client, &mut state);
-                let force =
-                    matches!(command, Command::Refresh) || selected_has_active_tasks(shared);
-                detail(shared, client, force);
+                // settle() already fetched the canonical detail for a terminal
+                // transition. A stale/missing detail still fails current().
+                let force = {
+                    let s = shared.state.lock().unwrap();
+                    let settled = selected_seq(&s) != before
+                        && s.selection
+                            .as_ref()
+                            .and_then(|ts| s.tasks.get(ts))
+                            .is_some_and(|t| !t.status.active());
+                    !settled
+                        && (matches!(command, Command::Refresh)
+                            || selected_has_active_tasks(&s, &watcher))
+                };
+                detail(shared, client, &mut pool, force);
             }
             Command::ViewerClosed => {}
             #[cfg(test)]
             Command::Barrier(done) => {
+                pool.drain();
                 let _ = done.send(());
             }
-            Command::Select => detail(shared, client, false),
+            Command::Select => detail(shared, client, &mut pool, false),
             Command::Preview => preview(shared, client),
             Command::AfterWrite { refresh_detail } => {
-                poll(shared, client, &mut state);
+                sync_stream(shared, &mut watcher, auth, client.member, stream_commands);
                 if refresh_detail && !should_stop(shared) {
-                    detail(shared, client, false);
+                    detail(shared, client, &mut pool, false);
                 }
+                // Advance the notification cursor even with no visible viewer.
+                poll(shared, client, &mut state);
             }
         }
     }
@@ -170,7 +185,7 @@ fn sync_stream(
                         active_tasks,
                     );
                 });
-                let _ = tx.send(Command::Refresh);
+                let _ = tx.send(Command::Poll);
             }
         },
     );
@@ -213,10 +228,15 @@ pub(super) fn enqueue(pending: &mut VecDeque<Command>, command: Command) {
     }
 }
 
+fn selected_seq(state: &State) -> Option<(String, u64)> {
+    let ts = state.selection.as_ref()?;
+    Some((ts.clone(), state.tasks.get(ts)?.seq))
+}
+
 /// Shows the selected thread: its kept detail while that is as new as the
 /// list's task (unless `force`), else a fresh one. A transient failure
 /// keeps the kept detail on screen.
-fn detail(shared: &Shared, client: &Client, force: bool) {
+fn detail(shared: &Shared, client: &Client, pool: &mut media::Pool, force: bool) {
     if !shared.viewed() {
         return;
     }
@@ -297,7 +317,7 @@ fn detail(shared: &Shared, client: &Client, force: bool) {
         }
     };
     if let Some(detail) = loaded {
-        thumbs(shared, client, &detail);
+        thumbs(shared, pool, &detail);
     }
 }
 
@@ -532,7 +552,16 @@ fn settle(
     {
         return Ok(Settled::Handled);
     }
-    let detail = match client.detail(&task.ts) {
+    // The post-write detail GET can beat the delta announcing completion.
+    let cached = shared
+        .state
+        .lock()
+        .unwrap()
+        .details
+        .get(&task.ts)
+        .filter(|detail| detail.task.seq >= task.seq)
+        .cloned();
+    let detail = match cached.map_or_else(|| client.detail(&task.ts), Ok) {
         Ok(detail) => detail,
         Err(Error::Rejected(404)) => return Ok(Settled::Handled),
         Err(error) => return Err(error),
@@ -569,6 +598,11 @@ fn settle(
             return;
         }
         remember(state, detail.clone());
+        if state.selection.as_deref() == Some(&task.ts)
+            && let Some(current) = state.details.get(&task.ts)
+        {
+            state.detail = Some(Ok(current.clone()));
+        }
         for (key, thumb) in local_thumbs {
             state.thumbs.insert(key, Some(thumb));
         }
