@@ -522,6 +522,16 @@ pub(crate) struct InkOverlay {
     overlay: OverlayHandle<InkState>,
 }
 
+#[cfg(target_os = "macos")]
+static GLOBAL_INK: std::sync::OnceLock<InkOverlay> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub(crate) fn wake_global() {
+    if let Some(ink) = GLOBAL_INK.get() {
+        ink.wake();
+    }
+}
+
 impl InkOverlay {
     /// Adds the overlay, hidden; it shows over a capture's target once its
     /// engine records. Hidden, it holds no GPU surface (a full-screen
@@ -583,7 +593,10 @@ impl InkOverlay {
         let overlay = app.overlay(spec, state);
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));
-        Self { overlay }
+        let ink = Self { overlay };
+        #[cfg(target_os = "macos")]
+        let _ = GLOBAL_INK.set(ink.clone());
+        ink
     }
 
     #[cfg_attr(target_os = "linux", allow(dead_code))]

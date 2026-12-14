@@ -194,15 +194,8 @@ fn mark(p: Paint, m: &Mark, view: u64) -> Option<El> {
             Some(layer.opacity(stale).children(frame).child(badge))
         }
         Shape::Ink(points) => {
-            // Lifted ink holds, then fades as Annotate's does.
-            let alpha = m
-                .ended_at
-                .map_or(1., |t| ink::ink_alpha(t.elapsed().as_millis() as u64));
-            if alpha <= 0. {
-                return None;
-            }
             let stroke = ink::stroke(&smooth_ink_points(points))?;
-            Some(layer.opacity(stale * alpha).child(stroke.inert()))
+            Some(layer.opacity(stale).child(stroke.inert()))
         }
     }
 }
@@ -430,10 +423,17 @@ pub(super) fn marks_overlay(hud: &SlippyHud, p: Paint) -> El {
         c.marks
             .iter()
             .chain(&c.active)
+            // Live Walk ink belongs to Annotate's click-through overlay.
+            .filter(|m| hud.fixture || matches!(m.shape, Shape::Box(..)))
             .filter_map(|m| mark(p, m, c.view)),
     );
-    if c.phase == InputPhase::Walk(InkState::Down)
-        && let Some(at) = c.pointer
+    if hud.fixture
+        && c.phase == InputPhase::Walk(InkState::Down)
+        && let Some(Mark {
+            shape: Shape::Ink(points),
+            ..
+        }) = &c.active
+        && let Some(&at) = points.last()
     {
         layer = layer.child(ink::tip(at).inert());
     }
@@ -458,7 +458,10 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) ->
                 .w_full()
                 .h_full()
                 .hit()
-                .on_drag(move |s: &mut S, d: &mut rune::Drag, _| state(s).capture.drag(d)),
+                .on_drag(move |s: &mut S, d: &mut rune::Drag, tx| {
+                    state(s).capture.drag(d);
+                    tx.instant();
+                }),
         );
     }
     let body = if c.phase.live() {

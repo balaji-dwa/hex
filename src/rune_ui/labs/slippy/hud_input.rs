@@ -154,6 +154,7 @@ pub(super) fn set_display(frame: [f64; 4]) {
 }
 
 pub(super) fn arm(machine: &HudGestureMachine) {
+    INKING.store(machine.phase == InputPhase::Walk(InkState::Down), Release);
     ARMED.store(
         machine.capture_enabled
             && matches!(machine.phase, InputPhase::Pending(_) | InputPhase::Hold),
@@ -161,6 +162,7 @@ pub(super) fn arm(machine: &HudGestureMachine) {
     );
 }
 
+static INKING: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD: AtomicBool = AtomicBool::new(false);
 static BUTTONS: AtomicU64 = AtomicU64::new(0);
@@ -227,5 +229,23 @@ pub(crate) fn observe_pointer(
         && LIVE.load(Acquire)
     {
         samples.push_back(TimedInput { at, point, event });
+        // Drain each batch of pen input without waiting for a HUD status
+        // tick or redrawing the HUD. Annotate paces the actual drawing.
+        if samples.len() == 1
+            && INKING.load(Acquire)
+            && let Some(overlay) = OVERLAY.get()
+        {
+            drop(samples);
+            overlay.update_if(|hud, _| {
+                // A queued lift drains through its own timestamp.
+                if INKING.load(Acquire)
+                    && hud.capture.phase == InputPhase::Walk(InkState::Down)
+                    && enabled()
+                {
+                    hud.capture.drain(CaptureInstant::now());
+                }
+                false
+            });
+        }
     }
 }
