@@ -392,7 +392,8 @@ pub(super) fn panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: Hu
     } else {
         ("capture-panel", stopped(p, dark, c, state))
     };
-    single_glass(p, dark, key, hud.panel_width()).child(body)
+    let glass = single_glass(p, dark, key, hud.panel_width()).child(body);
+    super::hud::movable(hud, glass, state)
 }
 
 /// Live marks and the pen tip. They never take a hit region, so they can

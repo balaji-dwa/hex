@@ -1,5 +1,7 @@
-//! The chat stays right-aligned and vertically centred, so a vertical drag
-//! changes its height by twice the pointer travel.
+//! Until the user moves it, the chat stays right-aligned and vertically
+//! centred, so a vertical resize changes its height by twice the pointer
+//! travel. Once moved, it sits where it was dropped and a resize keeps the
+//! opposite edge still.
 use std::cell::Cell;
 
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, el};
@@ -31,13 +33,28 @@ pub(in crate::rune_ui::labs::slippy) struct PanelSize {
     start: Option<Start>,
     bounds: Cell<Option<(f32, f32)>>,
     viewport: Cell<Option<f32>>,
+    /// The top-left the user dragged the panel to, inside the stage.
+    pos: Option<[f32; 2]>,
+    moving: Option<Move>,
+    /// The stage's size and window origin, and the panel's last window rect.
+    room: Cell<Option<(f32, f32)>>,
+    origin: Cell<[f32; 2]>,
+    panel: Cell<Option<[f32; 4]>>,
 }
 
 #[derive(Clone, Copy)]
 struct Start {
     saved: (Option<f32>, Option<f32>),
+    pos: Option<[f32; 2]>,
     w: f32,
     h: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Move {
+    saved: Option<[f32; 2]>,
+    from: [f32; 2],
+    moved: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,14 +89,15 @@ impl Edge {
     }
 
     /// Width change per point of pointer travel right, and height change
-    /// per point down.
-    fn gain(self) -> (f32, f32) {
+    /// per point down. A centred panel grows at both ends.
+    fn gain(self, centred: bool) -> (f32, f32) {
+        let v = if centred { 2.0 } else { 1.0 };
         match self {
             Edge::W => (-1.0, 0.0),
-            Edge::Nw => (-1.0, -2.0),
-            Edge::Sw => (-1.0, 2.0),
-            Edge::N => (0.0, -2.0),
-            Edge::S => (0.0, 2.0),
+            Edge::Nw => (-1.0, -v),
+            Edge::Sw => (-1.0, v),
+            Edge::N => (0.0, -v),
+            Edge::S => (0.0, v),
         }
     }
 
@@ -107,10 +125,81 @@ impl SlippyHud {
             .min(room_w.max(0.0));
         let max_h = (room_h - CHROME_H).clamp(0.0, MAX_H);
         self.size.bounds.set(Some((max_w, max_h)));
+        self.size.room.set(Some((room_w.max(0.0), room_h.max(0.0))));
+        self.size
+            .origin
+            .set([i.left + MODAL.margin, i.top + MODAL.margin]);
         if self.mode == HudMode::Interactive {
             let key = scroll_key(self);
             self.size.viewport.set(cx.layout_size(&key).map(|[_, h]| h));
+            let panel = cx
+                .window_layout("slippy-hud-column")
+                .or_else(|| cx.window_layout("slippy-hud-thread"));
+            self.size.panel.set(panel);
         }
+    }
+
+    /// Where the moved chat sits inside the stage, kept wholly on it as the
+    /// panel grows or the display shrinks. `None` while it rests centred.
+    pub(in crate::rune_ui::labs::slippy) fn panel_pos(&self) -> Option<[f32; 2]> {
+        (self.mode == HudMode::Interactive)
+            .then_some(self.size.pos)
+            .flatten()
+            .map(|pos| self.clamp_pos(pos))
+    }
+
+    pub(in crate::rune_ui::labs::slippy) fn dragging_panel(&self) -> bool {
+        self.size.moving.is_some_and(|m| m.moved)
+    }
+
+    fn clamp_pos(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let Some((room_w, room_h)) = self.size.room.get() else {
+            return [x, y];
+        };
+        let h = self.size.panel.get().map_or(0.0, |[.., h]| h);
+        [
+            x.clamp(0.0, (room_w - self.panel_width()).max(0.0)),
+            y.clamp(0.0, (room_h - h).max(0.0)),
+        ]
+    }
+
+    /// The panel's top-left inside the stage, wherever it rests now.
+    fn current_pos(&self) -> Option<[f32; 2]> {
+        let [ox, oy] = self.size.origin.get();
+        self.panel_pos()
+            .or_else(|| self.size.panel.get().map(|[x, y, ..]| [x - ox, y - oy]))
+    }
+
+    /// Follows the pointer 1:1. A press that never moves leaves a centred
+    /// panel centred, and a cancelled drag puts it back.
+    fn move_panel(&mut self, drag: &Drag) {
+        if drag.phase == Phase::Down {
+            self.size.moving = self.current_pos().map(|from| Move {
+                saved: self.size.pos,
+                from,
+                moved: false,
+            });
+            return;
+        }
+        let Some(mut m) = self.size.moving else {
+            return;
+        };
+        if drag.phase == Phase::Up {
+            self.size.moving = None;
+            if drag.cancelled() {
+                self.size.pos = m.saved;
+                return;
+            }
+        }
+        if drag.dx == 0.0 && drag.dy == 0.0 && !m.moved {
+            return;
+        }
+        m.moved = true;
+        if drag.phase != Phase::Up {
+            self.size.moving = Some(m);
+        }
+        let [x, y] = m.from;
+        self.size.pos = Some(self.clamp_pos([x + drag.dx, y + drag.dy]));
     }
 
     pub(in crate::rune_ui::labs::slippy) fn panel_width(&self) -> f32 {
@@ -134,6 +223,7 @@ impl SlippyHud {
             let h = self.size.viewport.get().or_else(|| self.scroll_height());
             self.size.start = Some(Start {
                 saved: (self.size.w, self.size.h),
+                pos: self.panel_pos(),
                 w: self.panel_width(),
                 h: h.unwrap_or(SCROLL_MAX_H),
             });
@@ -143,19 +233,66 @@ impl SlippyHud {
             self.size.start = None;
             if drag.cancelled() || (drag.dx == 0.0 && drag.dy == 0.0) {
                 (self.size.w, self.size.h) = start.saved;
+                if start.pos.is_some() {
+                    self.size.pos = start.pos;
+                }
                 return;
             }
         }
-        let (gw, gh) = edge.gain();
+        let (gw, gh) = edge.gain(start.pos.is_none());
         let (max_w, max_h) = self.size_bounds();
+        let (mut w, mut h) = (start.w, start.h);
         if gw != 0.0 {
-            self.size.w = Some((start.w + gw * drag.dx).clamp(MIN_W.min(max_w), max_w));
+            w = (start.w + gw * drag.dx).clamp(MIN_W.min(max_w), max_w);
+            self.size.w = Some(w);
         }
         if gh != 0.0 {
             // A short thread never jumps to the minimum on the first move.
             let min_h = MIN_H.min(start.h).min(max_h);
-            self.size.h = Some((start.h + gh * drag.dy).clamp(min_h, max_h));
+            h = (start.h + gh * drag.dy).clamp(min_h, max_h);
+            self.size.h = Some(h);
         }
+        // A moved panel keeps its right edge, and the edge across from the
+        // one dragged, where they were.
+        if let Some([x, y]) = start.pos {
+            let top = matches!(edge, Edge::N | Edge::Nw);
+            let x = x + start.w - w;
+            let y = if top { y + start.h - h } else { y };
+            self.size.pos = Some([x.max(0.0), y.max(0.0)]);
+        }
+    }
+}
+
+/// Lets the chat and the capture panel under it be dragged by any surface
+/// a control inside does not claim. They move together.
+pub(in crate::rune_ui::labs::slippy) fn movable<S: 'static>(
+    hud: &SlippyHud,
+    panel: El,
+    state: HudState<S>,
+) -> El {
+    if hud.mode != HudMode::Interactive {
+        return panel;
+    }
+    let panel = panel.on_drag(move |model: &mut S, drag: &mut Drag, tx: &mut Tx| {
+        state(model).move_panel(drag);
+        tx.instant();
+    });
+    if hud.dragging_panel() {
+        panel.cursor(Cursor::Grabbing)
+    } else {
+        panel
+    }
+}
+
+/// Puts the chat's stack on the stage: right-aligned and centred until the
+/// user moves it, then where they left it.
+pub(in crate::rune_ui::labs::slippy) fn place(hud: &SlippyHud, stage: El, panel: El) -> El {
+    match hud.panel_pos() {
+        Some([x, y]) => {
+            let room_h = hud.size.room.get().map_or(f32::MAX, |(_, h)| h);
+            stage.child(panel.absolute(x, y).max_h(room_h))
+        }
+        None => stage.justify_end().center_y().child(panel),
     }
 }
 
