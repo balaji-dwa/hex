@@ -34,8 +34,6 @@ pub(super) struct DisplayMetrics {
     pub id: u32,
     pub frame: [f64; 4],
     pub visible: [f64; 4],
-    pub notch: Option<[f32; 2]>,
-    pub bar_height: f32,
 }
 
 impl ScreenInsets {
@@ -117,15 +115,8 @@ fn to_top_down(rect: NSRect, primary_height: f64) -> [f64; 4] {
 }
 
 fn metrics_for(screen: &NSScreen, primary_height: f64) -> DisplayMetrics {
-    let id = screen_id(screen).unwrap_or(0);
-    let metrics = MainThreadMarker::new().and_then(|mtm| crate::rune_hud::screen_by_id(mtm, id));
     DisplayMetrics {
-        id,
-        notch: metrics
-            .as_ref()
-            .and_then(|s| s.notch())
-            .map(|n| [n.width as f32, n.height as f32]),
-        bar_height: metrics.map_or(0., |s| s.bar as f32),
+        id: screen_id(screen).unwrap_or(0),
         frame: to_top_down(screen.frame(), primary_height),
         visible: to_top_down(screen.visibleFrame(), primary_height),
     }

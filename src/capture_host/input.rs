@@ -99,6 +99,55 @@ pub(super) fn set_ink(source: Option<InkSource>) {
     *INK.lock().unwrap_or_else(|error| error.into_inner()) = source;
 }
 
+/// Slippy borrows the overlay only while Annotate isn't using it.
+#[cfg(target_os = "macos")]
+pub(crate) fn attach_visual_ink(
+    telemetry: Arc<SharedCaptureTelemetry>,
+    t0: CaptureInstant,
+) -> bool {
+    let mut ink = INK.lock().unwrap_or_else(|error| error.into_inner());
+    if ink.is_some() {
+        return false;
+    }
+    *ink = Some(InkSource { telemetry, t0 });
+    true
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn detach_visual_ink(telemetry: &Arc<SharedCaptureTelemetry>) {
+    let mut ink = INK.lock().unwrap_or_else(|error| error.into_inner());
+    if ink
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(&s.telemetry, telemetry))
+    {
+        *ink = None;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn visual_ink_only_detaches_its_own_source_and_yields_to_annotate() {
+    let visual = InputSink::default().telemetry().clone();
+    let annotate = InputSink::default().telemetry().clone();
+    let t0 = CaptureInstant::now();
+    assert!(attach_visual_ink(visual.clone(), t0));
+    let source = ink_source().unwrap();
+    assert!(Arc::ptr_eq(&source.telemetry, &visual));
+    assert_eq!(source.t0, t0);
+    detach_visual_ink(&visual);
+    assert!(ink_source().is_none());
+
+    assert!(attach_visual_ink(visual.clone(), t0));
+    set_ink(Some(InkSource {
+        telemetry: annotate.clone(),
+        t0,
+    }));
+    assert!(!attach_visual_ink(visual.clone(), t0));
+    detach_visual_ink(&visual);
+    assert!(Arc::ptr_eq(&ink_source().unwrap().telemetry, &annotate));
+    set_ink(None);
+}
+
 /// The recording capture's ink, laser, and pointer, for the ink overlay to
 /// draw: `None` until its engine started, and once it ended.
 pub fn ink_source() -> Option<InkSource> {

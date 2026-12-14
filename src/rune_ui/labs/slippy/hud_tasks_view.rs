@@ -5,6 +5,7 @@ use rune::{
 use rune_kit::ScrollBar;
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL};
 
+use super::capture_view;
 use super::hud::{COMPOSER, SlippyHud};
 use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
@@ -12,7 +13,7 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, Paint, pulsing_dot, status_dot};
 use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Role, Status};
 
-const SINGLE_PANEL_W: f32 = 368.0;
+pub(super) const SINGLE_PANEL_W: f32 = 368.0;
 const SINGLE_PEEK_W: f32 = 312.0;
 const SINGLE_SCROLL_MAX_H: f32 = 440.0;
 const PANEL_RADIUS: f32 = 18.0;
@@ -41,7 +42,7 @@ fn slate_accent(p: Paint, dark: bool) -> Color {
     }
 }
 
-fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
+pub(super) fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
     let border = if dark {
         p.text().alpha(0.14)
     } else {
@@ -190,20 +191,24 @@ pub(super) fn view<S: 'static>(
     root: El,
     state: HudState<S>,
 ) -> El {
-    let panel = if hud.mode != HudMode::Interactive {
+    let card = if hud.mode != HudMode::Interactive {
         peek_panel(hud, p, dark, state)
-    } else if hud.capture.phase.live() {
-        // A walkthrough started from the chat records in a short panel
-        // under the card, so the composer stays a plain message field.
+    } else {
+        interactive_panel(hud, p, dark, state)
+    };
+    // A capture's own panel sits under the card, so the top of the screen
+    // stays clear and the composer stays a plain message field.
+    let panel = if capture_view::visible(&hud.capture) {
         col()
             .key("slippy-hud-column")
             .shrink()
             .min_h(0.0)
             .gap(PANEL_GAP)
-            .child(interactive_panel(hud, p, dark, state))
-            .child(recording_panel(hud, p, dark, state))
+            .items_end()
+            .child(card)
+            .child(capture_view::panel(hud, p, dark, state))
     } else {
-        interactive_panel(hud, p, dark, state)
+        card
     };
     let stage = row()
         .key("slippy-hud-stage")
@@ -626,7 +631,7 @@ fn sending_caption_row(p: Paint) -> El {
 
 #[path = "hud_composer.rs"]
 mod composer;
-use composer::{composer_tray, recording_panel};
+use composer::composer_tray;
 
 fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
     let age = hud.selected().map(|task| age_for(hud, task.updated_at));

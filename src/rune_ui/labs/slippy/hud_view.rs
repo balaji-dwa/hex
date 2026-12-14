@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL, PLUS_SMALL};
 
 use super::hud::{COMPOSER, SlippyHud};
-use super::hud_gesture::{HudMode, SettledJob};
+use super::hud_gesture::HudMode;
 use crate::desktop::i18n::{event_age, event_age_at, tr, tr_fill};
 use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
 use crate::slippy::{Role, Status, Task};
@@ -26,7 +26,7 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     hud.capture.ribbon.set(cx.window_layout("recording"));
     hud.capture.chat.set(cx.window_layout("slippy-hud-thread"));
     if hud.mode == HudMode::Capture {
-        return super::capture_view::view(hud, p, state);
+        return super::capture_view::view(hud, p, dark, state);
     }
     let root = col()
         .key("slippy-hud")
@@ -41,27 +41,22 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
         return root;
     }
     if hud.single_conversation {
+        // The capture's panel sits under the chat card; only its marks, and
+        // a Hold's shield, reach over the rest of the screen, beneath it.
         let panel = super::hud_tasks_view::view(hud, p, dark, root, state);
-        // The panel under the chat carries a live walkthrough's controls, so
-        // the top of the screen stays clear and only the ink draws over it.
+        if !super::capture_view::visible(&hud.capture) {
+            return panel;
+        }
+        let screen = col().w_full().h_full();
+        // A walkthrough tapped from the chat draws its ink over the card.
         if hud.mode == HudMode::Interactive && hud.capture.phase.live() {
-            return col()
-                .w_full()
-                .h_full()
+            return screen
                 .child(panel)
                 .child(super::capture_view::marks_overlay(hud, p));
         }
-        if hud.capture.phase.live()
-            || hud.capture.hint.is_some()
-            || !matches!(hud.capture.job, SettledJob::None | SettledJob::Ready)
-        {
-            return col()
-                .w_full()
-                .h_full()
-                .child(panel)
-                .child(super::capture_view::view(hud, p, state).absolute(0., 0.));
-        }
-        return panel;
+        return screen
+            .child(super::capture_view::layer(hud, p, state))
+            .child(panel);
     }
     let interactive = hud.mode == HudMode::Interactive;
     let left = if interactive {

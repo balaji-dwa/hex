@@ -74,6 +74,27 @@ fn only_hold_blocks_the_recorded_display() {
 }
 
 #[test]
+fn hold_box_tracks_each_drag_frame_even_when_the_pointer_reverses() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.pointer_down(300., 300.);
+    rt.frame(0.);
+    for (x, y, rect) in [
+        (400., 390., [300., 300., 100., 90.]),
+        (500., 430., [300., 300., 200., 130.]),
+        (140., 180., [140., 180., 160., 120.]),
+    ] {
+        rt.pointer_move(x, y);
+        rt.frame(1. / 60.);
+        let frame = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.target == rect)
+            .unwrap();
+        assert_eq!(frame.rect, rect);
+    }
+}
+
+#[test]
 fn shield_drag_click_and_floating_cancel_are_separate_targets() {
     let mut rt = runtime("mac-slippy-hold", true);
     for distance in [3., 4.] {
@@ -262,8 +283,6 @@ fn attach_recording(hud: &mut SlippyHud) {
         id: 1,
         frame,
         visible: frame,
-        notch: None,
-        bar_height: 0.,
     });
     hud.capture.marks.clear();
     hud.capture.active = None;
@@ -306,11 +325,16 @@ fn dwell_before_a_box_preserves_highlight_one_in_hud_and_submission() {
 fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
     let mut hud = capture_fixture("mac-slippy-inking");
     attach_recording(&mut hud);
+    hud.capture.ink = Some(VisualInk::new(
+        hud.capture.display.unwrap().frame,
+        CaptureInstant::ZERO,
+    ));
+    let telemetry = crate::capture_host::ink_source().unwrap().telemetry;
     let mut machine = HudGestureMachine::new();
     machine.phase = hud.capture.phase;
     let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
     input::listen(Some(machine.phase));
-    for ms in [100, 200, 400] {
+    for ms in [100, 101, 102, 200, 400] {
         input::observe_pointer(at(ms), [-340. + ms as f32 / 10., 70.], Event::Move, None);
     }
     let (disposition, action) = machine.event(TapEvent::Key {
@@ -331,8 +355,16 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
     assert_eq!(future[0].at, at(400));
     assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::UntilShiftUp));
     assert!(hud.capture.active.is_none());
-    assert!(hud.capture.pointer.is_none());
-    assert!(hud.capture.marks[0].ended_at.is_some());
+    assert!(!telemetry.shift_held.load(Ordering::Acquire));
+    assert!(telemetry.live_ink.lock().unwrap().is_none());
+    assert_eq!(*telemetry.pointer_screen.lock().unwrap(), [-320., 70.]);
+    assert_eq!(telemetry.strokes.lock().unwrap().len(), 1);
+    let Shape::Ink(points) = &hud.capture.marks[0].shape else {
+        panic!()
+    };
+    assert_eq!(points.len(), 2);
+    assert!((points[0][0] - 70.).abs() < 0.1);
+    assert!((points[1][0] - 80.).abs() < 0.1);
     assert_eq!(hud.capture.marks[0].generation, hud.capture.view);
     let pack = hud
         .capture
@@ -391,4 +423,37 @@ fn a_box_finished_before_the_presentation_callback_uses_the_first_frame() {
         "{}",
         pack.text
     );
+}
+
+#[test]
+fn walk_uses_annotates_capped_path_and_discards_tiny_strokes() {
+    let t0 = CaptureInstant::now();
+    let mut ink = VisualInk::new([-400., 50., 400., 200.], t0);
+    let telemetry = crate::capture_host::ink_source().unwrap().telemetry;
+    assert!(!telemetry.start_glow.load(Ordering::Acquire));
+    ink.tip(Some([-350., 80.]));
+    assert!(telemetry.shift_held.load(Ordering::Acquire));
+    assert_eq!(*telemetry.pointer_screen.lock().unwrap(), [-350., 80.]);
+    for ms in 0..2500 {
+        ink.draw(
+            t0 + Duration::from_millis(ms),
+            [-350. + (ms % 10) as f32 * 3., 80.],
+        );
+    }
+    let path = ink.lift(t0 + Duration::from_secs(3)).unwrap();
+    let expected: Vec<_> = telemetry.strokes.lock().unwrap()[0]
+        .normalized_points()
+        .into_iter()
+        .map(|[x, y]| [x * 400., y * 200.])
+        .collect();
+    assert_eq!(path.len(), 2400);
+    assert_eq!(path, expected);
+    ink.draw(t0 + Duration::from_secs(4), [-340., 90.]);
+    ink.draw(t0 + Duration::from_secs(4), [-337., 90.]);
+    assert!(ink.lift(t0 + Duration::from_secs(5)).is_none());
+    ink.draw(t0 + Duration::from_secs(6), [-340., 90.]);
+    drop(ink);
+    assert!(!telemetry.shift_held.load(Ordering::Acquire));
+    assert!(telemetry.live_ink.lock().unwrap().is_none());
+    assert!(crate::capture_host::ink_source().is_none());
 }

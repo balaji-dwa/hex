@@ -3,13 +3,16 @@ use super::*;
 use crate::capture_host::visual::{
     self, SessionId, StartError, Status, VisualEntry, VisualHandle, VisualOutcome, VisualStartSpec,
 };
-use crate::rune_ui::capture_capsule::ink::{INK_FADE_MS, INK_HOLD_MS};
 use crate::slippy::{AccountEpoch, Attachment, Origin, SubmitDestination, SubmitPayload};
 use scrawl_capture::visual::{Pin, motion::Event};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[path = "visual_ink.rs"]
+mod visual_ink;
+use visual_ink::VisualInk;
 
 pub(in crate::rune_ui::labs::slippy) enum Shape {
     Box([f32; 2], [f32; 2]),
@@ -20,7 +23,6 @@ pub(in crate::rune_ui::labs::slippy) struct Mark {
     pub pin: Pin,
     pub shape: Shape,
     pub at: CaptureInstant,
-    pub ended_at: Option<Instant>,
     pub generation: u64,
 }
 
@@ -101,7 +103,7 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub display: Option<hud_insets::DisplayMetrics>,
     pub ribbon: std::cell::Cell<Option<[f32; 4]>>,
     pub chat: std::cell::Cell<Option<[f32; 4]>>,
-    pub pointer: Option<[f32; 2]>,
+    ink: Option<VisualInk>,
     pub ready: bool,
     pub elapsed: Duration,
     pub remaining: Duration,
@@ -181,18 +183,19 @@ impl Capture {
     }
 
     fn commit(&mut self, at: CaptureInstant) {
-        self.pointer = None;
+        let path = self.ink.as_ref().and_then(|ink| ink.lift(at));
         let Some(mut mark) = self.active.take() else {
             return;
         };
+        if let Shape::Ink(points) = &mut mark.shape {
+            let Some(path) = path else { return };
+            *points = path;
+        }
         if let Some(handle) = &self.handle
             && !self.enqueue_mark(handle, &mark, at)
         {
             tracing::warn!(target: "hex::slippy", "Unable to enqueue capture mark");
             return;
-        }
-        if matches!(mark.shape, Shape::Ink(_)) {
-            mark.ended_at = Some(Instant::now());
         }
         self.last_mark_at = Some(self.last_mark_at.map_or(at, |last| last.max(at)));
         self.marks.push(mark);
@@ -212,7 +215,6 @@ impl Capture {
                 pin: Pin(self.marks.len() as u16 + 1),
                 shape: Shape::Box(point, point),
                 at,
-                ended_at: None,
                 generation: self.view,
             });
         }
@@ -232,48 +234,60 @@ impl Capture {
         }
     }
 
-    fn drain(&mut self, through: CaptureInstant) {
+    fn drawable(&self, [px, py]: [f32; 2]) -> bool {
+        let Some(display) = self.display else {
+            return false;
+        };
+        let [x, y, w, h] = display.frame.map(|p| p as f32);
+        let (px, py) = (px - x, py - y);
+        (0.0..w).contains(&px)
+            && (0.0..h).contains(&py)
+            && ![self.ribbon.get(), self.chat.get()]
+                .into_iter()
+                .flatten()
+                .any(|[x, y, w, h]| (x..x + w).contains(&px) && (y..y + h).contains(&py))
+    }
+
+    fn show_tip(&mut self) {
+        if self.phase == InputPhase::Walk(InkState::Down) && self.marks.len() < visual::MAX_MARKS {
+            let point =
+                scrawl_capture::capture::current_mouse_screen().filter(|&p| self.drawable(p));
+            if let Some(ink) = &mut self.ink {
+                ink.tip(point);
+            }
+        }
+    }
+
+    pub(super) fn drain(&mut self, through: CaptureInstant) {
         if self.handle.is_none() {
             return;
         }
-        let Some(display) = self.display else {
-            return;
-        };
-        let [x, y, w, h] = display.frame.map(|p| p as f32);
         for mut sample in input::samples(through) {
             if sample.event == Event::Typing && gesture(|m| m.composer_focused) {
                 continue;
             }
-            let point = [sample.point[0] - x, sample.point[1] - y];
-            let on_hud = [self.ribbon.get(), self.chat.get()]
-                .into_iter()
-                .flatten()
-                .any(|[x, y, w, h]| {
-                    (x..x + w).contains(&point[0]) && (y..y + h).contains(&point[1])
-                });
-            if on_hud || !(0.0..w).contains(&point[0]) || !(0.0..h).contains(&point[1]) {
-                self.pointer = None;
+            if !self.drawable(sample.point) {
+                if self.phase == InputPhase::Walk(InkState::Down)
+                    && let Some(ink) = &mut self.ink
+                {
+                    ink.tip(None);
+                }
                 continue;
             }
             if self.phase == InputPhase::Walk(InkState::Down)
                 && matches!(sample.event, Event::Move | Event::Drag)
             {
-                self.pointer = Some(point);
                 if self.marks.len() >= visual::MAX_MARKS {
                     continue;
                 }
-                let mark = self.active.get_or_insert_with(|| Mark {
+                let Some(ink) = &mut self.ink else { continue };
+                ink.draw(sample.at, sample.point);
+                self.active.get_or_insert_with(|| Mark {
                     pin: Pin(self.marks.len() as u16 + 1),
                     shape: Shape::Ink(Vec::new()),
                     at: sample.at,
-                    ended_at: None,
                     generation: self.view,
                 });
-                if let Shape::Ink(path) = &mut mark.shape
-                    && path.len() < 8192
-                {
-                    path.push(point);
-                }
                 sample.event = Event::Draw;
             } else if self.phase.shield() && matches!(sample.event, Event::Click | Event::Scroll) {
                 continue;
@@ -310,13 +324,7 @@ impl SlippyHud {
                     tracing::warn!(target: "hex::slippy", "Cannot escalate capture");
                 }
                 self.capture.phase = phase;
-                if phase == InputPhase::Walk(InkState::Down)
-                    && let Some(display) = self.capture.display
-                    && let Some([x, y]) = scrawl_capture::capture::current_mouse_screen()
-                {
-                    self.capture.pointer =
-                        Some([x - display.frame[0] as f32, y - display.frame[1] as f32]);
-                }
+                self.capture.show_tip();
                 if self.capture.handle.is_some() {
                     input::listen(Some(phase));
                 }
@@ -330,6 +338,7 @@ impl SlippyHud {
                 self.capture.drain(at);
                 input::listen(None);
                 self.capture.commit(at);
+                self.capture.ink = None;
                 self.capture.phase = InputPhase::Idle;
                 self.capture.job = SettledJob::Sealing;
                 if let Some(h) = &self.capture.handle {
@@ -438,6 +447,8 @@ impl SlippyHud {
                         tracing::warn!(target: "hex::slippy", "Cannot escalate during capture startup");
                     }
                     hud.capture.attach(handle,t0);
+                    hud.capture.ink = Some(VisualInk::new(display.frame, t0));
+                    hud.capture.show_tip();
                     input::listen(Some(phase));
                     tx.wake_after(Duration::ZERO);
                 }
@@ -570,14 +581,10 @@ impl SlippyHud {
         {
             self.apply_action(action, tx);
         }
-        let drawing = self.capture.phase == InputPhase::Walk(InkState::Down);
-        let fading = self.capture.marks.iter().any(|m| {
-            m.ended_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(INK_HOLD_MS + INK_FADE_MS))
-        });
-        tx.wake_after(if drawing || fading {
-            Duration::from_micros(16_667)
-        } else if self.capture.staged.is_some() {
+        if self.capture.active.is_some() {
+            tx.instant();
+        }
+        tx.wake_after(if self.capture.staged.is_some() {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(50)
@@ -605,6 +612,7 @@ impl SlippyHud {
             self.capture.drain(CaptureInstant::now());
         } else if snap.status != Status::Recording {
             input::listen(None);
+            self.capture.ink = None;
             self.capture.phase = InputPhase::Idle;
             let job = match snap.status {
                 Status::Grace => SettledJob::Grace,
@@ -663,23 +671,21 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
     let mut hud = fixture(false);
     hud.single_conversation = true;
     hud.capture.enabled = true;
-    // A 14-inch MacBook Pro's notch and menu bar, except the ribbon,
-    // which records a flat external display.
-    let (notch, bar) = if scene == "mac-slippy-ribbon" {
-        (None, 24.)
+    // A 14-inch MacBook Pro's menu bar, except the ribbon, which records
+    // an external display's.
+    let bar: f32 = if scene == "mac-slippy-ribbon" {
+        24.
     } else {
-        (Some([185., 32.]), 32.)
+        32.
     };
     let frame = [0., 0., 980., 760.];
     hud.capture.display = Some(hud_insets::DisplayMetrics {
         id: 1,
         frame,
         visible: [0., f64::from(bar), 980., 760. - f64::from(bar)],
-        notch,
-        bar_height: bar,
     });
     hud.insets.top = bar;
-    // A tap from the chat records in its composer; the rest use the pill.
+    // A tap from the chat records under its card; the rest show the panel alone.
     if scene != "mac-slippy-chat-show" {
         hud.mode = HudMode::Capture;
     }
@@ -702,7 +708,6 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
         pin: scrawl_capture::visual::Pin(pin),
         shape,
         at: CaptureInstant::ZERO,
-        ended_at: None,
         generation,
     };
     match c.phase {
@@ -724,7 +729,6 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
                     ]
                 })
                 .collect();
-            c.pointer = path.last().copied();
             c.active = Some(mark(1, Shape::Ink(path), 1));
         }
         // A highlight from an earlier view, dimmed.
