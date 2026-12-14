@@ -457,3 +457,77 @@ fn walk_uses_annotates_capped_path_and_discards_tiny_strokes() {
     assert!(telemetry.live_ink.lock().unwrap().is_none());
     assert!(crate::capture_host::ink_source().is_none());
 }
+
+fn rect(rt: &Runtime<SlippyHud>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key}"))
+        .rect
+}
+
+fn drag(rt: &mut Runtime<SlippyHud>, key: &str, dx: f32, dy: f32) {
+    // The view reads the viewport's height a frame after it lays out.
+    rt.frame(0.);
+    rt.frame(0.);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.);
+    rt.pointer_move(x + dx / 2., y + dy / 2.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x + dx, y + dy);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + dx, y + dy);
+    rt.frame(0.);
+}
+
+#[test]
+fn tap_send_floats_the_take_into_the_open_chat() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    click(&mut rt, "capture-send");
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert!(rt.state.capture.hint.is_none());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("capture-panel").is_none());
+    assert!(rt.find(COMPOSER).is_some());
+    rt.settle_all();
+    rt.frame(0.);
+    let [tx, ty, tw, th] = rect(&rt, "slippy-hud-thread");
+    let [bx, by, bw, bh] = rect(&rt, "message-optimistic-visual");
+    assert!(bx > tx && by > ty && bx + bw < tx + tw && by + bh < ty + th);
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Screen recording · 00:12"), "{tree}");
+    assert!(tree.contains("Sending…"), "{tree}");
+    assert!(!tree.contains("Sent to Slippy"), "{tree}");
+    // A failure brings the take's panel back under the chat to retry.
+    rt.update(|hud, _| {
+        hud.capture.job = SettledJob::Failed;
+        hud.capture.inline = None;
+    });
+    rt.frame(0.);
+    assert!(rt.find("capture-panel").is_some());
+    assert!(rt.find("message-optimistic-visual").is_none());
+}
+
+#[test]
+fn resize_handles_widen_the_chat_and_its_capture_panel_together() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    assert_eq!(rect(&rt, "slippy-hud-thread")[2], 368.);
+    drag(&mut rt, "resize-w", -100., 0.);
+    let [chat_x, _, chat_w, h0] = rect(&rt, "slippy-hud-thread");
+    let [bar_x, _, bar_w, _] = rect(&rt, "recording");
+    assert_eq!(chat_w, 468.);
+    assert_eq!((bar_x, bar_w), (chat_x, chat_w));
+    assert_eq!(rt.state.bubble_max_w(), 376.);
+    // A corner grows both ways; the top edge follows the pointer because
+    // the centred panel grows at both ends.
+    drag(&mut rt, "resize-nw", -40., -30.);
+    let [_, _, w2, h2] = rect(&rt, "slippy-hud-thread");
+    assert_eq!(w2, 508.);
+    assert!((h2 - (h0 + 60.)).abs() < 1., "{h0} -> {h2}");
+    assert!(rt.state.scroll_height().is_some());
+    // The widest panel stops at its limit.
+    drag(&mut rt, "resize-w", -900., 0.);
+    assert_eq!(rect(&rt, "slippy-hud-thread")[2], 680.);
+    assert!(rt.find("close").is_some());
+}

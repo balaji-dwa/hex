@@ -1,6 +1,77 @@
 use super::super::hud::Control;
 use super::*;
-use crate::rune_ui::controls::{CAPSULE, METRICS};
+
+/// The round ↑ and ✕ the composer and a recording's panel share.
+const ROUND: f32 = 26.0;
+
+/// The frosted fill and hairline every field and chip on the glass shares.
+fn frost(p: Paint, dark: bool, light_fill: f32) -> (Color, Color) {
+    if dark {
+        (p.text().alpha(0.06), p.text().alpha(0.10))
+    } else {
+        (
+            Color::WHITE.alpha(light_fill),
+            p.k.c.border_base.alpha(0.50),
+        )
+    }
+}
+
+/// The ↑ that sends: slate while it can, a quiet disc while it cannot.
+pub(in crate::rune_ui::labs::slippy) fn round_send<S: 'static>(
+    p: Paint,
+    dark: bool,
+    key: &str,
+    label: &str,
+    enabled: bool,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let (fill, fg) = if enabled {
+        (slate(), Color::WHITE)
+    } else {
+        (p.text().alpha(if dark { 0.08 } else { 0.06 }), p.faint())
+    };
+    let button = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .size(ROUND, ROUND)
+        .radius(ROUND / 2.0)
+        .center()
+        .fill(fill)
+        .child(rune::icon(&ARROW_UP, 14.0).color(fg).a11y_hidden());
+    if enabled {
+        button
+            .hover(slate_hover())
+            .cursor(rune::Cursor::Pointer)
+            .on_press(press)
+    } else {
+        button.disabled(true)
+    }
+}
+
+/// The ✕ beside a recording's ↑, the same disc with a ghost hover.
+pub(in crate::rune_ui::labs::slippy) fn round_cancel<S: 'static>(
+    p: Paint,
+    dark: bool,
+    key: &str,
+    label: &str,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(ROUND, ROUND)
+        .radius(ROUND / 2.0)
+        .center()
+        .hover(p.text().alpha(if dark { 0.10 } else { 0.07 }))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(press)
+        .child(
+            rune::icon(&CLOSE_SMALL, 16.0)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
+}
 
 pub(super) fn composer_tray<S: 'static>(
     hud: &SlippyHud,
@@ -12,6 +83,8 @@ pub(super) fn composer_tray<S: 'static>(
     let mut field = text_input(hud.draft().unwrap_or(&empty), p.row_title())
         .key(COMPOSER)
         .w_full()
+        .min_w(0.0)
+        .wrap_anywhere()
         .color(p.text())
         .placeholder(tr("Message Slippy…"), p.faint())
         .caret(p.text(), p.k.selection())
@@ -37,56 +110,67 @@ pub(super) fn composer_tray<S: 'static>(
         .min_w(0.0)
         .py(2.0)
         .child(rune::auto_grow(field, 1, 3));
-
-    let input_row = if hud.capture.enabled {
-        let send = rune_kit::IconButton::new(&ARROW_UP)
-            .variant(rune_kit::IconButtonVariant::Contrast)
-            .control_size(rune_kit::ControlSize::Small)
-            .label(tr("Send to Slippy"))
-            .disabled(!hud.can_send())
-            .on_press(move |model: &mut S, tx: &mut Tx| state(model).send(tx))
-            .build(p.k)
-            .key("slippy-hud-send");
-        row()
-            .key("input-row")
-            .w_full()
-            .shrink()
-            .min_w(0.)
-            .pl(METRICS.label_gap)
-            .pr(CAPSULE.chip_inset)
-            .py(CAPSULE.chip_inset)
-            .gap(CAPSULE.chip_inset)
-            .center_y()
-            .radius(p.k.radius.xl)
-            .fill(p.k.c.layer_01)
-            .border(p.hair, p.k.c.border_base)
-            .child(input)
-            .child(send)
+    let send_label = if hud.sending() {
+        tr("Sending to Slippy…")
     } else {
-        chat_input(hud, p, dark, state, input)
+        tr("Send to Slippy")
     };
+    let send = round_send(
+        p,
+        dark,
+        "slippy-hud-send",
+        send_label,
+        hud.can_send(),
+        move |model: &mut S, tx: &mut Tx| state(model).send(tx),
+    );
+    let (box_fill, box_border) = frost(p, dark, 0.72);
+    let input_row = row()
+        .key("input-row")
+        .w_full()
+        .shrink()
+        .min_w(0.0)
+        .pl(12.0)
+        .pr(6.0)
+        .py(5.0)
+        .gap(6.0)
+        .items_end()
+        .radius(p.k.radius.xl)
+        .continuous_corners()
+        .fill(box_fill)
+        .border(p.hair, box_border)
+        .child(input)
+        .child(send);
+
+    // The thread's own status bubble says what Slippy is doing while a turn
+    // runs; this strip speaks only for background work after it ends.
+    let bg_activity = super::thread_phase_label(hud)
+        .is_none()
+        .then(|| hud.current_bg_activity())
+        .flatten();
     col()
         .key("slippy-hud-composer-tray")
-        .px(8.0)
-        .py(8.0)
-        .gap(if hud.capture.enabled {
-            METRICS.label_gap
-        } else {
-            CAPSULE.row_inset
-        })
+        .px(12.0)
+        .py(10.0)
+        .gap(CAPSULE.row_inset)
         .children(
-            hud.current_bg_activity()
-                .map(|(item, idx, total)| bg_activity_strip(&item, idx, total, p, dark)),
+            bg_activity.map(|(item, idx, total)| bg_activity_strip(&item, idx, total, p, dark)),
         )
         .children(hud.capture.staged.as_ref().map(|_| {
+            let (chip_fill, chip_border) = if dark {
+                (p.text().alpha(0.08), p.text().alpha(0.10))
+            } else {
+                frost(p, dark, 0.68)
+            };
             row().key("capture-tools").child(
                 row()
                     .key("visual-context")
                     .center_y()
                     .gap(CAPSULE.chip_inset)
-                    .pl(METRICS.label_gap)
+                    .pl(10.0)
                     .radius(p.k.radius.lg)
-                    .fill(p.k.c.layer_01)
+                    .continuous_corners()
+                    .fill(chip_fill)
+                    .border(p.hair, chip_border)
                     .child(
                         text(tr("Visual context"))
                             .font(p.description())
@@ -111,66 +195,7 @@ pub(super) fn composer_tray<S: 'static>(
                 .px(4.0)
                 .font(p.meta())
                 .color(p.danger())
-                .wrap()
+                .wrap_anywhere()
+                .min_w(0.0)
         }))
-}
-
-// Preserve the chat-only HUD when the capture Lab is off.
-fn chat_input<S: 'static>(
-    hud: &SlippyHud,
-    p: Paint,
-    dark: bool,
-    state: HudState<S>,
-    input: El,
-) -> El {
-    let can_send = hud.can_send();
-    let send_label = if hud.sending() {
-        tr("Sending to Slippy…")
-    } else {
-        tr("Send")
-    };
-    let send_bg = if can_send {
-        slate()
-    } else {
-        p.text().alpha(if dark { 0.08 } else { 0.06 })
-    };
-    let send_fg = if can_send { Color::WHITE } else { p.faint() };
-    let mut send_btn = el()
-        .key("slippy-hud-send")
-        .role("button")
-        .label(send_label)
-        .size(24.0, 24.0)
-        .radius(12.0)
-        .center()
-        .fill(send_bg)
-        .child(rune::icon(&ARROW_UP, 14.0).color(send_fg).a11y_hidden());
-    if can_send {
-        send_btn = send_btn
-            .hover(slate_hover())
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |model: &mut S, tx: &mut Tx| state(model).send(tx));
-    } else {
-        send_btn = send_btn.disabled(true);
-    }
-
-    let (box_fill, box_border) = if dark {
-        (p.text().alpha(0.06), p.text().alpha(0.10))
-    } else {
-        (Color::WHITE.alpha(0.75), p.k.c.border_base.alpha(0.55))
-    };
-
-    row()
-        .key("input-row")
-        .w_full()
-        .pl(12.0)
-        .pr(6.0)
-        .py(5.0)
-        .gap(6.0)
-        .items_end()
-        .radius(p.k.radius.xl)
-        .continuous_corners()
-        .fill(box_fill)
-        .border(p.hair, box_border)
-        .child(input)
-        .child(send_btn)
 }

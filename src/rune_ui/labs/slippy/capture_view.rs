@@ -8,15 +8,14 @@
 use super::{
     hud::{Capture, Control, Mark, Shape, SlippyHud},
     hud_gesture::{InkState, InputPhase, SettledJob},
-    hud_tasks_view::{SINGLE_PANEL_W, single_glass},
-    hud_view::{HudState, action_icon},
+    hud_tasks_view::{mini_pulsing_dot, round_cancel, round_send, single_glass},
+    hud_view::HudState,
 };
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::ink;
 use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
 use rune::{Anim, Color, El, LineCap, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
-use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL};
+use rune_kit::{Button, ButtonVariant, ControlSize};
 use scrawl_capture::sketch::smooth_ink_points;
 
 struct Metrics {
@@ -29,6 +28,9 @@ struct Metrics {
     halo: f32,
     core: f32,
     keycap_h: f32,
+    /// The bar's height and its controls', the composer's row and ↑.
+    bar_h: f32,
+    control_h: f32,
 }
 
 const CAPTURE: Metrics = Metrics {
@@ -40,23 +42,28 @@ const CAPTURE: Metrics = Metrics {
     halo: 16.,
     core: 8.,
     keycap_h: 18.,
+    bar_h: 46.,
+    control_h: 26.,
 };
 
 /// Whether a capture state needs the panel: a live take, a settling job,
 /// or a brief result.
+/// A take sent from the chat shows as a bubble in the thread instead.
 pub(super) fn visible(c: &Capture) -> bool {
-    c.phase.live() || c.hint.is_some() || !matches!(c.job, SettledJob::None | SettledJob::Ready)
+    c.floating().is_none()
+        && (c.phase.live()
+            || c.hint.is_some()
+            || !matches!(c.job, SettledJob::None | SettledJob::Ready))
 }
 
-/// One row of the panel, the height of the chat composer's tray: status on
-/// the left, controls at the right end.
+/// One row of the panel on the chat's 12 pt rail: status on the left,
+/// controls at the right end.
 fn bar() -> El {
     row()
         .w_full()
-        .min_h(CAPSULE.banner_h)
-        .py(CAPSULE.chip_inset)
-        .pl(METRICS.label_gap + CAPSULE.row_inset)
-        .pr(CAPSULE.row_inset + CAPSULE.chip_inset)
+        .min_h(CAPTURE.bar_h)
+        .px(12.)
+        .py(METRICS.label_gap)
         .gap(METRICS.label_gap)
         .center_y()
 }
@@ -87,7 +94,7 @@ fn button<S: 'static>(p: Paint, control: Control, state: HudState<S>) -> El {
         .build(p.k)
         .key(key)
         .label(label)
-        .h(CAPSULE.close)
+        .h(CAPTURE.control_h)
         .radius(p.k.radius.md);
     if matches!(control, Control::Cancel) {
         button.on_pressing_change(move |model: &mut S, pressed, tx| {
@@ -256,7 +263,7 @@ fn live_note(p: Paint, c: &Capture) -> Option<El> {
 /// started from the chat: dot, clock, meter and note, then the controls. A
 /// Hold cancels on press, with Esc beside it; a walkthrough sends with ↑ and
 /// cancels with ✕.
-fn recording<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
+fn recording<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) -> El {
     let status = bar()
         .child(dot())
         .child(clock(p, c))
@@ -267,32 +274,26 @@ fn recording<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
             .child(button(p, Control::Cancel, state))
             .child(keycap(p, tr("Esc")));
     }
-    let send = IconButton::new(&ARROW_UP)
-        .variant(IconButtonVariant::Contrast)
-        .control_size(ControlSize::Small)
-        .label(tr("Send to Slippy"))
-        .disabled(c.phase == InputPhase::Unlocking)
-        .on_press(move |model: &mut S, tx: &mut Tx| state(model).control(Control::Send, tx))
-        .build(p.k)
-        .key("capture-send");
-    let cancel = action_icon(
+    let send = round_send(
         p,
-        "capture-cancel",
-        &CLOSE_SMALL,
-        tr("Cancel capture"),
-        move |model: &mut S, tx| state(model).control(Control::Cancel, tx),
+        dark,
+        "capture-send",
+        tr("Send to Slippy"),
+        c.phase != InputPhase::Unlocking,
+        move |model: &mut S, tx: &mut Tx| state(model).control(Control::Send, tx),
     );
-    status.child(
-        row()
-            .gap(CAPSULE.chip_inset)
-            .center_y()
-            .child(send)
-            .child(cancel),
-    )
+    let cancel = round_cancel(
+        p,
+        dark,
+        "capture-cancel",
+        tr("Cancel capture"),
+        move |model: &mut S, tx: &mut Tx| state(model).control(Control::Cancel, tx),
+    );
+    status.child(row().gap(6.).center_y().child(send).child(cancel))
 }
 
 fn undo<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
-    let (w, h) = (CAPTURE.undo_w, CAPSULE.close);
+    let (w, h) = (CAPTURE.undo_w, CAPTURE.control_h);
     let r = p.k.radius.md;
     let mut points = Vec::new();
     for (i, [x, y]) in [[w - r, r], [w - r, h - r], [r, h - r], [r, r]]
@@ -343,7 +344,7 @@ fn undo<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
         )
 }
 
-fn stopped<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
+fn stopped<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) -> El {
     let label = |s: &str| text(s).font(p.strong()).color(p.text());
     let copy = |s: &str| spacer(Some(label(s).grow(1.).shrink().min_w(0.).wrap()));
     if let Some((hint, _)) = c.hint {
@@ -376,7 +377,9 @@ fn stopped<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
                     button(p, Control::Send, state).disabled(!c.can_send)
                 })
         }
-        _ => bar().child(copy(tr("Sending to Slippy…"))),
+        _ => bar()
+            .child(mini_pulsing_dot(p, dark))
+            .child(copy(tr("Sending to Slippy…"))),
     }
 }
 
@@ -386,11 +389,11 @@ fn stopped<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
 pub(super) fn panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
     let c = &hud.capture;
     let (key, body) = if c.phase.live() {
-        ("recording", recording(p, c, state))
+        ("recording", recording(p, dark, c, state))
     } else {
-        ("capture-panel", stopped(p, c, state))
+        ("capture-panel", stopped(p, dark, c, state))
     };
-    single_glass(p, dark, key, SINGLE_PANEL_W).child(body)
+    single_glass(p, dark, key, hud.panel_width()).child(body)
 }
 
 /// Live marks and the pen tip. They never take a hit region, so they can

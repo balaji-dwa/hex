@@ -49,6 +49,9 @@ pub(crate) use input::{
 #[path = "hud_capture.rs"]
 mod capture;
 pub(super) use capture::{Capture, Control, Mark, Shape};
+#[path = "hud_resize.rs"]
+mod resize;
+pub(super) use resize::{SCROLL_MAX_H, handles as resize_handles};
 
 pub(super) fn install(app: &mut rune::App<Ui>) {
     let overlay = app.overlay(
@@ -110,6 +113,7 @@ pub(in crate::rune_ui) struct SlippyHud {
     pub(super) new_request: bool,
     pub(super) decoded: HashMap<FileKey, Image>,
     pub(super) insets: ScreenInsets,
+    pub(super) size: resize::PanelSize,
     display_id: Option<u32>,
     drafts: HashMap<Target, TextEdit>,
     pending: Option<Submission>,
