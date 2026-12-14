@@ -139,13 +139,14 @@ impl FrameRing {
 
     /// Reserve before asking SCK for pixels. Never lose an existing mark to
     /// make room for speculative sampling, even on encoder/cache failure.
-    fn reserve(&mut self) -> Result<()> {
+    fn reserve(&mut self, keep_raw: Option<Slot>) -> Result<()> {
         if self.raw.len() < self.capacity {
             return Ok(());
         }
         let index = (1..self.raw.len() - 1)
-            .find(|&i| self.raw[i].marks.is_empty())
-            .unwrap_or(1);
+            .filter(|&i| Some(self.raw[i].slot) != keep_raw)
+            .min_by_key(|&i| !self.raw[i].marks.is_empty())
+            .context("no evictable frame")?;
         let raw = self.raw.remove(index).unwrap();
         if self.cache.iter().any(|(slot, _)| *slot == raw.slot) {
             return Ok(());
@@ -185,8 +186,9 @@ impl FrameRing {
         view: ViewId,
         t_ms: u64,
         masks: &[Rect],
+        keep_raw: Option<Slot>,
     ) -> Result<Slot> {
-        self.reserve()?;
+        self.reserve(keep_raw)?;
         let mut frame = source.frame(t_ms).context("display unavailable")?;
         ensure!(
             frame.width.min(frame.height) > 0
@@ -245,13 +247,35 @@ mod tests {
         }
     }
     #[test]
+    fn full_ring_never_seals_the_active_marked_slot() {
+        let mut ring = FrameRing::new(Mode::Hold);
+        let stamp = |id| RegionStamp {
+            pin: Pin(id),
+            region: Region::Point([5, 5]),
+        };
+        for t in 0..6 {
+            let slot = ring.sample(&mut Fake, ViewId(1), t, &[], None).unwrap();
+            ring.mark(slot, stamp(t as u16 + 1)).unwrap();
+        }
+        let active = Slot(1);
+        ring.preencode(active);
+        for t in 6..20 {
+            ring.sample(&mut Fake, ViewId(1), t, &[], Some(active))
+                .unwrap();
+            assert_eq!(ring.raw.len(), 6);
+        }
+        ring.mark(active, stamp(7)).unwrap();
+        assert_eq!(ring.take(active).unwrap().marks.len(), 2);
+    }
+
+    #[test]
     fn bounded_history_retains_initial_latest_marks_and_intervening_change() {
         let mut ring = FrameRing::new(Mode::Hold);
         for t in 0..605 {
             if t == 10 {
                 ring.escalate();
             }
-            let slot = ring.sample(&mut Fake, ViewId(1), t, &[]).unwrap();
+            let slot = ring.sample(&mut Fake, ViewId(1), t, &[], None).unwrap();
             if (1..12).contains(&t) {
                 ring.mark(
                     slot,

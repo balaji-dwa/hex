@@ -298,8 +298,8 @@ fn dwell_before_a_box_preserves_highlight_one_in_hud_and_submission() {
     assert_eq!(capture.marks[0].pin, Pin(1));
     let pack = capture.handle.as_ref().unwrap().fixture_submission(start);
     assert!(pack.text.contains("[#1] V1 box"), "{}", pack.text);
-    assert!(pack.text.contains("V1 dwell"));
-    assert!(!pack.text.contains("[#1] V1 dwell"));
+    assert!(!pack.text.contains("dwell"));
+    assert!(!pack.text.contains("#129"));
 }
 
 #[test]
@@ -341,4 +341,54 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
         .unwrap()
         .fixture_submission(at(0));
     assert!(pack.text.contains("[#1] V1 ink"), "{}", pack.text);
+}
+
+#[test]
+fn hardware_key_up_cannot_cut_off_a_box_already_completed_on_the_shield() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.update(|hud, _| attach_recording(hud));
+    rt.pointer_down(60., 70.);
+    rt.pointer_move(120., 100.);
+    let key_up = CaptureInstant::now();
+    rt.pointer_up(120., 100.);
+    rt.frame(0.);
+    let committed = rt.state.capture.last_mark_at.unwrap();
+    rt.update(|hud, tx| {
+        hud.apply_action(
+            HudAction::Stop {
+                at: key_up,
+                cancel: false,
+            },
+            tx,
+        );
+    });
+    let handle = rt.state.capture.handle.as_ref().unwrap();
+    assert_eq!(handle.fixture_cutoff(), committed);
+}
+
+#[test]
+fn a_box_finished_before_the_presentation_callback_uses_the_first_frame() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.update(|hud, _| {
+        attach_recording(hud);
+        hud.capture.handle = None;
+    });
+    rt.pointer_down(60., 70.);
+    rt.pointer_move(120., 100.);
+    rt.pointer_up(120., 100.);
+    rt.frame(0.);
+    let start = CaptureInstant::now();
+    rt.state.capture.attach(VisualHandle::fixture(), start);
+    let pack = rt
+        .state
+        .capture
+        .handle
+        .as_ref()
+        .unwrap()
+        .fixture_submission(start);
+    assert!(
+        pack.text.contains("[#1] V1 box 0.00-0.00s"),
+        "{}",
+        pack.text
+    );
 }

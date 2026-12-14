@@ -410,3 +410,48 @@ fn padded_tail_preserves_completed_words_and_only_counts_real_frames() {
         }
     }
 }
+
+#[test]
+fn short_hold_trims_after_lag_once_and_preserves_untimed_text() {
+    for timed in [true, false] {
+        let mut rolling = Rolling::new(
+            CancelToken::new(),
+            TranscriptionSelection::default(),
+            Box::new(move |samples, _| {
+                assert_eq!(samples.len(), SECOND);
+                let mut piece = HeardPiece {
+                    text: "fix this".into(),
+                    model: Some(TranscriptionModelId::ParakeetUnifiedEnglish),
+                    ..Default::default()
+                };
+                if timed {
+                    piece.text.push_str(" padding");
+                    for (text, start_ms, end_ms) in
+                        [("fix", 540, 620), ("this", 670, 790), ("padding", 800, 980)]
+                    {
+                        piece.words.push(TimedWord {
+                            text: text.into(),
+                            start_ms,
+                            end_ms,
+                        });
+                    }
+                }
+                let (tx, rx) = mpsc::channel();
+                tx.send(Some(Ok(piece))).unwrap();
+                Ok(rx)
+            }),
+        );
+        rolling.config.tail_policy = TailPolicy::PadToOneSecond;
+        rolling.push(&vec![0.2; SECOND / 2]);
+        let heard = rolling.finish(STOP_BUDGET).unwrap();
+        assert_eq!(heard.text, "fix this");
+        assert_eq!(heard.words.len(), 2);
+        assert_eq!(heard.estimated, !timed);
+        if timed {
+            assert_eq!(
+                (heard.words[0].t0, heard.words[1].t0, heard.words[1].t1),
+                (20, 390, 500)
+            );
+        }
+    }
+}

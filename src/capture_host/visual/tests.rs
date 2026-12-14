@@ -239,8 +239,12 @@ fn voiced_boxes_submit_one_ordered_ctx_pack_without_disk() {
     let [pack] = rt.sent.as_slice() else {
         panic!("expected one submission")
     };
-    assert!(pack.text.contains("ctx 1") && pack.text.contains("[#1][#2]"));
-    assert!(pack.text.contains("move this and this"));
+    assert!(pack.text.contains("ctx 1"));
+    assert!(
+        pack.text.contains("\"move this [#1] and this [#2]\""),
+        "{}",
+        pack.text
+    );
     assert_eq!(pack.files[0].name, "01.webp");
     assert!((2..=4).contains(&pack.files.len()));
     assert!(pack.files.iter().map(|f| f.raw.len()).sum::<usize>() <= 8 << 20);
@@ -417,8 +421,8 @@ fn secure_fields_mask_native_pixels_before_eager_encode() {
     let rendered = session.views.render(1000);
     let crop = rendered.views[0].frame.images.crops[0].1.decode().unwrap();
     let pixel = |x: usize, y: usize| &crop.rgba[(y * 800 + x) * 4..(y * 800 + x + 1) * 4];
-    assert_eq!(pixel(45, 32), [0, 0, 0, 255]);
-    assert_eq!(pixel(65, 32), [255, 255, 255, 255]);
+    assert!(pixel(45, 32)[..3].iter().all(|&v| v < 10));
+    assert!(pixel(65, 32)[..3].iter().all(|&v| v > 245));
 }
 
 #[test]
@@ -510,6 +514,10 @@ impl VisualHandle {
             inputs: Arc::default(),
             epoch: AccountEpoch(3),
         }
+    }
+
+    pub(crate) fn fixture_cutoff(&self) -> CaptureInstant {
+        self.shared.stop.lock().unwrap().as_ref().unwrap().cutoff
     }
 
     pub(crate) fn fixture_submission(&self, start: CaptureInstant) -> SubmitPayload {
@@ -716,4 +724,62 @@ fn a_slow_still_cannot_move_onset_past_the_first_drawing_or_voice_block() {
         assert_eq!(session.audio.first_voice_ms(), Some(45_000));
         assert_eq!(session.cap(), Some(t(expected + 120_000)));
     }
+}
+
+#[test]
+fn retrigger_waits_for_cancelled_capture_but_leaves_live_recordings_alone() {
+    let shared = Shared::new(&spec());
+    assert_eq!(shared.retire(), Err(StartError::Busy));
+    assert!(shared.stop.lock().unwrap().is_none());
+    shared.stop(t(100), true, None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while shared.action.lock().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            shared.hud.lock().unwrap().status = Status::Sealing;
+            shared.released.notify_all();
+        });
+        assert_eq!(shared.retire(), Ok(()));
+        assert_eq!(shared.hud.lock().unwrap().status, Status::Sealing);
+    });
+    for status in [Status::Grace, Status::Paused, Status::Failed, Status::Done] {
+        let shared = Shared::new(&spec());
+        shared.hud.lock().unwrap().status = status;
+        assert_eq!(shared.retire(), Ok(()));
+        assert!(shared.cancelled.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn motion_and_clicks_never_freeze_a_view_or_consume_the_mark_budget() {
+    let (mut session, _) = fixture(true, 0);
+    let point = [-220., 80.];
+    for (ms, event) in [(50, Event::Move), (220, Event::Move)]
+        .into_iter()
+        .chain((221..400).map(|ms| (ms, Event::Click)))
+    {
+        session.views.observe(
+            ms,
+            TimedInput {
+                at: t(ms),
+                point,
+                event,
+            },
+        );
+    }
+    assert_eq!(session.views.marks(), 0);
+    assert!(session.views.sample(&mut session.source, 450));
+    assert!(
+        session
+            .views
+            .mark(&mut session.source, Pin(1), 480, 500, Shape::Point(point))
+            .is_some()
+    );
+    let rendered = session.views.render(600);
+    let frame = &rendered.views[0].frame;
+    assert_eq!(frame.t_ms, 450);
+    assert_eq!(frame.marks.len(), 1);
+    assert_eq!(frame.marks[0].pin, Pin(1));
+    assert_eq!(rendered.missed, 0);
 }

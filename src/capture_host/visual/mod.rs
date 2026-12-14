@@ -104,12 +104,12 @@ pub(crate) enum VisualOutcome {
 pub(crate) enum StartError {
     LabOff,
     AnnotateRecording,
+    AudioUnavailable,
     PermissionDenied,
     Busy,
 }
 
-// Frames can be encoded before the last HUD mark. Reserve the entire
-// deliberate range so implicit targets never require relabeling pixels.
+// Only deliberate marks consume pin IDs.
 pub(crate) const MAX_MARKS: usize = 128;
 
 pub(crate) enum Shape {
@@ -180,6 +180,7 @@ struct Shared {
     stop: Mutex<Option<StopSignal>>,
     cancelled: Arc<AtomicBool>,
     hud: Mutex<VisualHudSnapshot>,
+    released: std::sync::Condvar,
     stage: AtomicBool,
     action: Mutex<Option<Action>>,
     outcome: Mutex<Option<VisualOutcome>>,
@@ -194,6 +195,7 @@ impl Shared {
         Self {
             stop: Mutex::default(),
             cancelled: Arc::default(),
+            released: Default::default(),
             hud: Mutex::new(VisualHudSnapshot {
                 id: spec.id,
                 mode,
@@ -225,6 +227,33 @@ impl Shared {
             cancelled: self.cancelled.clone(),
             undo,
         });
+    }
+
+    fn retire(&self) -> Result<(), StartError> {
+        let status = self.hud.lock().unwrap().status;
+        if !self.cancelled.load(Ordering::Acquire)
+            && !matches!(
+                status,
+                Status::Grace | Status::Paused | Status::Failed | Status::Done
+            )
+        {
+            return Err(StartError::Busy);
+        }
+        self.discard();
+        // Recording owns the lease until freeze completes. A cancelled
+        // worker may still be inside a synchronous SCK call.
+        let (hud, _) = self
+            .released
+            .wait_timeout_while(
+                self.hud.lock().unwrap(),
+                Duration::from_millis(300),
+                |hud| hud.status == Status::Recording,
+            )
+            .unwrap();
+        if hud.status == Status::Recording {
+            return Err(StartError::Busy);
+        }
+        Ok(())
     }
 
     fn discard(&self) {
@@ -349,11 +378,7 @@ fn try_begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
     {
         let mut current = CURRENT.lock().unwrap();
         if let Some(prev) = current.upgrade() {
-            let status = prev.hud.lock().unwrap().status;
-            match status {
-                Status::Grace | Status::Paused | Status::Failed | Status::Done => prev.discard(),
-                _ => return Err(StartError::Busy),
-            }
+            prev.retire()?;
         }
         *current = Arc::downgrade(&shared);
     }

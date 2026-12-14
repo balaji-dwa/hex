@@ -64,8 +64,13 @@ fn take(count: u16) -> Take {
         speech: vec![Phrase {
             at: 920,
             view: Some(ViewId(1)),
-            text: "update this valuation 🦊".into(),
-            bindings: vec![Binding::Bound(Pin(10))],
+            words: ["update", "this", "valuation", "🦊"]
+                .map(String::from)
+                .to_vec(),
+            bindings: vec![Match {
+                word: 1,
+                binding: Binding::Bound(Pin(10)),
+            }],
         }],
     }
 }
@@ -102,7 +107,7 @@ fn primary_overview_is_first_and_pins_stay_permanent() {
         assert!(p.text.contains(expected), "missing {expected}");
     }
     assert!(!p.text.contains("private"));
-    assert_eq!(p.text.matches("update this valuation 🦊").count(), 1);
+    assert_eq!(p.text.matches("update this [#10] valuation 🦊").count(), 1);
 }
 
 #[test]
@@ -123,7 +128,8 @@ fn drops_covered_overviews_before_downgrading() {
     assert_eq!(p.tier, Tier::F3);
     assert_eq!(p.payload.files.len(), 4);
     assert!(p.payload.text.contains("V2 overview, V3 overview"));
-    assert!(p.payload.text.contains("selectors/labels"));
+    assert!(!p.payload.text.contains("selectors/labels"));
+    assert_eq!(p.payload.text.matches("#valuation").count(), 3);
 }
 
 #[test]
@@ -132,6 +138,7 @@ fn sheet_is_chronological_and_single_slot_keeps_timeline() {
     t.views[0].frame.images.crops.reverse();
     let p = t.build(SubmitDestination::Primary, "key".into()).unwrap();
     assert_eq!(p.tier, Tier::F2);
+    assert!(p.payload.text.contains("#valuation"));
     assert_eq!(p.payload.files.len(), 2);
     assert!(p.payload.text.contains("1=V1[#10] · 2=V1[#11]"));
     let mut t = take(1);
@@ -141,27 +148,28 @@ fn sheet_is_chronological_and_single_slot_keeps_timeline() {
         .build_with_cap(SubmitDestination::Primary, "key".into(), 1)
         .unwrap();
     assert_eq!(p.tier, Tier::F1);
+    assert!(p.payload.text.contains("#valuation"));
     assert_eq!(p.payload.files.len(), 1);
     assert!(
         p.payload
             .text
             .contains("01.webp cells (row order) · 1=V1[#10] · 2=V2[#20]")
     );
-    assert!(p.payload.text.contains("update this valuation"));
+    assert!(p.payload.text.contains("update this [#10] valuation"));
     assert!(p.payload.text.contains("#20 crop"));
 }
 
 #[test]
 fn utf16_budget_includes_escaping_and_rejects_essential_overflow() {
     let mut t = take(1);
-    t.speech[0].text = "😀".repeat(5700);
+    t.speech[0].words[0] = "😀".repeat(5700);
     let p = t.build(SubmitDestination::Primary, "key".into()).unwrap();
     assert!(p.payload.text.encode_utf16().count() <= MAX_TEXT);
     assert_eq!(p.payload.text.matches('😀').count(), 5700);
     assert!(p.payload.text.contains("deal:D17"));
     for speech in ["😀".repeat(6000), "\"".repeat(6000)] {
         let mut t = take(1);
-        t.speech[0].text = speech;
+        t.speech[0].words[0] = speech;
         assert!(matches!(
             t.build(SubmitDestination::Primary, "key".into()),
             Err(PackError::TextTooLong)
@@ -192,6 +200,7 @@ fn strict_dimensions_file_and_aggregate_limits() {
     }
     let p = t.build(SubmitDestination::Primary, "key".into()).unwrap();
     assert_eq!(p.tier, Tier::F2);
+    assert!(p.payload.text.contains("#valuation"));
     assert!(p.payload.files.iter().map(|a| a.raw.len()).sum::<usize>() <= MAX_TOTAL);
 }
 
@@ -199,7 +208,7 @@ fn strict_dimensions_file_and_aggregate_limits() {
 fn rejects_cross_view_bindings_and_legacy_destinations() {
     let mut t = take(1);
     t.views.push(view(2, 1));
-    t.speech[0].bindings = vec![Binding::Either(Pin(10), Pin(20))];
+    t.speech[0].bindings[0].binding = Binding::Either(Pin(10), Pin(20));
     assert!(matches!(
         t.build(SubmitDestination::Primary, "key".into()),
         Err(PackError::InvalidEvidence)
@@ -223,6 +232,7 @@ fn one_file_single_view_keeps_original_primary_overview_even_without_crops() {
             .build_with_cap(SubmitDestination::Primary, "key".into(), 1)
             .unwrap();
         assert_eq!(p.tier, Tier::F1);
+        assert!(p.payload.text.contains("#valuation"));
         assert_eq!(p.payload.files.len(), 1);
         assert_eq!(p.payload.files[0].name, "01.webp");
         assert_eq!(p.payload.files[0].raw, original);
@@ -244,4 +254,37 @@ fn one_file_png_overview_is_encoded_as_webp_without_a_sheet() {
     assert_eq!(&file.raw[8..12], b"WEBP");
     assert!(pack.payload.text.contains("V1 01.webp"));
     assert!(!pack.payload.text.contains("cells"));
+}
+
+#[test]
+fn point_and_unbound_speech_are_concise_and_the_legend_tracks_attachments() {
+    let mut t = take(1);
+    t.views[0].frame.marks[0].region = Region::Point([160, 90]);
+    t.speech[0].bindings.clear();
+    let text = t
+        .build(SubmitDestination::Primary, "key".into())
+        .unwrap()
+        .payload
+        .text;
+    assert!(text.contains("V1 \"update this valuation 🦊\""));
+    assert!(text.contains(" @ 50.0,50.0 · DOM"));
+    assert!(text.contains("Inspect the attached images before acting"));
+    assert!(text.contains("01.webp shows the full-screen overview"));
+    assert!(text.contains("red numbered badges matching [#n]"));
+    assert!(text.contains("-> 02.webp) identify native-resolution close-up crops"));
+}
+
+#[test]
+fn labels_are_removed_only_when_the_verbose_projection_overflows() {
+    let mut t = take(1);
+    t.views[0].details.get_mut(&Pin(10)).unwrap().element = Some(Element::Ax {
+        role: "AXButton".into(),
+        label: "value".repeat(16),
+    });
+    let full = t.plan(1).unwrap().1;
+    assert!(full.contains("AXButton"));
+    t.speech[0].words[0].push_str(&"a".repeat(MAX_TEXT - full.encode_utf16().count()));
+    assert!(t.plan(1).unwrap().1.contains("AXButton"));
+    t.speech[0].words[0].push('a');
+    assert!(t.plan(1).unwrap().1.contains("selectors/labels"));
 }

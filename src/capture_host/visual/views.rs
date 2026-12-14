@@ -11,7 +11,6 @@ use scrawl_capture::{
     visual::{
         FrameSource, Pin, ViewId,
         align::{self, Candidate, Rank},
-        motion::{self, Sample},
         render::{Rect, Region, RegionStamp},
         ring::{FrameRing, Slot},
     },
@@ -66,7 +65,26 @@ struct Record {
     scene: Scene,
     page: Option<Page>,
     slot: Option<(Slot, u64)>,
+    previous: Option<(Slot, u64)>,
     marked: bool,
+}
+
+impl Record {
+    fn at_cutoff(&self, cutoff: u64) -> Option<Slot> {
+        let (slot, t) = self.slot?;
+        if t <= cutoff {
+            return Some(slot);
+        }
+        // A periodic still can race delivery of the hardware stop event.
+        // Prefer the preceding still, but never substitute an unstamped image.
+        if !self.marked
+            && let Some((previous, at)) = self.previous
+            && at <= cutoff
+        {
+            return Some(previous);
+        }
+        (t - cutoff <= 500 && (self.id == ViewId(1) || self.start <= cutoff)).then_some(slot)
+    }
 }
 
 pub(super) struct ViewTracker {
@@ -75,7 +93,6 @@ pub(super) struct ViewTracker {
     pub(super) generation: u64,
     registry: RegionRegistry,
     ring: FrameRing,
-    trace: Vec<Sample>,
     pub private: bool,
     pub omitted_private: bool,
     dirty: Option<Slot>,
@@ -91,7 +108,6 @@ impl ViewTracker {
             generation: 0,
             registry: RegionRegistry::default(),
             ring: FrameRing::new(mode),
-            trace: vec![],
             private: false,
             omitted_private: false,
             dirty: None,
@@ -103,12 +119,7 @@ impl ViewTracker {
         self.ring.escalate();
     }
     pub fn marks(&self) -> usize {
-        self.registry
-            .candidates
-            .iter()
-            .filter(|c| c.rank == Rank::Mark)
-            .count()
-            + self.registry.missed
+        self.registry.candidates.len() + self.registry.missed
     }
     pub fn activate(&mut self) {
         self.armed = false;
@@ -138,9 +149,9 @@ impl ViewTracker {
             scene,
             page: None,
             slot: None,
+            previous: None,
             marked: false,
         });
-        self.trace.clear();
     }
     pub fn job(&self, point: [f32; 2], target: Option<Pin>, speculative: bool) -> Option<Job> {
         let v = self.records.last()?;
@@ -200,7 +211,10 @@ impl ViewTracker {
         let v = self.records.last_mut().unwrap();
         let masks = self.geometry.masks(&self.secure);
         let t = if self.armed { 0 } else { t };
-        let Ok(slot) = self.ring.sample(source, v.id, t, &masks) else {
+        let Ok(slot) = self
+            .ring
+            .sample(source, v.id, t, &masks, v.slot.map(|(slot, _)| slot))
+        else {
             tracing::warn!(target: "hex::slippy", "Still unavailable, will retry");
             return false;
         };
@@ -218,7 +232,7 @@ impl ViewTracker {
             return true;
         }
         if !v.marked {
-            v.slot = Some((slot, t));
+            v.previous = v.slot.replace((slot, t));
         }
         true
     }
@@ -266,22 +280,11 @@ impl ViewTracker {
                 )
             }
         };
-        self.trace.clear();
-        let job = self.register(start, end, anchor, region, Rank::Mark, pin);
+        let job = self.register(start, end, anchor, region, pin);
         if job.is_none() {
             self.registry.missed += 1;
         }
         job
-    }
-
-    fn implicit_pin(&self) -> Pin {
-        let count = self
-            .registry
-            .candidates
-            .iter()
-            .filter(|c| c.rank != Rank::Mark)
-            .count();
-        Pin((MAX_MARKS + count + 1) as u16)
     }
 
     fn register(
@@ -290,7 +293,6 @@ impl ViewTracker {
         end: u64,
         anchor: [f32; 2],
         region: Region,
-        rank: Rank,
         pin: Pin,
     ) -> Option<Job> {
         if start > end
@@ -299,23 +301,18 @@ impl ViewTracker {
         {
             return None;
         }
-        let job = self.job(anchor, Some(pin), rank == Rank::Motion)?;
+        let job = self.job(anchor, Some(pin), false)?;
         let v = self.records.last_mut()?;
-        let (slot, t) = v.slot?;
-        if rank != Rank::Mark && (end < t || start < v.start && v.id.0 > 1) {
-            return None;
-        }
+        let (slot, _) = v.slot?;
         self.ring.mark(slot, RegionStamp { pin, region }).ok()?;
         v.marked = true;
-        if rank == Rank::Mark {
-            self.dirty = Some(slot);
-        }
+        self.dirty = Some(slot);
         self.registry.candidates.push(Candidate {
             view: v.id,
             pin,
             start,
             end,
-            rank,
+            rank: Rank::Mark,
         });
         self.registry.details.insert(
             pin,
@@ -335,20 +332,10 @@ impl ViewTracker {
     }
 
     pub fn observe(&mut self, t: u64, input: TimedInput) -> Option<Job> {
-        let view = self.records.last()?.id;
-        let point = input.point;
-        if input.event != Event::Move {
-            self.trace.clear();
-        }
+        // Only explicit marks have pin IDs. A click can refresh page
+        // metadata, but must never freeze the current still or bind speech.
         match input.event {
-            Event::Click => self.register(
-                t,
-                t,
-                point,
-                Region::Point(self.geometry.pixel(point)),
-                Rank::Click,
-                self.implicit_pin(),
-            ),
+            Event::Click => self.job(input.point, None, true),
             Event::Scroll | Event::Typing => {
                 let current = self.records.last_mut()?;
                 if current.slot.is_some() {
@@ -362,39 +349,6 @@ impl ViewTracker {
                 }
                 None
             }
-            Event::Move => {
-                if self.trace.len() == 96 {
-                    self.trace.remove(0);
-                }
-                self.trace.push(Sample {
-                    view,
-                    t,
-                    point,
-                    event: input.event,
-                });
-                let g = motion::gestures(&self.trace).pop()?;
-                if self.registry.candidates.iter().any(|c| {
-                    c.view == view
-                        && (c.end >= g.start
-                            || (c.rank == Rank::Motion && g.end.saturating_sub(c.end) < 1000))
-                }) {
-                    return None;
-                }
-                let p = self.geometry.pixel(g.anchor);
-                let region = match g.kind {
-                    motion::Kind::Dwell => Region::Dwell(p),
-                    motion::Kind::Loop => Region::Loop(p),
-                };
-                self.trace.clear();
-                self.register(
-                    g.start,
-                    g.end,
-                    g.anchor,
-                    region,
-                    Rank::Motion,
-                    self.implicit_pin(),
-                )
-            }
             _ => None,
         }
     }
@@ -403,16 +357,18 @@ impl ViewTracker {
         let mut views = vec![];
         let mut timeline = vec![];
         let mut missed = self.registry.missed;
-        let last_safe = self.records.iter().rposition(|r| r.slot.is_some());
+        let last_safe = self
+            .records
+            .iter()
+            .rposition(|r| r.at_cutoff(cutoff).is_some());
         for (i, v) in self.records.into_iter().enumerate() {
             timeline.push((v.start, v.id));
             if !v.marked && i != 0 && Some(i) != last_safe {
                 continue;
             }
-            let Some((slot, t)) = v.slot else { continue };
-            if t > cutoff {
+            let Some(slot) = v.at_cutoff(cutoff) else {
                 continue;
-            }
+            };
             let Ok(frame) = self.ring.take(slot) else {
                 missed += usize::from(v.marked);
                 continue;
@@ -466,34 +422,65 @@ impl Rendered {
             let at = words[0].t0;
             let view = view_at(at).filter(|id| self.views.iter().any(|v| v.frame.view == *id));
             let bindings = view
-                .map(|id| {
-                    align::align(id, words, transcript.estimated, &self.candidates)
-                        .into_iter()
-                        .map(|m| m.binding)
-                        .collect()
-                })
+                .map(|id| align::align(id, words, transcript.estimated, &self.candidates))
                 .unwrap_or_default();
             phrases.push(Phrase {
                 at,
                 view,
-                text: crate::transcription::cjk_spacing::join_pieces(
-                    words.iter().map(|w| w.text.as_str()),
-                ),
+                words: words.iter().map(|w| w.text.trim().to_owned()).collect(),
                 bindings,
             });
         }
         if phrases.len() <= 1 && !transcript.text.trim().is_empty() {
             if let Some(p) = phrases.first_mut() {
-                p.text = transcript.text.clone();
+                if p.bindings.is_empty() {
+                    p.words = vec![transcript.text.clone()];
+                }
             } else {
                 phrases.push(Phrase {
                     at: 0,
                     view: (self.timeline.len() == 1).then_some(first.frame.view),
-                    text: transcript.text.clone(),
+                    words: vec![transcript.text.clone()],
                     bindings: vec![],
                 });
             }
         }
         phrases
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scrawl_capture::model::RgbaFrame;
+
+    struct Still;
+    impl FrameSource for Still {
+        fn frame(&mut self, ms: u64) -> Option<RgbaFrame> {
+            Some(RgbaFrame::new(ms, 64, 36, vec![255; 64 * 36 * 4]))
+        }
+    }
+
+    #[test]
+    fn late_periodic_still_prefers_the_last_frame_before_key_up_and_bounds_the_fallback() {
+        let tracker = || {
+            ViewTracker::new(
+                Geometry {
+                    bounds: [0., 0., 64., 36.],
+                    size: [64, 36],
+                },
+                Mode::Hold,
+            )
+        };
+        let mut views = tracker();
+        for t in [40, 650, 1005] {
+            assert!(views.sample(&mut Still, t));
+        }
+        assert_eq!(views.render(1000).views[0].frame.t_ms, 650);
+        for (ms, expected) in [(1005, 1), (1500, 1), (1501, 0)] {
+            let mut views = tracker();
+            assert!(views.sample(&mut Still, ms));
+            assert_eq!(views.render(1000).views.len(), expected);
+        }
     }
 }

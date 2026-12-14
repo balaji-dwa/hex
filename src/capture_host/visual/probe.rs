@@ -147,8 +147,13 @@ impl Browser {
     fn inspect(&mut self, result: &mut Ready, web: ([f64; 4], String)) {
         let job = &result.job;
         let (rect, url) = web;
+        if !contains(rect, job.point) {
+            return;
+        }
+        // AX already verified the WebArea owner. The bridge can enrich
+        // this with a revision and selectors when the active tab agrees.
+        result.page = Page::verified(&url, None);
         if !super::super::context_probe::is_chromium(Some(&job.scene.bundle))
-            || !contains(rect, job.point)
             || scrawl_capture::capture::frontmost_external_pid() != Some(job.scene.pid)
             || Scene::at(job.point).as_ref() != Some(&job.scene)
         {
@@ -327,6 +332,40 @@ impl Drop for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ax_web_area_supplies_a_scrubbed_url_without_a_chromium_bridge() {
+        let mut scene = super::super::tests::scene("Browser");
+        scene.bundle = "com.apple.Safari".into();
+        let rect = scene.bounds;
+        let mut result = Ready {
+            job: Job {
+                view: ViewId(1),
+                scene_gen: 1,
+                scene,
+                point: [-100., 20.],
+                target: Some(Pin(1)),
+                speculative: false,
+            },
+            at: Instant::now(),
+            finished: CaptureInstant::ZERO,
+            secure: vec![],
+            page: None,
+            element: None,
+            changed: false,
+        };
+        Browser::default().inspect(
+            &mut result,
+            (
+                rect,
+                "https://example.org/docs?token=private#fragment".into(),
+            ),
+        );
+        let page = result.page.unwrap();
+        assert_eq!(page.url, "https://example.org/docs");
+        assert_eq!(page.revision, None);
+        assert!(result.element.is_none());
+    }
+
     #[test]
     fn queue_coalesces_and_evicts_speculation_first() {
         let mut q = Queue::default();

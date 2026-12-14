@@ -118,6 +118,7 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     epoch: Option<AccountEpoch>,
     generation: u64,
     handle: Option<VisualHandle>,
+    last_mark_at: Option<CaptureInstant>,
 }
 
 impl Capture {
@@ -156,27 +157,44 @@ impl Capture {
         [x + ox as f32, y + oy as f32]
     }
 
+    fn enqueue_mark(&self, handle: &VisualHandle, mark: &Mark, at: CaptureInstant) -> bool {
+        let shape = match &mark.shape {
+            Shape::Box(a, b) if Mark::point(*a, *b) => visual::Shape::Point(self.global(*a)),
+            Shape::Box(a, b) => visual::Shape::Box(self.global(*a), self.global(*b)),
+            Shape::Ink(path) => visual::Shape::Ink(path.iter().map(|&p| self.global(p)).collect()),
+        };
+        handle.commit_mark(mark.pin, mark.at.min(at), at, shape)
+    }
+
+    fn attach(&mut self, handle: VisualHandle, t0: CaptureInstant) {
+        // A quick click can finish on the shield before after_presented.
+        // Give those marks the first captured frame without backdating audio.
+        for mark in &self.marks {
+            if !self.enqueue_mark(&handle, mark, t0) {
+                tracing::warn!(target: "hex::slippy", "Unable to enqueue initial capture mark");
+            }
+        }
+        if !self.marks.is_empty() {
+            self.last_mark_at = Some(t0);
+        }
+        self.handle = Some(handle);
+    }
+
     fn commit(&mut self, at: CaptureInstant) {
         self.pointer = None;
         let Some(mut mark) = self.active.take() else {
             return;
         };
-        if let Some(handle) = &self.handle {
-            let shape = match &mark.shape {
-                Shape::Box(a, b) if Mark::point(*a, *b) => visual::Shape::Point(self.global(*a)),
-                Shape::Box(a, b) => visual::Shape::Box(self.global(*a), self.global(*b)),
-                Shape::Ink(path) => {
-                    visual::Shape::Ink(path.iter().map(|&p| self.global(p)).collect())
-                }
-            };
-            if !handle.commit_mark(mark.pin, mark.at.min(at), at, shape) {
-                tracing::warn!(target: "hex::slippy", "Unable to enqueue capture mark");
-                return;
-            }
+        if let Some(handle) = &self.handle
+            && !self.enqueue_mark(handle, &mark, at)
+        {
+            tracing::warn!(target: "hex::slippy", "Unable to enqueue capture mark");
+            return;
         }
         if matches!(mark.shape, Shape::Ink(_)) {
             mark.ended_at = Some(Instant::now());
         }
+        self.last_mark_at = Some(self.last_mark_at.map_or(at, |last| last.max(at)));
         self.marks.push(mark);
     }
 
@@ -318,7 +336,7 @@ impl SlippyHud {
                     if cancel {
                         h.cancel(at, Some(Duration::from_secs(3)));
                     } else {
-                        h.stop_and_send(at);
+                        h.stop_and_send(at.max(self.capture.last_mark_at.unwrap_or(at)));
                         self.present(HudMode::Capture, tx);
                     }
                 } else {
@@ -387,12 +405,9 @@ impl SlippyHud {
                 return;
             }
             let phase = gesture(|m| m.phase);
-            let ready = outcome.is_presented()
-                && hud.capture.valid()
-                && phase.live()
-                && (phase != InputPhase::Hold
-                    || (gesture(|m| m.clean_arm())
-                        && objc2_app_kit::NSEvent::pressedMouseButtons() == 0));
+            // tick checked for held buttons before showing the shield.
+            // A button down now can already belong to the first box.
+            let ready = outcome.is_presented() && hud.capture.valid() && phase.live();
             if !ready {
                 tracing::warn!(target: "hex::slippy", "Capture indicator not ready");
                 hud.finish_capture(None, tx);
@@ -403,11 +418,12 @@ impl SlippyHud {
                 hud.finish_capture(Some("Capture unavailable"), tx);
                 return;
             };
+            let t0=CaptureInstant::now();
             let spec = VisualStartSpec {
                 id,
                 epoch,
                 display_id: display.id,
-                t0: CaptureInstant::now(),
+                t0,
                 entry: if !hud.capture.ready {
                     VisualEntry::Hold
                 } else {
@@ -421,7 +437,7 @@ impl SlippyHud {
                     if !hud.capture.ready && phase != InputPhase::Hold && !handle.escalate(CaptureInstant::now()) {
                         tracing::warn!(target: "hex::slippy", "Cannot escalate during capture startup");
                     }
-                    hud.capture.handle = Some(handle);
+                    hud.capture.attach(handle,t0);
                     input::listen(Some(phase));
                     tx.wake_after(Duration::ZERO);
                 }

@@ -98,11 +98,13 @@ pub(super) fn start(
                 return;
             }
             if shared.cancelled.load(Ordering::Acquire) {
+                drop(audio);
                 complete(&shared, VisualOutcome::Cancelled);
                 return;
             }
             let Ok(source) = SckFrameSource::new(spec.display_id) else {
                 tracing::warn!(target: "hex::slippy", "Cannot initialize display source");
+                drop(audio);
                 complete(&shared, failed(slippy::Error::Image, None));
                 return;
             };
@@ -258,6 +260,7 @@ fn failed(error: slippy::Error, retryable_payload: Option<SessionId>) -> VisualO
 fn complete(shared: &Shared, result: VisualOutcome) {
     *shared.outcome.lock().unwrap() = Some(result);
     shared.hud.lock().unwrap().status = Status::Done;
+    shared.released.notify_all();
 }
 
 pub(super) struct Session<F: FrameSource> {
@@ -353,6 +356,7 @@ impl<F: FrameSource> Session<F> {
         {
             let mut hud = shared.hud.lock().unwrap();
             hud.status = Status::Sealing;
+            shared.released.notify_all();
             hud.ready = false;
             hud.elapsed = Duration::from_millis(duration);
             hud.marks = marks;

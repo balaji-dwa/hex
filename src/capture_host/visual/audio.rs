@@ -67,7 +67,7 @@ impl AudioCollector {
         let (tx, rx) = mpsc::sync_channel(128);
         let mut audio = Self::new(t0, rx, mode);
         audio.lease =
-            Some(Lease::open(tx, t0, audio.mask.clone()).ok_or(StartError::AnnotateRecording)?);
+            Some(Lease::open(tx, t0, audio.mask.clone()).ok_or(StartError::AudioUnavailable)?);
         audio.rolling =
             Rolling::start_with_config(transcribe_cpp::CancelToken::new(), config(mode));
         Ok(audio)
@@ -104,7 +104,7 @@ impl AudioCollector {
         (at.duration_since(self.t0).as_nanos() * RATE as u128 / 1_000_000_000) as usize
     }
     fn capacity(&self) -> usize {
-        MAX + self.pre_roll_ms() as usize * 16
+        MAX.saturating_add_signed(self.onset.unwrap_or(self.base) as isize - self.base as isize)
     }
     fn position(&self, at: CaptureInstant) -> usize {
         self.absolute(at)
@@ -117,8 +117,10 @@ impl AudioCollector {
     pub fn onset_ms(&self) -> Option<u64> {
         self.onset.map(|s| s as u64 / 16)
     }
-    fn pre_roll_ms(&self) -> u64 {
-        self.onset.unwrap_or(self.base).saturating_sub(self.base) as u64 / 16
+    // PCM time zero can precede onset (pre-roll) or follow it when a
+    // delayed drawing event predates the oldest retained idle samples.
+    fn pcm_offset_ms(&self) -> i64 {
+        (self.base as i64 - self.onset.unwrap_or(self.base) as i64) / 16
     }
     fn advance(&mut self, base: usize) {
         let remove = base.saturating_sub(self.base);
@@ -289,11 +291,11 @@ impl AudioCollector {
         });
         self.pad(cutoff);
         self.offer(self.pcm.len(), None);
-        let offset = self.pre_roll_ms();
+        let offset = self.pcm_offset_ms();
         for spans in [&mut self.gaps, &mut self.dictation] {
             spans.retain_mut(|(a, b)| {
-                *a = a.saturating_sub(offset);
-                *b = b.saturating_sub(offset);
+                *a = a.saturating_add_signed(offset);
+                *b = b.saturating_add_signed(offset);
                 *a < *b
             });
         }
@@ -321,19 +323,19 @@ impl AudioCollector {
         if !self.voiced() {
             return None;
         }
-        let offset = self.pre_roll_ms();
+        let offset = self.pcm_offset_ms();
         #[cfg(test)]
         let fixture = self.transcript.take();
         #[cfg(not(test))]
         let fixture: Option<TranscriptData> = None;
         let mut transcript = fixture.or_else(|| self.rolling.take()?.finish_pcm(self.pcm.len()))?;
         for word in &mut transcript.words {
-            word.t0 = word.t0.saturating_sub(offset);
-            word.t1 = word.t1.saturating_sub(offset);
+            word.t0 = word.t0.saturating_add_signed(offset);
+            word.t1 = word.t1.saturating_add_signed(offset);
         }
         for segment in &mut transcript.segments {
-            segment.t0 = segment.t0.saturating_sub(offset);
-            segment.t1 = segment.t1.saturating_sub(offset);
+            segment.t0 = segment.t0.saturating_add_signed(offset);
+            segment.t1 = segment.t1.saturating_add_signed(offset);
         }
         Some(transcript)
     }
@@ -422,6 +424,41 @@ mod tests {
         });
         let word = &audio.finish().unwrap().words[0];
         assert_eq!((word.t0, word.t1), (0, 430));
+    }
+
+    #[test]
+    fn draw_before_retained_audio_moves_words_segments_and_spans_later() {
+        let (tx, rx) = mpsc::channel();
+        let mut audio = AudioCollector::new(t(0), rx, Mode::Walk);
+        tx.send(CaptureAudio::Samples {
+            samples: vec![0.1; RATE / 4],
+            sample_rate: RATE as u32,
+            captured_through: t(2250),
+        })
+        .unwrap();
+        audio.drain_for(Some(1000));
+        assert_eq!(audio.onset_ms(), Some(1000));
+        assert_eq!(audio.pcm_offset_ms(), 600);
+        audio.freeze(t(2250), false);
+        assert_eq!(audio.gaps, [(600, 1000)]);
+        audio.transcript = Some(TranscriptData {
+            words: vec![scrawl_capture::model::WordTiming {
+                t0: 400,
+                t1: 650,
+                text: "word".into(),
+            }],
+            segments: vec![scrawl_capture::model::TranscriptSegment {
+                t0: 400,
+                t1: 650,
+                text: "word".into(),
+            }],
+            ..Default::default()
+        });
+        let transcript = audio.finish().unwrap();
+        let word = &transcript.words[0];
+        let segment = &transcript.segments[0];
+        assert_eq!((word.t0, word.t1), (1000, 1250));
+        assert_eq!((segment.t0, segment.t1), (1000, 1250));
     }
 
     #[test]
