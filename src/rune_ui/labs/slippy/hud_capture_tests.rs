@@ -283,8 +283,6 @@ fn attach_recording(hud: &mut SlippyHud) {
         id: 1,
         frame,
         visible: frame,
-        notch: None,
-        bar_height: 0.,
     });
     hud.capture.marks.clear();
     hud.capture.active = None;

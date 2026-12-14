@@ -671,23 +671,21 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
     let mut hud = fixture(false);
     hud.single_conversation = true;
     hud.capture.enabled = true;
-    // A 14-inch MacBook Pro's notch and menu bar, except the ribbon,
-    // which records a flat external display.
-    let (notch, bar) = if scene == "mac-slippy-ribbon" {
-        (None, 24.)
+    // A 14-inch MacBook Pro's menu bar, except the ribbon, which records
+    // an external display's.
+    let bar: f32 = if scene == "mac-slippy-ribbon" {
+        24.
     } else {
-        (Some([185., 32.]), 32.)
+        32.
     };
     let frame = [0., 0., 980., 760.];
     hud.capture.display = Some(hud_insets::DisplayMetrics {
         id: 1,
         frame,
         visible: [0., f64::from(bar), 980., 760. - f64::from(bar)],
-        notch,
-        bar_height: bar,
     });
     hud.insets.top = bar;
-    // A tap from the chat records in its composer; the rest use the pill.
+    // A tap from the chat records under its card; the rest show the panel alone.
     if scene != "mac-slippy-chat-show" {
         hud.mode = HudMode::Capture;
     }

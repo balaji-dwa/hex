@@ -1,60 +1,6 @@
-use super::super::capture_view;
 use super::super::hud::Control;
-use super::super::hud_gesture::InputPhase;
 use super::*;
 use crate::rune_ui::controls::{CAPSULE, METRICS};
-
-/// A walkthrough started from the chat records in this short glass panel
-/// under the card: status on the left, then ↑ Send and ✕ Cancel.
-pub(super) fn recording_panel<S: 'static>(
-    hud: &SlippyHud,
-    p: Paint,
-    dark: bool,
-    state: HudState<S>,
-) -> El {
-    let c = &hud.capture;
-    let send = rune_kit::IconButton::new(&ARROW_UP)
-        .variant(rune_kit::IconButtonVariant::Contrast)
-        .control_size(rune_kit::ControlSize::Small)
-        .label(tr("Send to Slippy"))
-        .disabled(c.phase == InputPhase::Unlocking)
-        .on_press(move |model: &mut S, tx: &mut Tx| state(model).control(Control::Send, tx))
-        .build(p.k)
-        .key("capture-send");
-    let cancel = action_icon(
-        p,
-        "capture-cancel",
-        &CLOSE_SMALL,
-        tr("Cancel capture"),
-        move |model: &mut S, tx| state(model).control(Control::Cancel, tx),
-    );
-    single_glass(p, dark, "recording", SINGLE_PANEL_W).child(
-        row()
-            .w_full()
-            .h(CAPSULE.banner_h)
-            .pl(METRICS.label_gap + CAPSULE.row_inset)
-            .pr(CAPSULE.row_inset + CAPSULE.chip_inset)
-            .gap(METRICS.label_gap)
-            .center_y()
-            .child(capture_view::dot())
-            .child(capture_view::clock(p, c))
-            .child(capture_view::meter(p, c.level))
-            .child(
-                row()
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.)
-                    .children(capture_view::status_note(p, c).map(|note| note.truncate())),
-            )
-            .child(
-                row()
-                    .gap(CAPSULE.chip_inset)
-                    .center_y()
-                    .child(send)
-                    .child(cancel),
-            ),
-    )
-}
 
 pub(super) fn composer_tray<S: 'static>(
     hud: &SlippyHud,
