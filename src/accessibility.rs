@@ -581,13 +581,22 @@ fn element_items(
     name: &CStr,
     limit: usize,
 ) -> Option<impl Iterator<Item = Option<CfObject>> + use<>> {
-    let array = copy_attribute(element, name)?;
+    element_array_items(copy_attribute(element, name)?, limit)
+}
+
+fn element_array_items(
+    array: CfObject,
+    limit: usize,
+) -> Option<impl Iterator<Item = Option<CfObject>>> {
     if unsafe { CFGetTypeID(array.0) } != unsafe { CFArrayGetTypeID() } {
         return None;
     }
     let limit = isize::try_from(limit).unwrap_or(isize::MAX);
     let count = unsafe { CFArrayGetCount(array.0) }.min(limit);
     Some((0..count).map(move |index| {
+        // Capture the owner. Using only array.0 would move just the raw pointer
+        // into the iterator and release the array before the first read.
+        let array = &array;
         // SAFETY: The array owns the item until we retain it.
         let item = unsafe { CFArrayGetValueAtIndex(array.0, index) };
         if item.is_null() || unsafe { CFGetTypeID(item) != AXUIElementGetTypeID() } {
