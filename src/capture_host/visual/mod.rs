@@ -71,6 +71,7 @@ pub(crate) enum Status {
 pub(crate) struct VisualHudSnapshot {
     pub id: SessionId,
     pub mode: Mode,
+    pub ready: bool,
     pub elapsed: Duration,
     pub remaining: Duration,
     pub level: f32,
@@ -179,6 +180,7 @@ struct Shared {
     stop: Mutex<Option<StopSignal>>,
     cancelled: Arc<AtomicBool>,
     hud: Mutex<VisualHudSnapshot>,
+    stage: AtomicBool,
     action: Mutex<Option<Action>>,
     outcome: Mutex<Option<VisualOutcome>>,
 }
@@ -195,6 +197,7 @@ impl Shared {
             hud: Mutex::new(VisualHudSnapshot {
                 id: spec.id,
                 mode,
+                ready: spec.entry == VisualEntry::Chat,
                 elapsed: Duration::ZERO,
                 remaining: limit(mode),
                 level: 0.,
@@ -203,6 +206,7 @@ impl Shared {
                 private: false,
                 view_generation: 0,
             }),
+            stage: AtomicBool::new(false),
             action: Mutex::default(),
             outcome: Mutex::default(),
         }
@@ -273,6 +277,10 @@ impl VisualHandle {
     pub fn stop_and_send(&self, at: CaptureInstant) {
         self.shared.stop(at, false, None);
     }
+    pub fn stop_for_note(&self, at: CaptureInstant) {
+        self.shared.stage.store(true, Ordering::Release);
+        self.shared.stop(at, false, None);
+    }
     pub fn cancel(&self, at: CaptureInstant, undo_window: Option<Duration>) {
         self.shared.stop(at, true, undo_window);
     }
@@ -314,15 +322,19 @@ impl Drop for VisualHandle {
 
 fn permissions() -> bool {
     use crate::desktop::onboarding::{PermissionState, microphone_state};
-    use scrawl_capture::capture::{accessibility_granted, screen_capture_usable};
-    screen_capture_usable(false)
-        && accessibility_granted()
-        && microphone_state() == PermissionState::Ready
+    use scrawl_capture::capture::screen_capture_usable;
+    screen_capture_usable(true) && microphone_state() == PermissionState::Ready
 }
 
 static CURRENT: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
 
 pub(crate) fn begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
+    try_begin(spec).inspect_err(|reason| {
+        tracing::warn!(target: "hex::slippy", ?reason, "Cannot begin visual capture");
+    })
+}
+
+fn try_begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
     if !crate::labs::slippy_visual_capture_enabled() {
         return Err(StartError::LabOff);
     }
@@ -343,8 +355,7 @@ pub(crate) fn begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
         if let Some(prev) = current.upgrade() {
             let status = prev.hud.lock().unwrap().status;
             match status {
-                Status::Grace => prev.discard(),
-                Status::Done => {}
+                Status::Grace | Status::Paused | Status::Failed | Status::Done => prev.discard(),
                 _ => return Err(StartError::Busy),
             }
         }

@@ -71,6 +71,20 @@ impl FrameRing {
         self.capacity = 8;
     }
 
+    /// Assign the just-sampled frame to the boundary its pixels revealed.
+    pub fn start_view(&mut self, slot: Slot, view: ViewId) {
+        if let Some(raw) = self.raw.back_mut().filter(|r| r.slot == slot) {
+            raw.view = view;
+        }
+    }
+
+    /// An armed walkthrough only needs its latest preview. Never encode
+    /// or evict idle previews into the active take's cache.
+    pub fn retain_preview(&mut self, slot: Slot) {
+        self.raw.retain(|r| r.slot == slot);
+        self.history.retain(|(id, _)| *id == slot);
+    }
+
     /// Unknown history is a boundary. Never assume an expired frame is safe.
     pub fn changed_since(&self, slot: Slot, threshold: f32) -> bool {
         let Some(i) = self.history.iter().position(|(id, _)| *id == slot) else {

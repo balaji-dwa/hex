@@ -98,17 +98,30 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
 }
 
 #[test]
-fn show_slippy_preserves_draft_and_undo_opens_a_stopped_preview() {
+fn tap_ready_preserves_draft_on_blur_and_discard_is_immediate() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     rt.update(|hud, _| hud.draft_mut().text = "draft".into());
-    click(&mut rt, "capture-show");
+    rt.update(|hud, tx| {
+        hud.on_focus(true, tx);
+        hud.on_focus(false, tx);
+    });
+    assert!(rt.state.capture.ready);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert!(rt.find(COMPOSER).is_some());
+    assert!(rt.find("capture-send").is_some());
+    assert!(rt.find("capture-shield").is_none());
     assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
     assert_eq!(rt.state.draft().unwrap().text, "draft");
+    click(&mut rt, "close");
+    assert_eq!(rt.state.mode, HudMode::Hidden);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
     let mut undo = runtime("mac-slippy-undo", true);
     click(&mut undo, "capture-undo");
     assert_eq!(undo.state.capture.phase, InputPhase::Idle);
     assert!(undo.find("capture-discard").is_some());
     assert!(undo.find("capture-send").is_some());
+    click(&mut undo, "capture-discard");
+    assert_eq!(undo.state.mode, HudMode::Hidden);
 }
 
 #[test]
@@ -116,6 +129,9 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     let cancelled = Arc::new(AtomicBool::new(false));
     rt.update(|hud, _| {
+        hud.capture.phase = InputPhase::Idle;
+        hud.capture.ready = false;
+        hud.capture.job = SettledJob::Ready;
         hud.capture.epoch = Some(AccountEpoch(12));
         hud.capture.generation = 7;
         hud.capture.staged = Some(Context {
@@ -129,6 +145,7 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
             cancelled: cancelled.clone(),
         });
     });
+    rt.settle_all();
     rt.frame(0.);
     assert!(!rt.state.can_send());
     let c = &mut rt.state.capture;
@@ -180,6 +197,8 @@ fn attach_recording(hud: &mut SlippyHud) {
         id: 1,
         frame,
         visible: frame,
+        notch: None,
+        bar_height: 0.,
     });
     hud.capture.marks.clear();
     hud.capture.active = None;
@@ -247,6 +266,8 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
     assert_eq!(future[0].at, at(400));
     assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::UntilShiftUp));
     assert!(hud.capture.active.is_none());
+    assert!(hud.capture.pointer.is_none());
+    assert!(hud.capture.marks[0].ended_at.is_some());
     assert_eq!(hud.capture.marks[0].generation, hud.capture.view);
     let pack = hud
         .capture

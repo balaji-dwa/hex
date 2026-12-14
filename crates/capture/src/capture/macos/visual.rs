@@ -6,12 +6,11 @@ use crate::visual::{
     encode::{MAX_EDGE, fit},
     ring::SLOT_BYTES,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use core_graphics::display::CGDisplay;
 
 pub struct SckFrameSource {
     display: CGDisplay,
-    filter: SCContentFilter,
     config: SCStreamConfiguration,
     size: (u32, u32),
 }
@@ -28,51 +27,67 @@ impl SckFrameSource {
     }
 
     pub fn new(display_id: u32) -> Result<Self> {
-        let content = SCShareableContent::get()
-            .ok()
-            .context("screen content unavailable")?;
-        let display = content
-            .displays()
-            .into_iter()
-            .find(|d| d.display_id() == display_id)
-            .context("capture display unavailable")?;
         let cg = CGDisplay::new(display_id);
         ensure!(cg.is_active(), "capture display inactive");
         let size = dimensions(&cg);
         ensure!(size.0 > 0 && size.1 > 0, "invalid display geometry");
 
-        // The hit test looks through every Hex window, including windows
-        // opened after this filter was built. Never add window exceptions.
-        let own_pid = std::process::id() as i32;
-        let apps = content.applications();
-        let excluded = apps
-            .iter()
-            .filter(|app| {
-                app.process_id() == own_pid
-                    || private_bundle(&app.bundle_identifier())
-                    || app.bundle_identifier() == "com.apple.notificationcenterui"
-            })
-            .collect::<Vec<_>>();
-        ensure!(
-            excluded.iter().any(|app| app.process_id() == own_pid),
-            "Hex application unavailable"
-        );
-        let filter = SCContentFilter::create()
-            .with_display(&display)
-            .with_excluding_applications(&excluded, &[])
-            .build()
-            .ok()
-            .context("capture filter unavailable")?;
         let config = SCStreamConfiguration::new()
             .with_width(size.0)
             .with_height(size.1)
             .with_shows_cursor(false);
         Ok(Self {
             display: cg,
-            filter,
             config,
             size,
         })
+    }
+
+    // A walkthrough can stay armed indefinitely. Refresh the exclusion list
+    // for each still so a newly opened password manager or Hex window is
+    // excluded even when only window-based filtering is available.
+    fn filter(&self) -> Result<SCContentFilter> {
+        let display_id = self.display.id;
+        let unavailable = |reason: &'static str| {
+            tracing::warn!(target: "hex::slippy", reason, "ScreenCaptureKit unavailable");
+            anyhow!(reason)
+        };
+        let content =
+            SCShareableContent::get().map_err(|_| unavailable("screen content unavailable"))?;
+        let display = content
+            .displays()
+            .into_iter()
+            .find(|d| d.display_id() == display_id)
+            .ok_or_else(|| unavailable("capture display unavailable"))?;
+        let own_pid = std::process::id() as i32;
+        let exclude = |pid, bundle: &str| {
+            pid == own_pid || private_bundle(bundle) || bundle == "com.apple.notificationcenterui"
+        };
+        let apps = content.applications();
+        let excluded = apps
+            .iter()
+            .filter(|app| exclude(app.process_id(), &app.bundle_identifier()))
+            .collect::<Vec<_>>();
+        let builder = SCContentFilter::create().with_display(&display);
+        let builder = if excluded.iter().any(|app| app.process_id() == own_pid) {
+            builder.with_excluding_applications(&excluded, &[])
+        } else {
+            // Accessory processes may appear only as window owners. SCK's app
+            // and window filters are alternatives, so carry every exclusion over.
+            let windows = content.windows();
+            let excluded = windows
+                .iter()
+                .filter(|window| {
+                    window
+                        .owning_application()
+                        .is_some_and(|app| exclude(app.process_id(), &app.bundle_identifier()))
+                })
+                .collect::<Vec<_>>();
+            builder.with_excluding_windows(&excluded)
+        };
+        builder
+            .build()
+            .map_err(|_| unavailable("capture filter unavailable"))
     }
 }
 
@@ -102,7 +117,7 @@ impl FrameSource for SckFrameSource {
         if !self.display.is_active() || dimensions(&self.display) != self.size {
             return None;
         }
-        capture_sck_frame(&self.filter, &self.config, t_ms)
+        capture_sck_frame(&self.filter().ok()?, &self.config, t_ms)
             .filter(|f| (f.width, f.height) == self.size)
     }
 }

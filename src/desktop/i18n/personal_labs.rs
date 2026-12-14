@@ -5,7 +5,6 @@
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
-    ("Show Slippy", "Montrer à Slippy"),
     ("Cancel capture", "Annuler la capture"),
     ("Undo cancel", "Rétablir la capture"),
     ("Highlight {}", "Zone {}"),
@@ -18,7 +17,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Visual context", "Contexte visuel"),
     ("Remove visual context", "Retirer le contexte visuel"),
     ("Recording stopped", "Enregistrement arrêté"),
-    ("This removes the visual context and speech.", "Le contexte visuel et la parole seront supprimés."),
     ("Capture unavailable", "Capture indisponible"),
     ("Annotate is recording", "Annoter enregistre déjà"),
     ("Message Slippy", "Écrire à Slippy"),
@@ -46,7 +44,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Planifiez votre priorité chaque matin à 6 h, heure de l’Est, et faites le point chaque semaine. Active le lancement à la connexion ; ouvrez Étapes du jour depuis la barre des menus ou avec Option."),
     ("Today's steps", "Étapes du jour"),
     ("Show Slippy your screen", "Montrer votre écran à Slippy"),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Maintenez Fn + Option pour parler et tracer des cadres. Utilisez le bouton flottant Annuler pour arrêter. Ou appuyez sur Fn + Option, choisissez Montrer à Slippy et maintenez Maj pour dessiner en mode mains libres. Hex conserve les captures temporaires uniquement en mémoire vive."),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Maintenez Fn + Option pour parler et tracer des cadres. Utilisez le bouton flottant Annuler pour arrêter. Ou appuyez sur Fn + Option et maintenez Maj pour dessiner en mode mains libres. Hex conserve les captures temporaires uniquement en mémoire vive."),
     ("Slippy", "Slippy"),
     ("Send to Slippy", "Envoyer à Slippy"),
     ("Sent to Slippy", "Envoyé à Slippy"),
@@ -84,7 +82,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
-    ("Show Slippy", "Mostrar ao Slippy"),
     ("Cancel capture", "Cancelar captura"),
     ("Undo cancel", "Desfazer cancelamento"),
     ("Highlight {}", "Destaque {}"),
@@ -97,7 +94,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Visual context", "Contexto visual"),
     ("Remove visual context", "Remover contexto visual"),
     ("Recording stopped", "Gravação interrompida"),
-    ("This removes the visual context and speech.", "Isso remove o contexto visual e a fala."),
     ("Capture unavailable", "Captura indisponível"),
     ("Annotate is recording", "Anotar está gravando"),
     ("Message Slippy", "Enviar mensagem ao Slippy"),
@@ -125,7 +121,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Planeje seu foco do dia todas as manhãs às 6h do horário do Leste e revise suas metas semanalmente. Ativa a abertura ao iniciar sessão; abra Passos de hoje pela barra de menus ou com Option."),
     ("Today's steps", "Passos de hoje"),
     ("Show Slippy your screen", "Mostrar a tela ao Slippy"),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Segure Fn + Option para falar e desenhar caixas. Use o botão flutuante Cancelar para parar. Ou toque em Fn + Option, escolha Mostrar ao Slippy e segure Shift para desenhar no modo mãos livres. O Hex mantém as capturas temporárias apenas na memória RAM."),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Segure Fn + Option para falar e desenhar caixas. Use o botão flutuante Cancelar para parar. Ou toque em Fn + Option e segure Shift para desenhar no modo mãos livres. O Hex mantém as capturas temporárias apenas na memória RAM."),
     ("Slippy", "Slippy"),
     ("Send to Slippy", "Enviar ao Slippy"),
     ("Sent to Slippy", "Enviado ao Slippy"),
@@ -163,7 +159,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
-    ("Show Slippy", "Показать Slippy"),
     ("Cancel capture", "Отменить захват"),
     ("Undo cancel", "Вернуть запись"),
     ("Highlight {}", "Выделение {}"),
@@ -176,7 +171,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Visual context", "Визуальный контекст"),
     ("Remove visual context", "Удалить визуальный контекст"),
     ("Recording stopped", "Запись остановлена"),
-    ("This removes the visual context and speech.", "Визуальный контекст и речь будут удалены."),
     ("Capture unavailable", "Захват недоступен"),
     ("Annotate is recording", "Уже идёт запись аннотации"),
     ("Message Slippy", "Написать Slippy"),
@@ -204,7 +198,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Планируйте фокус дня каждое утро в 6:00 по восточному времени США и проверяйте цели еженедельно. Включает запуск при входе; открывайте «Шаги на сегодня» из строки меню или клавишей Option."),
     ("Today's steps", "Шаги на сегодня"),
     ("Show Slippy your screen", "Показать экран Slippy"),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Удерживайте Fn + Option, чтобы говорить и выделять области рамками. Для остановки нажмите плавающую кнопку «Отмена». Или нажмите Fn + Option, выберите «Показать Slippy» и удерживайте Shift для рисования в режиме свободных рук. Hex хранит временные снимки только в оперативной памяти."),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Удерживайте Fn + Option, чтобы говорить и выделять области рамками. Для остановки нажмите плавающую кнопку «Отмена». Или нажмите Fn + Option и удерживайте Shift для рисования в режиме свободных рук. Hex хранит временные снимки только в оперативной памяти."),
     ("Slippy", "Slippy"),
     ("Send to Slippy", "Отправить в Slippy"),
     ("Sent to Slippy", "Отправлено в Slippy"),
@@ -243,7 +237,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
-    ("Show Slippy", "Mutatás a Slippynek"),
     ("Cancel capture", "Rögzítés megszakítása"),
     ("Undo cancel", "Megszakítás visszavonása"),
     ("Highlight {}", "Kiemelés {}"),
@@ -256,7 +249,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Visual context", "Vizuális környezet"),
     ("Remove visual context", "Vizuális környezet eltávolítása"),
     ("Recording stopped", "A felvétel leállt"),
-    ("This removes the visual context and speech.", "Ezzel törli a vizuális környezetet és a beszédet."),
     ("Capture unavailable", "A rögzítés nem érhető el"),
     ("Annotate is recording", "A jegyzetelés már rögzít"),
     ("Message Slippy", "Üzenet a Slippynek"),
@@ -284,7 +276,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Tervezze meg a nap fókuszát minden reggel 6-kor (keleti parti idő szerint), és hetente tekintse át a céljait. Bekapcsolja az indítást bejelentkezéskor; a Mai lépéseket a menüsorból vagy az Option billentyűvel nyithatja meg."),
     ("Today's steps", "Mai lépések"),
     ("Show Slippy your screen", "A képernyő megmutatása a Slippynek"),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Beszédhez és keretek rajzolásához tartsa lenyomva az Fn + Option billentyűket. A lebegő Mégse gombbal állíthatja le. Vagy nyomja meg az Fn + Option billentyűket, válassza a Megmutatás a Slippynek lehetőséget, majd a kihangosított módban rajzoljon a Shift nyomva tartásával. A Hex az ideiglenes felvételeket csak a memóriában tárolja."),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Beszédhez és keretek rajzolásához tartsa lenyomva az Fn + Option billentyűket. A lebegő Mégse gombbal állíthatja le. Vagy nyomja meg az Fn + Option billentyűket, majd a kihangosított módban rajzoljon a Shift nyomva tartásával. A Hex az ideiglenes felvételeket csak a memóriában tárolja."),
     ("Slippy", "Slippy"),
     ("Send to Slippy", "Küldés a Slippynek"),
     ("Sent to Slippy", "Elküldve a Slippynek"),
@@ -322,7 +314,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
-    ("Show Slippy", "Slippy’ye göster"),
     ("Cancel capture", "Kaydı iptal et"),
     ("Undo cancel", "İptali geri al"),
     ("Highlight {}", "Vurgu {}"),
@@ -335,7 +326,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Visual context", "Görsel bağlam"),
     ("Remove visual context", "Görsel bağlamı kaldır"),
     ("Recording stopped", "Kayıt durduruldu"),
-    ("This removes the visual context and speech.", "Görsel bağlam ve konuşma silinecek."),
     ("Capture unavailable", "Kayıt kullanılamıyor"),
     ("Annotate is recording", "Açıklama kaydı sürüyor"),
     ("Message Slippy", "Slippy’ye mesaj yaz"),
@@ -363,7 +353,7 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Plan today’s focus each morning at 6 AM Eastern and review goals weekly. Turns on Launch at login; open Today’s Steps from the menu bar or Option.", "Her sabah Doğu saatiyle 06:00'da günün odağını planlayın ve hedefleri haftalık gözden geçirin. Oturum açılışında başlatmayı açar; Bugünün Adımları'nı menü çubuğundan veya Option ile açın."),
     ("Today's steps", "Bugünün adımları"),
     ("Show Slippy your screen", "Ekranınızı Slippy’ye gösterin"),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Konuşmak ve kutu çizmek için Fn + Option tuşlarını basılı tutun. Durdurmak için yüzen İptal düğmesini kullanın. Veya Fn + Option tuşlarına dokunun, Slippy’ye göster’i seçin ve eller serbest modunda çizmek için Shift tuşunu basılı tutun. Hex geçici kayıtları yalnızca bellekte tutar."),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", "Konuşmak ve kutu çizmek için Fn + Option tuşlarını basılı tutun. Durdurmak için yüzen İptal düğmesini kullanın. Veya Fn + Option tuşlarına dokunun ve eller serbest modunda çizmek için Shift tuşunu basılı tutun. Hex geçici kayıtları yalnızca bellekte tutar."),
     ("Slippy", "Slippy"),
     ("Send to Slippy", "Slippy'ye gönder"),
     ("Sent to Slippy", "Slippy'ye gönderildi"),
@@ -403,7 +393,6 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
 /// Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
-    ("Show Slippy", ["Pokaż Slippy", "展示给 Slippy", "Slippy に見せる", "Slippy zeigen", "Mostrar a Slippy", "Показати Slippy"]),
     ("Cancel capture", ["Anuluj przechwytywanie", "取消捕捉", "キャプチャをキャンセル", "Aufnahme abbrechen", "Cancelar captura", "Скасувати захоплення"]),
     ("Undo cancel", ["Cofnij anulowanie", "撤销取消", "キャンセルを取り消す", "Abbruch rückgängig machen", "Deshacer cancelación", "Відновити запис"]),
     ("Highlight {}", ["Wyróżnienie {}", "高亮区域 {}", "ハイライト {}", "Markierung {}", "Resaltado {}", "Виділення {}"]),
@@ -416,13 +405,12 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Visual context", ["Kontekst wizualny", "视觉上下文", "画面の情報", "Bildkontext", "Contexto visual", "Візуальний контекст"]),
     ("Remove visual context", ["Usuń kontekst wizualny", "移除视觉上下文", "画面の情報を削除", "Bildkontext entfernen", "Quitar contexto visual", "Вилучити візуальний контекст"]),
     ("Recording stopped", ["Nagrywanie zatrzymane", "录制已停止", "録画を停止しました", "Aufnahme gestoppt", "Grabación detenida", "Запис зупинено"]),
-    ("This removes the visual context and speech.", ["Spowoduje to usunięcie kontekstu wizualnego i mowy.", "这将移除视觉上下文和语音。", "画面の情報と音声を削除します。", "Bildkontext und Sprache werden gelöscht.", "Se eliminarán el contexto visual y la voz.", "Візуальний контекст і мовлення буде видалено."]),
     ("Capture unavailable", ["Przechwytywanie niedostępne", "无法捕捉", "キャプチャできません", "Aufnahme nicht verfügbar", "Captura no disponible", "Захоплення недоступне"]),
     ("Annotate is recording", ["Trwa nagrywanie adnotacji", "正在录制标注", "注釈を録画中です", "Anmerkungen werden aufgenommen", "Anotar está grabando", "Триває запис анотацій"]),
     ("Message Slippy", ["Napisz do Slippy", "给 Slippy 发消息", "Slippy にメッセージ", "Nachricht an Slippy", "Escribe a Slippy", "Написати Slippy"]),
     ("Message Slippy…", ["Napisz do Slippy…", "给 Slippy 发消息…", "Slippy にメッセージ…", "Nachricht an Slippy…", "Escribe a Slippy…", "Написати Slippy…"]),
     ("Show Slippy your screen", ["Pokaż ekran Slippy", "向 Slippy 展示屏幕", "Slippy に画面を見せる", "Slippy deinen Bildschirm zeigen", "Mostrar tu pantalla a Slippy", "Показати екран Slippy"]),
-    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option, choose Show Slippy and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", ["Przytrzymaj Fn + Option, aby mówić i rysować ramki. Zatrzymaj nagranie ruchomym przyciskiem Anuluj. Możesz też nacisnąć Fn + Option, wybrać Pokaż Slippy i przytrzymać Shift, aby rysować w trybie głośnomówiącym. Hex przechowuje tymczasowe nagrania tylko w pamięci RAM.", "按住 Fn + Option 说话并画框。点击浮动的“取消”按钮即可停止。也可以轻按 Fn + Option，选择“展示给 Slippy”，然后按住 Shift 在免提模式下绘制。Hex 仅在内存中保留临时录制内容。", "Fn + Option を押しながら話して枠を描きます。フローティングのキャンセルボタンで停止できます。または Fn + Option を短く押し、「Slippy に見せる」を選ぶと、ハンズフリーで話しながら Shift を押して描けます。Hex は一時的な記録をメモリ内にのみ保持します。", "Halte Fn + Option zum Sprechen und Zeichnen von Rahmen gedrückt. Zum Stoppen nutze die schwebende Taste „Abbrechen“. Oder tippe auf Fn + Option, wähle „Slippy zeigen“ und halte im Freisprechmodus zum Zeichnen die Umschalttaste gedrückt. Hex hält temporäre Aufnahmen nur im Arbeitsspeicher.", "Mantén pulsadas Fn + Option para hablar y dibujar recuadros. Usa el botón flotante Cancelar para detenerte. O pulsa Fn + Option, elige Mostrar a Slippy y mantén pulsada Mayús para dibujar en modo manos libres. Hex guarda las capturas temporales solo en la memoria RAM.", "Утримуйте Fn + Option, щоб говорити й малювати рамки. Щоб зупинити запис, натисніть рухому кнопку «Скасувати». Або натисніть Fn + Option, виберіть «Показати Slippy» й утримуйте Shift для малювання в режимі вільних рук. Hex зберігає тимчасові записи лише в оперативній пам’яті."]),
+    ("Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only.", ["Przytrzymaj Fn + Option, aby mówić i rysować ramki. Zatrzymaj nagranie ruchomym przyciskiem Anuluj. Możesz też nacisnąć Fn + Option i przytrzymać Shift, aby rysować w trybie głośnomówiącym. Hex przechowuje tymczasowe nagrania tylko w pamięci RAM.", "按住 Fn + Option 说话并画框。点击浮动的“取消”按钮即可停止。也可以轻按 Fn + Option，然后按住 Shift 在免提模式下绘制。Hex 仅在内存中保留临时录制内容。", "Fn + Option を押しながら話して枠を描きます。フローティングのキャンセルボタンで停止できます。または Fn + Option を短く押し、ハンズフリーで話しながら Shift を押して描けます。Hex は一時的な記録をメモリ内にのみ保持します。", "Halte Fn + Option zum Sprechen und Zeichnen von Rahmen gedrückt. Zum Stoppen nutze die schwebende Taste „Abbrechen“. Oder tippe auf Fn + Option und halte im Freisprechmodus zum Zeichnen die Umschalttaste gedrückt. Hex hält temporäre Aufnahmen nur im Arbeitsspeicher.", "Mantén pulsadas Fn + Option para hablar y dibujar recuadros. Usa el botón flotante Cancelar para detenerte. O pulsa Fn + Option y mantén pulsada Mayús para dibujar en modo manos libres. Hex guarda las capturas temporales solo en la memoria RAM.", "Утримуйте Fn + Option, щоб говорити й малювати рамки. Щоб зупинити запис, натисніть рухому кнопку «Скасувати». Або натисніть Fn + Option й утримуйте Shift для малювання в режимі вільних рук. Hex зберігає тимчасові записи лише в оперативній пам’яті."]),
     ("Slippy", ["Slippy", "Slippy", "Slippy", "Slippy", "Slippy", "Slippy"]),
     ("Send to Slippy", ["Wyślij do Slippy", "发送到 Slippy", "Slippy に送信", "An Slippy senden", "Enviar a Slippy", "Надіслати в Slippy"]),
     ("Sent to Slippy", ["Wysłano do Slippy", "已发送到 Slippy", "Slippy に送信しました", "An Slippy gesendet", "Enviado a Slippy", "Надіслано в Slippy"]),

@@ -11,8 +11,9 @@ unsafe extern "C" {
     fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> i32;
 }
 
+#[derive(Default)]
 pub(crate) struct Reading {
-    pub secure: Option<SecureMask>,
+    pub secure: Vec<[f64; 4]>,
     pub web: Option<([f64; 4], String)>,
     pub target: Option<(String, String)>,
 }
@@ -42,74 +43,31 @@ impl Budget {
         let [w, h] = self.pair(el, c"AXSize", 2)?;
         (w > 0. && h > 0. && [x, y, w, h].into_iter().all(f64::is_finite)).then_some([x, y, w, h])
     }
-    fn secure(&self, el: &CfObject, role: &str) -> Option<bool> {
-        self.check(el)?;
-        secure_role(role, || copy_string(el, c"AXSubrole"))
-    }
-}
-
-fn secure_role(role: &str, subrole: impl FnOnce() -> Option<String>) -> Option<bool> {
-    match role {
-        "AXSecureTextField" => Some(true),
-        "AXTextField" | "AXTextArea" | "AXComboBox" => {
-            Some(subrole().filter(|value| !value.is_empty())? == "AXSecureTextField")
+    fn secure(&self, el: &CfObject, role: &str, reading: &mut Reading) -> bool {
+        if !secure_role(role, || {
+            self.check(el)?;
+            copy_string(el, c"AXSubrole")
+        }) {
+            return false;
         }
-        _ => Some(false),
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct SecureMask(pub Vec<[f64; 4]>);
-
-#[derive(Debug)]
-pub(crate) struct IncompleteScan;
-
-type Scan = Result<SecureMask, IncompleteScan>;
-
-impl SecureMask {
-    pub fn confirmed_by(&self, fresh: Scan) -> bool {
-        fresh.as_ref().is_ok_and(|mask| mask == self)
-    }
-}
-
-fn scan_window(budget: &Budget, hit: &CfObject) -> Scan {
-    budget.check(hit).ok_or(IncompleteScan)?;
-    let window = copy_element(hit, c"AXWindow").ok_or(IncompleteScan)?;
-    let mut queue = VecDeque::from([window]);
-    let mut left = 512usize;
-    let mut fields = Vec::new();
-    while let Some(el) = queue.pop_front() {
-        budget.check(&el).ok_or(IncompleteScan)?;
-        let role = copy_string(&el, c"AXRole").ok_or(IncompleteScan)?;
-        if budget.secure(&el, &role).ok_or(IncompleteScan)? {
-            fields.push(budget.rect(&el).ok_or(IncompleteScan)?);
-        } else if !matches!(
-            role.as_str(),
-            "AXStaticText" | "AXImage" | "AXButton" | "AXLink" | "AXTextField" | "AXTextArea"
-        ) {
-            budget.check(&el).ok_or(IncompleteScan)?;
-            let children = element_items(&el, c"AXChildren", left + 1).ok_or(IncompleteScan)?;
-            for child in children {
-                left = left.checked_sub(1).ok_or(IncompleteScan)?;
-                queue.push_back(child.ok_or(IncompleteScan)?);
-            }
+        reading.target = None;
+        if let Some(rect) = self.rect(el)
+            && !reading.secure.contains(&rect)
+        {
+            reading.secure.push(rect);
         }
+        true
     }
-    if Instant::now() >= budget.0 {
-        return Err(IncompleteScan);
-    }
-    Ok(SecureMask(fields))
 }
 
-pub(crate) fn scan(pid: i32, point: [f32; 2]) -> Scan {
-    let budget = Budget(Instant::now() + Duration::from_millis(80));
-    let hit = hit_test(&budget, pid, point).ok_or(IncompleteScan)?;
-    scan_window(&budget, &hit)
+fn secure_role(role: &str, subrole: impl FnOnce() -> Option<String>) -> bool {
+    role == "AXSecureTextField"
+        || (matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox")
+            && subrole().as_deref() == Some("AXSecureTextField"))
 }
 
-fn hit_test(budget: &Budget, pid: i32, point: [f32; 2]) -> Option<CfObject> {
-    let app = foreign_application(pid)?;
-    budget.check(&app)?;
+fn hit_test(budget: &Budget, app: &CfObject, pid: i32, point: [f32; 2]) -> Option<CfObject> {
+    budget.check(app)?;
     let mut hit = ptr::null();
     // SAFETY: the application is retained and the out-pointer receives a +1 element.
     if unsafe { AXUIElementCopyElementAtPosition(app.0, point[0], point[1], &mut hit) } != 0 {
@@ -123,53 +81,55 @@ fn hit_test(budget: &Budget, pid: i32, point: [f32; 2]) -> Option<CfObject> {
     Some(cur)
 }
 
-pub(crate) fn read(pid: i32, point: [f32; 2], for_frame: bool) -> Option<Reading> {
-    let budget = Budget(Instant::now() + Duration::from_millis(80));
-    let mut cur = hit_test(&budget, pid, point)?;
-    let mut reading = Reading {
-        secure: if for_frame {
-            Some(scan_window(&budget, &cur).ok()?)
-        } else {
-            None
-        },
-        web: None,
-        target: None,
+pub(crate) fn read(pid: i32, point: [f32; 2]) -> Reading {
+    let mut reading = Reading::default();
+    if pid <= 0 {
+        return reading;
+    }
+    let budget = Budget(Instant::now() + Duration::from_millis(60));
+    let Some(app) = foreign_application(pid) else {
+        return reading;
     };
+    let mut hit = hit_test(&budget, &app, pid, point);
+    let mut sensitive = false;
+    if budget.check(&app).is_some()
+        && let Some(focus) = copy_element(&app, c"AXFocusedUIElement")
+        && budget.check(&focus).is_some()
+        && let Some(role) = copy_string(&focus, c"AXRole")
+    {
+        sensitive = budget.secure(&focus, &role, &mut reading);
+    }
     for depth in 0..40 {
-        budget.check(&cur)?;
-        let role = copy_string(&cur, c"AXRole")?;
-        if budget.secure(&cur, &role)? {
-            if let Some(mask) = &reading.secure
-                && !mask.0.contains(&budget.rect(&cur)?)
-            {
-                return None;
-            }
-            reading.target = None;
+        let Some(cur) = hit else { break };
+        if budget.check(&cur).is_none() {
             break;
         }
-        if depth == 0 {
-            budget.check(&cur)?;
+        let role = copy_string(&cur, c"AXRole").unwrap_or_default();
+        sensitive |= budget.secure(&cur, &role, &mut reading);
+        if depth == 0 && !sensitive && !role.is_empty() && budget.check(&cur).is_some() {
             let label = copy_string(&cur, c"AXTitle")
-                .or_else(|| copy_string(&cur, c"AXDescription"))
+                .or_else(|| {
+                    budget.check(&cur)?;
+                    copy_string(&cur, c"AXDescription")
+                })
                 .unwrap_or_default();
             reading.target = Some((role.clone(), label));
         }
         if role == "AXWebArea" {
-            let rect = budget.rect(&cur)?;
-            budget.check(&cur)?;
-            reading.web = copy_url(&cur, c"AXURL").map(|url| (rect, url));
+            if !sensitive
+                && let Some(rect) = budget.rect(&cur)
+                && budget.check(&cur).is_some()
+            {
+                reading.web = copy_url(&cur, c"AXURL").map(|url| (rect, url));
+            }
             break;
         }
-        if role == "AXWindow" {
+        if role == "AXWindow" || budget.check(&cur).is_none() {
             break;
         }
-        budget.check(&cur)?;
-        let Some(parent) = copy_element(&cur, c"AXParent") else {
-            break;
-        };
-        cur = parent;
+        hit = copy_element(&cur, c"AXParent");
     }
-    (Instant::now() < budget.0).then_some(reading)
+    reading
 }
 
 #[cfg(test)]
@@ -177,22 +137,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unreadable_subroles_and_incomplete_scans_never_authorize_a_frame() {
+    fn secure_roles_do_not_require_subrole_support() {
+        assert!(secure_role("AXSecureTextField", || unreachable!()));
         for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
-            assert_eq!(secure_role(role, || None), None);
-            assert_eq!(
-                secure_role(role, || Some("AXSecureTextField".into())),
-                Some(true)
-            );
+            assert!(!secure_role(role, || None));
+            assert!(!secure_role(role, || Some(String::new())));
+            assert!(secure_role(role, || Some("AXSecureTextField".into())));
         }
-        assert!(!SecureMask(vec![]).confirmed_by(Err(IncompleteScan)));
-        assert!(SecureMask(vec![]).confirmed_by(Ok(SecureMask(vec![]))));
+        assert!(!secure_role("AXButton", || unreachable!()));
     }
 
     #[test]
-    fn scrolled_or_new_fields_invalidate_the_pre_capture_mask() {
-        let before = SecureMask(vec![[10., 90., 120., 24.]]);
-        assert!(!before.confirmed_by(Ok(SecureMask(vec![[10., 40., 120., 24.]]))));
-        assert!(!SecureMask(vec![]).confirmed_by(Ok(before)));
+    fn unmapped_surface_has_no_ax_metadata() {
+        let reading = read(0, [0., 0.]);
+        assert!(reading.target.is_none() && reading.web.is_none() && reading.secure.is_empty());
     }
 }

@@ -2,7 +2,6 @@ use super::{
     probe::{self, Job, Ready, Scene},
     *,
 };
-use crate::accessibility::visual::SecureMask;
 use crate::slippy::{
     evidence::Page,
     visual_pack::{Detail, Phrase, View},
@@ -49,18 +48,8 @@ impl Geometry {
             h: (b.ceil() as u32).saturating_sub(t as u32),
         }
     }
-    fn masks(self, scene: &Scene, secure: &[[f64; 4]]) -> Vec<Rect> {
-        let [x, y, w, h] = scene.bounds;
-        let [l, t, width, height] = self.bounds;
-        let mut masks = vec![
-            [l, t, x - l, height],
-            [x + w, t, l + width - x - w, height],
-            [l, t, width, y - t],
-            [l, y + h, width, t + height - y - h],
-        ];
-        masks.extend(&scene.covered);
-        masks.extend(secure);
-        masks.into_iter().map(|r| self.mask(r)).collect()
+    fn masks(self, secure: &[[f64; 4]]) -> Vec<Rect> {
+        secure.iter().map(|&r| self.mask(r)).collect()
     }
 }
 
@@ -74,7 +63,7 @@ struct RegionRegistry {
 struct Record {
     id: ViewId,
     start: u64,
-    scene: Option<Scene>,
+    scene: Scene,
     page: Option<Page>,
     slot: Option<(Slot, u64)>,
     marked: bool,
@@ -90,6 +79,8 @@ pub(super) struct ViewTracker {
     pub private: bool,
     pub omitted_private: bool,
     dirty: Option<Slot>,
+    armed: bool,
+    secure: Vec<[f64; 4]>,
 }
 
 impl ViewTracker {
@@ -104,6 +95,8 @@ impl ViewTracker {
             private: false,
             omitted_private: false,
             dirty: None,
+            armed: mode == Mode::Walk,
+            secure: vec![],
         }
     }
     pub fn escalate(&mut self) {
@@ -117,19 +110,31 @@ impl ViewTracker {
             .count()
             + self.registry.missed
     }
+    pub fn activate(&mut self) {
+        self.armed = false;
+        self.omitted_private = self.private;
+    }
+    pub fn needs_frame(&self) -> bool {
+        !self.private && self.records.last().is_none_or(|r| r.slot.is_none())
+    }
     pub fn change(&mut self, at: u64, scene: Option<Scene>) {
+        let scene = scene.unwrap_or_else(|| Scene::screen(self.geometry.bounds));
         if self.records.last().is_some_and(|v| v.scene == scene) {
             return;
         }
         self.boundary(at, scene);
     }
-    fn boundary(&mut self, at: u64, scene: Option<Scene>) {
+    fn boundary(&mut self, at: u64, scene: Scene) {
+        if self.armed {
+            self.records.clear();
+        }
+        self.secure.clear();
         self.generation += 1;
-        self.private = scene.as_ref().is_some_and(Scene::private);
+        self.private = scene.private();
         self.omitted_private |= self.private;
         self.records.push(Record {
             id: ViewId(self.records.len() as u16 + 1),
-            start: at,
+            start: if self.armed { 0 } else { at },
             scene,
             page: None,
             slot: None,
@@ -139,12 +144,8 @@ impl ViewTracker {
     }
     pub fn job(&self, point: [f32; 2], target: Option<Pin>, speculative: bool) -> Option<Job> {
         let v = self.records.last()?;
-        let scene = v.scene.as_ref()?;
-        if self.private
-            || !probe::contains(scene.bounds, point)
-            || !probe::contains(self.geometry.bounds, point)
-            || scene.covered.iter().any(|r| probe::contains(*r, point))
-        {
+        let scene = &v.scene;
+        if self.private || !probe::contains(self.geometry.bounds, point) {
             return None;
         }
         Some(Job {
@@ -157,55 +158,82 @@ impl ViewTracker {
         })
     }
 
-    pub fn accept(&mut self, ready: Ready, at: u64) -> Option<(Job, SecureMask)> {
-        let v = self.records.last_mut()?;
+    pub fn accept(&mut self, ready: Ready, at: u64) -> bool {
+        let Some(v) = self.records.last_mut() else {
+            return false;
+        };
         if ready.job.scene_gen != self.generation
             || ready.job.view != v.id
             || self.private
-            || v.scene.as_ref() != Some(&ready.job.scene)
+            || v.scene != ready.job.scene
         {
-            return None;
+            return false;
         }
         if ready.changed {
             let scene = v.scene.clone();
             self.boundary(at, scene);
-            return None;
+            return false;
+        }
+        for rect in ready.secure {
+            if self.secure.len() < 64 && !self.secure.contains(&rect) {
+                self.secure.push(rect);
+            }
         }
         if ready.page.is_some() {
             v.page = ready.page;
         }
-        if let Some(pin) = ready.job.target {
-            if let Some(detail) = self.registry.details.get_mut(&pin) {
-                detail.element = ready.element;
-            }
-            return None;
+        if let Some(pin) = ready.job.target
+            && let Some(detail) = self.registry.details.get_mut(&pin)
+        {
+            detail.element = ready.element;
         }
-        Some((ready.job, ready.secure?))
+        true
     }
 
-    pub fn sample(&mut self, source: &mut impl FrameSource, t: u64, secure: &[[f64; 4]]) -> bool {
-        let Some(v) = self.records.last_mut() else {
+    pub fn sample(&mut self, source: &mut impl FrameSource, t: u64) -> bool {
+        if self.records.is_empty() {
+            self.change(t, None);
+        }
+        if self.private {
             return false;
-        };
-        let Some(scene) = v.scene.as_ref().filter(|s| !s.private()) else {
-            return false;
-        };
-        let masks = self.geometry.masks(scene, secure);
+        }
+        let v = self.records.last_mut().unwrap();
+        let masks = self.geometry.masks(&self.secure);
+        let t = if self.armed { 0 } else { t };
         let Ok(slot) = self.ring.sample(source, v.id, t, &masks) else {
+            tracing::warn!(target: "hex::slippy", "Still unavailable, will retry");
             return false;
         };
-        if v.slot
+        if self.armed {
+            self.ring.retain_preview(slot);
+        } else if v
+            .slot
             .is_some_and(|(old, _)| self.ring.changed_since(old, 0.08))
         {
             let scene = v.scene.clone();
             self.boundary(t, scene);
-        } else if !v.marked {
+            let next = self.records.last_mut().unwrap();
+            self.ring.start_view(slot, next.id);
+            next.slot = Some((slot, t));
+            return true;
+        }
+        if !v.marked {
             v.slot = Some((slot, t));
         }
         true
     }
 
-    pub fn mark(&mut self, pin: Pin, start: u64, end: u64, shape: Shape) -> Option<Job> {
+    pub fn mark(
+        &mut self,
+        source: &mut impl FrameSource,
+        pin: Pin,
+        start: u64,
+        end: u64,
+        shape: Shape,
+    ) -> Option<Job> {
+        if self.needs_frame() {
+            self.sample(source, end);
+        }
         let (anchor, region) = match shape {
             Shape::Box(a, b) => {
                 let [x, y] = self.geometry.pixel(a);
@@ -274,7 +302,7 @@ impl ViewTracker {
         let job = self.job(anchor, Some(pin), rank == Rank::Motion)?;
         let v = self.records.last_mut()?;
         let (slot, t) = v.slot?;
-        if end < t || start < v.start && v.id.0 > 1 {
+        if rank != Rank::Mark && (end < t || start < v.start && v.id.0 > 1) {
             return None;
         }
         self.ring.mark(slot, RegionStamp { pin, region }).ok()?;
@@ -378,7 +406,7 @@ impl ViewTracker {
         let last_safe = self.records.iter().rposition(|r| r.slot.is_some());
         for (i, v) in self.records.into_iter().enumerate() {
             timeline.push((v.start, v.id));
-            if !v.marked && Some(i) != last_safe {
+            if !v.marked && i != 0 && Some(i) != last_safe {
                 continue;
             }
             let Some((slot, t)) = v.slot else { continue };
@@ -396,7 +424,7 @@ impl ViewTracker {
                 .collect();
             views.push(View {
                 frame,
-                app: v.scene.unwrap().app,
+                app: v.scene.app,
                 page: v.page,
                 details,
             });

@@ -139,6 +139,7 @@ pub(crate) struct HudGestureMachine {
     pub(super) buttons: ButtonLedger,
     armed_serial: u64,
     pub(super) capture_enabled: bool,
+    pub(super) composer_focused: bool,
     option_down: bool,
     fn_down: bool,
     shift_down: bool,
@@ -160,7 +161,11 @@ impl HudGestureMachine {
         let revoke = self.phase.live()
             || self.job != SettledJob::None
             || self.visibility == HudVisibility::Peeking;
-        self.cancel_pending();
+        if self.phase.live() {
+            self.hide();
+        } else {
+            self.cancel_pending();
+        }
         self.owned_chord = false;
         self.job = SettledJob::None;
         revoke
@@ -250,19 +255,6 @@ impl HudGestureMachine {
         }
     }
 
-    pub(super) fn walkthrough(&mut self) -> Option<HudAction> {
-        if !self.capture_enabled
-            || self.visibility != HudVisibility::Interactive
-            || !matches!(self.job, SettledJob::None | SettledJob::Grace)
-        {
-            return None;
-        }
-        self.hide();
-        self.job = SettledJob::None;
-        self.phase = InputPhase::Walk(self.resting_pen());
-        Some(HudAction::Begin(self.phase))
-    }
-
     fn change(&mut self, phase: InputPhase, at: CaptureInstant) -> Option<HudAction> {
         if self.phase == phase {
             return None;
@@ -275,11 +267,15 @@ impl HudGestureMachine {
         if !self.phase.live() || (!cancel && self.phase == InputPhase::Unlocking) {
             return None;
         }
+        if matches!(self.phase, InputPhase::Walk(_)) {
+            self.visibility = HudVisibility::Hidden;
+        }
         self.settle(SettledJob::Sealing);
         Some(HudAction::Stop { at, cancel })
     }
 
     pub(super) fn settle(&mut self, job: SettledJob) {
+        self.composer_focused = false;
         if self.phase.live() {
             self.phase = InputPhase::Idle;
             self.until_release = self.option_down || self.fn_down;
@@ -376,10 +372,18 @@ impl HudGestureMachine {
                     InputPhase::Hold if rising => self.change(InputPhase::Unlocking, at),
                     InputPhase::Hold => None,
                     InputPhase::Unlocking => self.tick(at),
+                    InputPhase::Walk(_) if was_chord && !chord && !self.until_release => {
+                        self.hide();
+                        Some(HudAction::Revoke)
+                    }
                     InputPhase::Walk(ink) => {
                         let next = if !shift_down {
                             InkState::Off
-                        } else if !neutral || other_mods || (rising && self.buttons.held != 0) {
+                        } else if self.composer_focused
+                            || !neutral
+                            || other_mods
+                            || (rising && self.buttons.held != 0)
+                        {
                             InkState::UntilShiftUp
                         } else if rising {
                             self.armed_serial = self.buttons.serial;
@@ -407,7 +411,15 @@ impl HudGestureMachine {
                                 None
                             } else {
                                 self.visibility = HudVisibility::Interactive;
-                                Some(HudAction::ShowInteractive)
+                                if self.capture_enabled
+                                    && matches!(self.job, SettledJob::None | SettledJob::Grace)
+                                {
+                                    self.job = SettledJob::None;
+                                    self.phase = InputPhase::Walk(self.resting_pen());
+                                    Some(HudAction::Begin(self.phase))
+                                } else {
+                                    Some(HudAction::ShowInteractive)
+                                }
                             }
                         } else {
                             None
@@ -457,6 +469,7 @@ impl HudGestureMachine {
     pub(super) fn hide(&mut self) {
         self.cancel_pending();
         self.visibility = HudVisibility::Hidden;
+        self.composer_focused = false;
     }
 }
 
@@ -882,9 +895,30 @@ mod capture_tests {
     }
     fn walking() -> HudGestureMachine {
         let mut m = pending(true);
-        m.event(flags(10, false, false, false));
-        assert_eq!(m.walkthrough(), Some(HudAction::Begin(Walk(Off))));
+        assert_eq!(
+            m.event(flags(10, false, false, false)).1,
+            Some(HudAction::Begin(Walk(Off)))
+        );
+        assert_eq!(m.mode(), HudMode::Interactive);
         m
+    }
+
+    #[test]
+    fn tap_opens_passthrough_walk_and_second_tap_discards() {
+        let mut m = walking();
+        assert!(!m.phase.shield());
+        m.composer_focused = true;
+        m.event(flags(20, false, false, true));
+        assert_eq!(m.tick(t(320)), None);
+        assert_eq!(m.phase, Walk(UntilShiftUp));
+        m.event(flags(330, false, false, false));
+        m.event(flags(340, true, true, false));
+        assert_eq!(
+            m.event(flags(350, true, false, false)).1,
+            Some(HudAction::Revoke)
+        );
+        assert_eq!(m.mode(), HudMode::Hidden);
+        assert_eq!(m.phase, Idle);
     }
 
     #[test]
@@ -898,7 +932,7 @@ mod capture_tests {
                 assert_eq!(
                     m.event(release()).1,
                     Some(if early {
-                        HudAction::ShowInteractive
+                        HudAction::Begin(Walk(Off))
                     } else {
                         HudAction::Stop {
                             at: t(ms),
@@ -912,10 +946,10 @@ mod capture_tests {
                 let mut late = pending(first);
                 assert_eq!(
                     late.event(release()).1,
-                    early.then_some(HudAction::ShowInteractive)
+                    early.then_some(HudAction::Begin(Walk(Off)))
                 );
                 assert_eq!(late.tick(t(999)), None);
-                assert!(!late.phase.live());
+                assert_eq!(late.phase.live(), early);
             }
         }
     }
@@ -1069,7 +1103,6 @@ mod capture_tests {
             machine.tick(t(280));
             assert_eq!(machine.job, job);
             assert!(!machine.phase.live());
-            assert_eq!(machine.walkthrough(), None);
         }
     }
 }

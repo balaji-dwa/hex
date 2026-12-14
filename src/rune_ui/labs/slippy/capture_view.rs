@@ -6,7 +6,7 @@ use super::{
     hud_view::HudState,
 };
 use crate::desktop::i18n::{tr, tr_fill};
-use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, capsule_confirm, status_dot};
+use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
 use rune::{Anim, El, LineCap, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -49,13 +49,12 @@ fn banner() -> El {
 pub(super) fn button<S: 'static>(p: Paint, control: Control, state: HudState<S>) -> El {
     let (key, copy, label) = match control {
         Control::Cancel => ("capture-cancel", tr("Cancel"), tr("Cancel capture")),
-        Control::Show => ("capture-show", tr("Show Slippy"), tr("Show Slippy")),
         Control::Undo => ("capture-undo", tr("Undo"), tr("Undo cancel")),
         Control::Send => ("capture-send", tr("Send"), tr("Send to Slippy")),
         Control::Retry => ("capture-retry", tr("Retry"), tr("Retry")),
         Control::Discard => ("capture-discard", tr("Discard"), tr("Discard")),
         Control::Open => ("capture-open", tr("Open"), tr("Open Slippy chat")),
-        _ => unreachable!("confirmation and chip use their own controls"),
+        _ => unreachable!("chip use their own controls"),
     };
     let primary = matches!(control, Control::Send | Control::Retry);
     let button = Button::new(copy)
@@ -135,7 +134,7 @@ fn mark(p: Paint, m: &Mark, view: u64) -> El {
                 false,
                 CAPTURE.stroke * 2.,
                 LineCap::Round,
-                warning,
+                crate::rune_ui::capture_capsule::ink::ink_red(),
             );
             layer.child(canvas(path).w_full().h_full().inert())
         }
@@ -165,13 +164,17 @@ fn recording<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
     let last_seconds = !c.remaining.is_zero() && c.remaining.as_secs_f32() <= 5.;
     let info = banner()
         .key("recording")
-        .child(status_dot(p.danger()).a11y_hidden())
+        .child(status_dot(if c.ready { p.success() } else { p.danger() }).a11y_hidden())
         .child(
-            text(format!("{:02}:{:02}", seconds / 60, seconds % 60))
-                .font(p.clock())
-                .color(p.muted()),
+            text(if c.ready {
+                tr("Ready").to_owned()
+            } else {
+                format!("{:02}:{:02}", seconds / 60, seconds % 60)
+            })
+            .font(p.clock())
+            .color(p.muted()),
         )
-        .child(meter(p, c.level))
+        .children((!c.ready).then(|| meter(p, c.level)))
         .child(
             text(tr_fill("Marks {}", &count.to_string()))
                 .font(p.tabular(p.meta()))
@@ -274,20 +277,6 @@ fn stopped<S: 'static>(p: Paint, c: &Capture, state: HudState<S>) -> El {
         banner()
             .child(label(tr(hint)))
             .children((hint == "Sent to Slippy").then(|| button(p, Control::Open, state)))
-    } else if c.confirm {
-        capsule_confirm(
-            p,
-            tr("Discard recording?"),
-            tr("This removes the visual context and speech."),
-            false,
-            false,
-            (tr("Keep"), move |s: &mut S, tx| {
-                state(s).control(Control::Keep, tx)
-            }),
-            (tr("Discard"), move |s: &mut S, tx| {
-                state(s).control(Control::Confirm, tx)
-            }),
-        )
     } else {
         match c.job {
             SettledJob::Grace => banner()
@@ -350,15 +339,19 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) ->
                 .on_drag(move |s: &mut S, d: &mut rune::Drag, _| state(s).capture.drag(d)),
         );
     }
-    let line = row()
-        .w_full()
-        .justify_end()
-        .pr(MODAL.margin + hud.insets.right)
-        .child(if c.phase.live() {
-            recording(p, c, state)
-        } else {
-            stopped(p, c, state)
-        });
+    let line = if c.phase == InputPhase::Hold {
+        row()
+            .w_full()
+            .justify_end()
+            .pr(MODAL.margin + hud.insets.right)
+    } else {
+        row().w_full().justify_center()
+    };
+    let line = line.child(if c.phase.live() {
+        recording(p, c, state)
+    } else {
+        stopped(p, c, state)
+    });
     if c.phase == InputPhase::Hold {
         root = root.justify_center();
     } else {

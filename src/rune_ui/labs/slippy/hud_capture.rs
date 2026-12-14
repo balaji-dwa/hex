@@ -19,6 +19,7 @@ pub(in crate::rune_ui::labs::slippy) struct Mark {
     pub pin: Pin,
     pub shape: Shape,
     pub at: CaptureInstant,
+    pub ended_at: Option<Instant>,
     pub generation: u64,
 }
 
@@ -82,14 +83,11 @@ impl Drop for Context {
 
 #[derive(Clone, Copy)]
 pub(in crate::rune_ui::labs::slippy) enum Control {
-    Show,
     Cancel,
     Send,
     Undo,
     Retry,
     Discard,
-    Keep,
-    Confirm,
     Remove,
     Open,
 }
@@ -101,6 +99,10 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub job: SettledJob,
     pub display: Option<hud_insets::DisplayMetrics>,
     pub ribbon: std::cell::Cell<Option<[f32; 4]>>,
+    pub chat: std::cell::Cell<Option<[f32; 4]>>,
+    pub pointer: Option<[f32; 2]>,
+    pub ready: bool,
+    pub sending_note: bool,
     pub elapsed: Duration,
     pub remaining: Duration,
     pub level: f32,
@@ -108,7 +110,6 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub active: Option<Mark>,
     pub view: u64,
     pub private: bool,
-    pub confirm: bool,
     pub can_send: bool,
     pub detail: String,
     pub hint: Option<(&'static str, Instant)>,
@@ -136,6 +137,12 @@ impl Capture {
         &mut self,
         note: &str,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
+        self.try_submit_note(note).inspect_err(|_| {
+            tracing::warn!(target: "hex::slippy", "Cannot submit visual note");
+        })
+    }
+
+    fn try_submit_note(&mut self, note: &str) -> Result<Receiver<Result<Task, Error>>, Error> {
         let handle = slippy::handle()?;
         if !self.valid() || self.epoch != handle.visual_epoch() {
             return Err(Error::Unavailable);
@@ -150,7 +157,8 @@ impl Capture {
     }
 
     fn commit(&mut self, at: CaptureInstant) {
-        let Some(mark) = self.active.take() else {
+        self.pointer = None;
+        let Some(mut mark) = self.active.take() else {
             return;
         };
         if let Some(handle) = &self.handle {
@@ -162,8 +170,12 @@ impl Capture {
                 }
             };
             if !handle.commit_mark(mark.pin, mark.at.min(at), at, shape) {
+                tracing::warn!(target: "hex::slippy", "Unable to enqueue capture mark");
                 return;
             }
+        }
+        if matches!(mark.shape, Shape::Ink(_)) {
+            mark.ended_at = Some(Instant::now());
         }
         self.marks.push(mark);
     }
@@ -182,6 +194,7 @@ impl Capture {
                 pin: Pin(self.marks.len() as u16 + 1),
                 shape: Shape::Box(point, point),
                 at,
+                ended_at: None,
                 generation: self.view,
             });
         }
@@ -210,16 +223,24 @@ impl Capture {
         };
         let [x, y, w, h] = display.frame.map(|p| p as f32);
         for mut sample in input::samples(through) {
+            if sample.event == Event::Typing && gesture(|m| m.composer_focused) {
+                continue;
+            }
             let point = [sample.point[0] - x, sample.point[1] - y];
-            let on_bar = self.ribbon.get().is_some_and(|[x, y, w, h]| {
-                (x..x + w).contains(&point[0]) && (y..y + h).contains(&point[1])
-            });
-            if on_bar || !(0.0..w).contains(&point[0]) || !(0.0..h).contains(&point[1]) {
+            let on_hud = [self.ribbon.get(), self.chat.get()]
+                .into_iter()
+                .flatten()
+                .any(|[x, y, w, h]| {
+                    (x..x + w).contains(&point[0]) && (y..y + h).contains(&point[1])
+                });
+            if on_hud || !(0.0..w).contains(&point[0]) || !(0.0..h).contains(&point[1]) {
+                self.pointer = None;
                 continue;
             }
             if self.phase == InputPhase::Walk(InkState::Down)
                 && matches!(sample.event, Event::Move | Event::Drag)
             {
+                self.pointer = Some(point);
                 if self.marks.len() >= visual::MAX_MARKS {
                     continue;
                 }
@@ -227,6 +248,7 @@ impl Capture {
                     pin: Pin(self.marks.len() as u16 + 1),
                     shape: Shape::Ink(Vec::new()),
                     at: sample.at,
+                    ended_at: None,
                     generation: self.view,
                 });
                 if let Shape::Ink(path) = &mut mark.shape
@@ -265,16 +287,28 @@ impl SlippyHud {
                 self.capture.commit(at);
                 if phase == InputPhase::Unlocking
                     && let Some(h) = &self.capture.handle
+                    && !h.escalate(at)
                 {
-                    h.escalate(at);
+                    tracing::warn!(target: "hex::slippy", "Cannot escalate capture");
                 }
                 self.capture.phase = phase;
+                if phase == InputPhase::Walk(InkState::Down)
+                    && let Some(display) = self.capture.display
+                    && let Some([x, y]) = scrawl_capture::capture::current_mouse_screen()
+                {
+                    self.capture.pointer =
+                        Some([x - display.frame[0] as f32, y - display.frame[1] as f32]);
+                }
                 if self.capture.handle.is_some() {
                     input::listen(Some(phase));
                 }
                 tx.wake_after(Duration::ZERO);
             }
             HudAction::Stop { at, cancel } => {
+                if cancel && matches!(self.capture.phase, InputPhase::Walk(_)) {
+                    self.finish_capture(None, tx);
+                    return true;
+                }
                 self.capture.drain(at);
                 input::listen(None);
                 self.capture.commit(at);
@@ -283,8 +317,11 @@ impl SlippyHud {
                 if let Some(h) = &self.capture.handle {
                     if cancel {
                         h.cancel(at, Some(Duration::from_secs(3)));
+                    } else if self.capture.sending_note {
+                        h.stop_for_note(at);
                     } else {
                         h.stop_and_send(at);
+                        self.present(HudMode::Capture, tx);
                     }
                 } else {
                     self.finish_capture(None, tx);
@@ -298,8 +335,30 @@ impl SlippyHud {
         true
     }
 
+    // Enter with ink seals a single visual draft first. The ordinary
+    // composer submission owns the note, retries and any delivery errors.
+    pub(super) fn prepare_note(&mut self, tx: &mut Tx) -> bool {
+        if !self.capture.phase.live() {
+            return false;
+        }
+        let at = CaptureInstant::now();
+        self.capture.drain(at);
+        // Only an explicit drawing attaches a running walkthrough to a
+        // typed message. The pill remains the send action for speech alone.
+        if self.capture.marks.is_empty() && self.capture.active.is_none() {
+            self.finish_capture(None, tx);
+            return false;
+        }
+        if let Some(action) = gesture(|m| m.stop(at, false)) {
+            self.capture.sending_note = true;
+            self.apply_action(action, tx);
+        }
+        true
+    }
+
     fn begin_capture(&mut self, phase: InputPhase, tx: &mut Tx) {
         if !input::enabled() || !gesture(|m| m.phase.live()) {
+            tracing::warn!(target: "hex::slippy", "Capture gesture no longer armed");
             self.finish_capture(None, tx);
             return;
         }
@@ -307,14 +366,17 @@ impl SlippyHud {
         self.capture = Capture {
             id: Some(id),
             phase,
+            ready: matches!(phase, InputPhase::Walk(_)),
             enabled: true,
             epoch: visual::account_epoch(),
             generation: crate::dictation::audio::visual::generation(),
             display: hud_insets::display_for_pointer(),
             ..Default::default()
         };
-        self.present(HudMode::Capture, tx);
+        self.present(gesture(|m| m.mode()), tx);
         let Some(overlay) = OVERLAY.get() else {
+            tracing::warn!(target: "hex::slippy", "Capture overlay missing");
+            self.finish_capture(None, tx);
             return;
         };
         if let Some(display) = self.capture.display {
@@ -334,10 +396,12 @@ impl SlippyHud {
                     || (gesture(|m| m.clean_arm())
                         && objc2_app_kit::NSEvent::pressedMouseButtons() == 0));
             if !ready {
+                tracing::warn!(target: "hex::slippy", "Capture indicator not ready");
                 hud.finish_capture(None, tx);
                 return;
             }
             let (Some(display), Some(epoch)) = (hud.capture.display, hud.capture.epoch) else {
+                tracing::warn!(target: "hex::slippy", "Missing capture display or account");
                 hud.finish_capture(Some("Capture unavailable"), tx);
                 return;
             };
@@ -346,7 +410,7 @@ impl SlippyHud {
                 epoch,
                 display_id: display.id,
                 t0: CaptureInstant::now(),
-                entry: if phase == InputPhase::Hold {
+                entry: if !hud.capture.ready {
                     VisualEntry::Hold
                 } else {
                     VisualEntry::Chat
@@ -356,18 +420,22 @@ impl SlippyHud {
             match visual::begin(spec) {
                 Ok(handle) => {
                     input::set_display(display.frame);
+                    if !hud.capture.ready && phase != InputPhase::Hold && !handle.escalate(CaptureInstant::now()) {
+                        tracing::warn!(target: "hex::slippy", "Cannot escalate during capture startup");
+                    }
                     hud.capture.handle = Some(handle);
                     input::listen(Some(phase));
                     tx.wake_after(Duration::ZERO);
                 }
-                Err(e) => hud.finish_capture(
-                    Some(match e {
+                Err(e) => {
+                    tracing::warn!(target: "hex::slippy", reason = ?e, "HUD capture startup failed");
+                    let hint = match e {
                         StartError::AnnotateRecording => "Annotate is recording",
                         StartError::PermissionDenied => "Permissions needed",
                         _ => "Capture unavailable",
-                    }),
-                    tx,
-                ),
+                    };
+                    hud.finish_capture(Some(hint), tx);
+                }
             }
         });
     }
@@ -412,11 +480,8 @@ impl SlippyHud {
         }
         if self.fixture {
             match control {
-                Control::Show => {
-                    self.mode = HudMode::Capture;
-                    self.capture.phase = InputPhase::Walk(InkState::Off);
-                }
-                Control::Cancel => {
+                Control::Cancel | Control::Discard => {
+                    self.capture.job = SettledJob::None;
                     self.mode = HudMode::Hidden;
                     self.capture.phase = InputPhase::Idle;
                 }
@@ -428,16 +493,8 @@ impl SlippyHud {
             }
             return;
         }
-        if matches!(control, Control::Show) {
-            if let Some(action) = gesture(|m| {
-                m.capture_enabled = input::enabled();
-                m.walkthrough()
-            }) {
-                self.apply_action(action, tx);
-            }
-            return;
-        }
         if !self.capture.valid() {
+            tracing::warn!(target: "hex::slippy", "Capture no longer valid");
             self.finish_capture(None, tx);
             return;
         }
@@ -456,10 +513,9 @@ impl SlippyHud {
             Control::Send if self.capture.can_send => h.confirm_paused_send(),
             Control::Undo => h.undo(),
             Control::Retry => h.retry(),
-            Control::Keep => self.capture.confirm = false,
-            Control::Discard => self.capture.confirm = true,
-            Control::Confirm => {
+            Control::Discard => {
                 h.discard_paused();
+                gesture(HudGestureMachine::hide);
                 self.finish_capture(None, tx);
             }
             _ => {}
@@ -481,6 +537,7 @@ impl SlippyHud {
             return changed;
         }
         if !self.capture.valid() {
+            tracing::warn!(target: "hex::slippy", "Capture no longer valid");
             self.finish_capture(None, tx);
             return true;
         }
@@ -489,7 +546,14 @@ impl SlippyHud {
         {
             self.apply_action(action, tx);
         }
-        tx.wake_after(if self.capture.staged.is_some() {
+        let drawing = self.capture.phase == InputPhase::Walk(InkState::Down);
+        let fading = self.capture.marks.iter().any(|m| {
+            m.ended_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(1300))
+        });
+        tx.wake_after(if drawing || fading {
+            Duration::from_micros(16_667)
+        } else if self.capture.staged.is_some() {
             Duration::from_millis(250)
         } else {
             Duration::from_millis(50)
@@ -501,11 +565,13 @@ impl SlippyHud {
             hud_insets::display_by_id(display.id)
                 .is_none_or(|d| d.id != display.id || d.frame != display.frame)
         }) {
+            tracing::warn!(target: "hex::slippy", "Capture display changed");
             self.finish_capture(None, tx);
             return true;
         }
         let snap = handle.snapshot();
         let outcome = handle.take_outcome();
+        self.capture.ready = snap.ready;
         self.capture.elapsed = snap.elapsed;
         self.capture.remaining = snap.remaining;
         self.capture.level = snap.level;
@@ -542,16 +608,26 @@ impl SlippyHud {
                         m.promote();
                     });
                     self.present(HudMode::Interactive, tx);
+                    if std::mem::take(&mut self.capture.sending_note) {
+                        self.send(tx);
+                    }
                 }
                 VisualOutcome::PausedForReview { can_send, speech } => {
+                    tracing::warn!(target: "hex::slippy", can_send, "Visual capture paused for review");
                     self.capture.can_send = can_send;
                     self.capture.detail = speech;
                 }
                 VisualOutcome::Failed {
                     message,
                     retryable_payload: Some(_),
-                } => self.capture.detail = message.into(),
-                VisualOutcome::Failed { message, .. } => self.finish_capture(Some(message), tx),
+                } => {
+                    tracing::warn!(target: "hex::slippy", "Visual submission can be retried");
+                    self.capture.detail = message.into();
+                }
+                VisualOutcome::Failed { message, .. } => {
+                    tracing::warn!(target: "hex::slippy", "Visual submission failed");
+                    self.finish_capture(Some(message), tx);
+                }
                 VisualOutcome::Sent => self.finish_capture(Some("Sent to Slippy"), tx),
                 VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
                     self.finish_capture(None, tx)
@@ -560,6 +636,63 @@ impl SlippyHud {
         }
         true
     }
+}
+
+pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    hud.capture.enabled = true;
+    if scene == "mac-slippy-chat-show" {
+        hud.capture.ready = true;
+        hud.capture.phase = InputPhase::Walk(InkState::Off);
+        return hud;
+    }
+    hud.mode = HudMode::Capture;
+    let c = &mut hud.capture;
+    c.elapsed = Duration::from_secs(12);
+    c.level = 0.86;
+    c.phase = match scene {
+        "mac-slippy-hold" => InputPhase::Hold,
+        "mac-slippy-ribbon" => InputPhase::Walk(InkState::Off),
+        "mac-slippy-inking" => InputPhase::Walk(InkState::Down),
+        "mac-slippy-undo" => {
+            c.job = SettledJob::Grace;
+            c.remaining = Duration::from_millis(2050);
+            return hud;
+        }
+        _ => unreachable!(),
+    };
+    c.view = 1;
+    let mark = |pin, shape, generation| Mark {
+        pin: scrawl_capture::visual::Pin(pin),
+        shape,
+        at: CaptureInstant::ZERO,
+        ended_at: None,
+        generation,
+    };
+    c.marks.push(mark(
+        1,
+        Shape::Box([114., 156.], [356., 244.]),
+        u64::from(c.phase == InputPhase::Hold),
+    ));
+    if c.phase == InputPhase::Hold {
+        c.marks
+            .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
+        c.marks
+            .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
+    } else if c.phase == InputPhase::Walk(InkState::Down) {
+        let path = (0..88)
+            .map(|i| {
+                let angle = i as f32 * 0.08;
+                [
+                    438. + 116. * angle.cos() + i as f32 * 0.22,
+                    342. + 54. * angle.sin() - i as f32 * 0.18,
+                ]
+            })
+            .collect();
+        c.active = Some(mark(2, Shape::Ink(path), 1));
+    }
+    hud
 }
 
 #[cfg(test)]

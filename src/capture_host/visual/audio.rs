@@ -11,6 +11,14 @@ use scrawl_capture::model::TranscriptData;
 
 const RATE: usize = 16_000;
 const MAX: usize = RATE * 120;
+const BLOCK: usize = RATE / 50;
+const IDLE: usize = RATE * 400 / 1000;
+const PRE_ROLL: usize = RATE * 300 / 1000;
+
+fn speech(block: &[f32]) -> bool {
+    let (r, p) = rms(block);
+    r >= 0.008 && p >= 0.018
+}
 
 fn config(mode: Mode) -> RollingConfig {
     let (window, search) = if mode == Mode::Hold { (8, 3) } else { (15, 5) };
@@ -38,6 +46,12 @@ pub(super) struct AudioCollector {
     mask: Mask,
     resampler: Option<(u32, StreamingResampler)>,
     pcm: Vec<f32>,
+    // Absolute 16 kHz sample offsets since the lease opened. Only the
+    // pre-roll precedes onset in the PCM offered to Rolling.
+    base: usize,
+    scanned: usize,
+    first_voice_sample: Option<usize>,
+    onset: Option<usize>,
     rolling: Option<Rolling>,
     offered: usize,
     masked: usize,
@@ -51,7 +65,7 @@ pub(super) struct AudioCollector {
 impl AudioCollector {
     pub fn open(t0: CaptureInstant, mode: Mode) -> Result<Self, StartError> {
         let (tx, rx) = mpsc::sync_channel(128);
-        let mut audio = Self::new(t0, rx);
+        let mut audio = Self::new(t0, rx, mode);
         audio.lease =
             Some(Lease::open(tx, t0, audio.mask.clone()).ok_or(StartError::AnnotateRecording)?);
         audio.rolling =
@@ -59,14 +73,18 @@ impl AudioCollector {
         Ok(audio)
     }
 
-    pub fn new(t0: CaptureInstant, input: mpsc::Receiver<CaptureAudio>) -> Self {
+    pub fn new(t0: CaptureInstant, input: mpsc::Receiver<CaptureAudio>, mode: Mode) -> Self {
         Self {
             t0,
             lease: None,
             input,
             mask: Mask::default(),
             resampler: None,
-            pcm: Vec::with_capacity(MAX),
+            pcm: Vec::with_capacity(IDLE * 2),
+            base: 0,
+            scanned: 0,
+            onset: (mode == Mode::Hold).then_some(0),
+            first_voice_sample: None,
             rolling: None,
             offered: 0,
             masked: 0,
@@ -82,13 +100,59 @@ impl AudioCollector {
             r.widen(config(Mode::Walk));
         }
     }
+    fn absolute(&self, at: CaptureInstant) -> usize {
+        (at.duration_since(self.t0).as_nanos() * RATE as u128 / 1_000_000_000) as usize
+    }
+    fn capacity(&self) -> usize {
+        MAX + self.pre_roll_ms() as usize * 16
+    }
     fn position(&self, at: CaptureInstant) -> usize {
-        (at.duration_since(self.t0).as_nanos() * RATE as u128 / 1_000_000_000).min(MAX as u128)
-            as usize
+        self.absolute(at)
+            .saturating_sub(self.base)
+            .min(self.capacity())
+    }
+    pub fn first_voice_ms(&self) -> Option<u64> {
+        self.first_voice_sample.map(|s| s as u64 / 16)
+    }
+    pub fn onset_ms(&self) -> Option<u64> {
+        self.onset.map(|s| s as u64 / 16)
+    }
+    fn pre_roll_ms(&self) -> u64 {
+        self.onset.unwrap_or(self.base).saturating_sub(self.base) as u64 / 16
+    }
+    fn advance(&mut self, base: usize) {
+        let remove = base.saturating_sub(self.base);
+        if remove == 0 {
+            return;
+        }
+        self.pcm.drain(..remove.min(self.pcm.len()));
+        self.base = base;
+        self.masked = self.masked.saturating_sub(remove);
+        self.scanned = self.scanned.saturating_sub(remove);
+        let trim = remove as u64 / 16;
+        self.gaps.retain_mut(|(a, b)| {
+            *a = a.saturating_sub(trim);
+            *b = b.saturating_sub(trim);
+            *a < *b
+        });
+    }
+    fn activate(&mut self, ms: u64) {
+        if self.onset.is_some() {
+            return;
+        }
+        let onset = ms as usize * 16;
+        let start = onset.saturating_sub(PRE_ROLL);
+        self.advance(start);
+        self.onset = Some(onset);
     }
     fn append(&mut self, data: &[f32]) {
-        self.pcm
-            .extend_from_slice(&data[..data.len().min(MAX - self.pcm.len())]);
+        for chunk in data.chunks(IDLE) {
+            let room = self.capacity().saturating_sub(self.pcm.len());
+            self.pcm.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if self.onset.is_none() && self.pcm.len() > IDLE * 2 {
+                self.offer(0, None);
+            }
+        }
     }
     fn flush(&mut self) {
         if let Some((_, r)) = self.resampler.take() {
@@ -96,6 +160,12 @@ impl AudioCollector {
         }
     }
     fn pad(&mut self, at: CaptureInstant) {
+        if self.onset.is_none() && self.absolute(at) > self.base + IDLE {
+            self.offer(0, None);
+            if self.onset.is_none() {
+                self.advance((self.absolute(at) - IDLE) / BLOCK * BLOCK);
+            }
+        }
         let end = self.position(at);
         if self.pcm.len() < end {
             self.gaps
@@ -105,6 +175,10 @@ impl AudioCollector {
     }
 
     pub fn drain(&mut self) {
+        self.drain_for(None);
+    }
+
+    pub fn drain_for(&mut self, draw_ms: Option<u64>) {
         while let Ok(chunk) = self.input.try_recv() {
             match chunk {
                 CaptureAudio::Gap { through, .. } => {
@@ -138,17 +212,19 @@ impl AudioCollector {
             }
         }
         // Allow an in-flight dictation start to catch up to the audio clock.
-        self.offer(self.pcm.len().saturating_sub(RATE / 4));
+        self.offer(self.pcm.len().saturating_sub(RATE / 4), draw_ms);
     }
 
-    fn offer(&mut self, through: usize) {
+    fn offer(&mut self, through: usize, draw_ms: Option<u64>) {
         let spans = self.mask.spans();
         let previous = self.intervals;
         self.intervals = spans.len();
         self.dictation.clear();
         for (index, (start, end)) in spans.into_iter().enumerate() {
             let a = self.position(start).min(self.pcm.len());
-            let b = end.map_or(MAX, |e| self.position(e)).min(self.pcm.len());
+            let b = end
+                .map_or(self.capacity(), |e| self.position(e))
+                .min(self.pcm.len());
             if a >= b {
                 continue;
             }
@@ -169,6 +245,27 @@ impl AudioCollector {
             self.pcm[a..b].fill(0.);
         }
         self.masked = self.pcm.len();
+        if self.first_voice_sample.is_none() {
+            let mut blocks = self.pcm[self.scanned..].chunks_exact(BLOCK);
+            if let Some(index) = blocks.position(speech) {
+                self.first_voice_sample = Some(self.base + self.scanned + index * BLOCK);
+            }
+            self.scanned = self.pcm.len() / BLOCK * BLOCK;
+        }
+        let through = if self.onset.is_none() {
+            // A slow still may deliver both inputs on one tick. Choose
+            // the earlier clock edge before feeding any PCM to Rolling.
+            let Some(ms) = self.first_voice_ms().into_iter().chain(draw_ms).min() else {
+                let trim = self.pcm.len().saturating_sub(IDLE) / BLOCK * BLOCK;
+                self.advance(self.base + trim);
+                return;
+            };
+            let old = self.base;
+            self.activate(ms);
+            through.saturating_sub(self.base - old)
+        } else {
+            through
+        };
         if through > self.offered {
             if let Some(r) = &mut self.rolling {
                 r.push(&self.pcm[self.offered..through]);
@@ -185,12 +282,21 @@ impl AudioCollector {
         self.flush();
         let end = self.position(cutoff);
         self.pcm.truncate(end);
+        self.scanned = self.scanned.min(end);
         self.gaps.retain_mut(|(a, b)| {
             *b = (*b).min(end as u64 / 16);
             *a < *b
         });
         self.pad(cutoff);
-        self.offer(self.pcm.len());
+        self.offer(self.pcm.len(), None);
+        let offset = self.pre_roll_ms();
+        for spans in [&mut self.gaps, &mut self.dictation] {
+            spans.retain_mut(|(a, b)| {
+                *a = a.saturating_sub(offset);
+                *b = b.saturating_sub(offset);
+                *a < *b
+            });
+        }
     }
 
     pub fn level(&self) -> f32 {
@@ -202,10 +308,7 @@ impl AudioCollector {
             .as_chunks::<320>()
             .0
             .iter()
-            .filter(|&b| {
-                let (r, p) = rms(b);
-                r >= 0.008 && p >= 0.018
-            })
+            .filter(|&b| speech(b))
             .take(10)
             .count()
             == 10
@@ -218,11 +321,21 @@ impl AudioCollector {
         if !self.voiced() {
             return None;
         }
+        let offset = self.pre_roll_ms();
         #[cfg(test)]
-        if self.transcript.is_some() {
-            return self.transcript;
+        let fixture = self.transcript.take();
+        #[cfg(not(test))]
+        let fixture: Option<TranscriptData> = None;
+        let mut transcript = fixture.or_else(|| self.rolling.take()?.finish_pcm(self.pcm.len()))?;
+        for word in &mut transcript.words {
+            word.t0 = word.t0.saturating_sub(offset);
+            word.t1 = word.t1.saturating_sub(offset);
         }
-        self.rolling.take()?.finish_pcm(self.pcm.len())
+        for segment in &mut transcript.segments {
+            segment.t0 = segment.t0.saturating_sub(offset);
+            segment.t1 = segment.t1.saturating_sub(offset);
+        }
+        Some(transcript)
     }
 }
 
@@ -240,7 +353,7 @@ mod tests {
             captured_through: t(ms),
         })
         .unwrap();
-        AudioCollector::new(t(0), rx)
+        AudioCollector::new(t(0), rx, Mode::Hold)
     }
     #[test]
     fn concurrent_dictation_is_silence_on_the_same_clock() {
@@ -266,5 +379,63 @@ mod tests {
         audio.freeze(t(150_000), false);
         assert_eq!(audio.frames(), 120 * 16_000);
         assert_eq!(audio.gaps, [(1000, 120_000)]);
+    }
+
+    #[test]
+    fn idle_chat_retains_only_pre_roll_and_rebases_word_times() {
+        let (tx, rx) = mpsc::channel();
+        let mut audio = AudioCollector::new(t(0), rx, Mode::Walk);
+        for second in 1..=145 {
+            tx.send(CaptureAudio::Samples {
+                samples: vec![0.; RATE],
+                sample_rate: RATE as u32,
+                captured_through: t(second * 1000),
+            })
+            .unwrap();
+            audio.drain();
+            assert_eq!(audio.first_voice_ms(), None);
+            assert_eq!(audio.onset_ms(), None);
+            assert_eq!(audio.offered, 0);
+            assert_eq!(audio.frames(), IDLE);
+        }
+        tx.send(CaptureAudio::Samples {
+            samples: vec![0.1; RATE],
+            sample_rate: RATE as u32,
+            captured_through: t(146_000),
+        })
+        .unwrap();
+        audio.drain();
+        assert_eq!(audio.first_voice_ms(), Some(145_000));
+        assert_eq!(audio.onset_ms(), Some(145_000));
+        audio.freeze(t(146_000), false);
+        assert_eq!(audio.frames(), RATE + PRE_ROLL);
+        assert_eq!(audio.offered, audio.frames());
+        assert!(audio.pcm[..PRE_ROLL].iter().all(|v| *v == 0.));
+        assert_eq!(audio.pcm[PRE_ROLL], 0.1);
+        audio.transcript = Some(TranscriptData {
+            words: vec![scrawl_capture::model::WordTiming {
+                t0: 290,
+                t1: 730,
+                text: "word".into(),
+            }],
+            ..Default::default()
+        });
+        let word = &audio.finish().unwrap().words[0];
+        assert_eq!((word.t0, word.t1), (0, 430));
+    }
+
+    #[test]
+    fn masked_dictation_cannot_arm_chat_and_mark_onset_keeps_the_entire_cap() {
+        let mut audio = pcm(1000);
+        audio.onset = None;
+        audio.mask.interval(t(0), t(1000));
+        audio.drain();
+        assert_eq!(audio.first_voice_ms(), None);
+        assert_eq!(audio.onset_ms(), None);
+        audio.activate(1000);
+        audio.freeze(t(130_000), false);
+        assert_eq!(audio.frames(), MAX + PRE_ROLL);
+        assert_eq!(audio.gaps, [(0, 120_000)]);
+        assert!(audio.dictation.is_empty());
     }
 }

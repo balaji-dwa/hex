@@ -1,5 +1,4 @@
-//! Probe metadata asynchronously. The capture worker verifies the secure
-//! mask again against the still before the frame ring can retain it.
+//! Optional AX and browser metadata. Frame acquisition never waits for this worker.
 use super::*;
 use crate::slippy::{
     BridgeReply, InspectPoint,
@@ -27,6 +26,16 @@ pub(super) fn contains([x, y, w, h]: [f64; 4], [px, py]: [f32; 2]) -> bool {
 }
 
 impl Scene {
+    pub fn screen(bounds: [f64; 4]) -> Self {
+        Self {
+            pid: 0,
+            window: 0,
+            app: "Screen".into(),
+            bundle: String::new(),
+            bounds,
+            covered: vec![],
+        }
+    }
     pub fn private(&self) -> bool {
         scrawl_capture::capture::visual::private_bundle(&self.bundle)
             || matches!(
@@ -42,7 +51,8 @@ impl Scene {
             NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid)?
                 .bundleIdentifier()
                 .map(|id| id.to_string())
-        })?;
+        })
+        .unwrap_or_default();
         Some(Self {
             pid: w.pid,
             window: w.id,
@@ -88,7 +98,7 @@ pub(super) struct Ready {
     pub job: Job,
     pub at: Instant,
     pub finished: CaptureInstant,
-    pub secure: Option<crate::accessibility::visual::SecureMask>,
+    pub secure: Vec<[f64; 4]>,
     pub page: Option<Page>,
     pub element: Option<Element>,
     pub changed: bool,
@@ -217,7 +227,7 @@ struct Queue {
 }
 impl Queue {
     fn push(&mut self, job: Job) {
-        if self.closed || job.scene.private() {
+        if self.closed || job.scene.pid == 0 || job.scene.private() {
             return;
         }
         if let Some(shadow) = self
@@ -273,13 +283,7 @@ impl Probe {
                     if Scene::at(job.point).as_ref() != Some(&job.scene) {
                         continue;
                     }
-                    let Some(ax) = crate::accessibility::visual::read(
-                        job.scene.pid,
-                        job.point,
-                        job.target.is_none(),
-                    ) else {
-                        continue;
-                    };
+                    let ax = crate::accessibility::visual::read(job.scene.pid, job.point);
                     if pending.0.lock().unwrap().closed {
                         break;
                     }

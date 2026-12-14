@@ -1,4 +1,4 @@
-use super::super::{capture_view, hud::Control, hud_gesture::SettledJob};
+use super::super::hud::Control;
 use super::*;
 use crate::rune_ui::controls::{CAPSULE, METRICS};
 
@@ -47,9 +47,9 @@ pub(super) fn composer_tray<S: 'static>(
             .on_press(move |model: &mut S, tx: &mut Tx| state(model).send(tx))
             .build(p.k)
             .key("slippy-hud-send");
-        let field = row()
+        row()
             .key("input-row")
-            .grow(1.)
+            .w_full()
             .shrink()
             .min_w(0.)
             .pl(METRICS.label_gap)
@@ -61,18 +61,7 @@ pub(super) fn composer_tray<S: 'static>(
             .fill(p.k.c.layer_01)
             .border(p.hair, p.k.c.border_base)
             .child(input)
-            .child(send);
-        row()
-            .w_full()
-            .center_y()
-            .gap(METRICS.label_gap)
-            .children(hud.capture.staged.is_none().then(|| {
-                capture_view::button(p, Control::Show, state).disabled(!matches!(
-                    hud.capture.job,
-                    SettledJob::None | SettledJob::Grace
-                ))
-            }))
-            .child(field)
+            .child(send)
     } else {
         chat_input(hud, p, dark, state, input)
     };
