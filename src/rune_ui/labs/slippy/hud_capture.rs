@@ -94,6 +94,7 @@ pub(in crate::rune_ui::labs::slippy) enum Control {
     Discard,
     Remove,
     Open,
+    Record,
 }
 
 pub(super) struct InlineSend {
@@ -532,6 +533,52 @@ impl SlippyHud {
         }
     }
 
+    /// Whether the open chat offers Record: the Lab is on and no take is
+    /// live, settling, staged, or floating into the thread.
+    pub(in crate::rune_ui::labs::slippy) fn can_record(&self) -> bool {
+        let c = &self.capture;
+        self.mode == HudMode::Interactive
+            && (if self.fixture {
+                self.fixture_capture
+            } else {
+                input::enabled()
+            })
+            && !c.phase.live()
+            && !super::super::capture_view::visible(c)
+            && !c.sending_inline()
+            && c.staged.is_none()
+    }
+
+    /// Record in the open chat starts a fresh walkthrough under it, as a
+    /// tap of the chord does. No session exists yet, so it skips `valid`.
+    fn record(&mut self, tx: &mut Tx) {
+        if !self.can_record() || self.sending() {
+            return;
+        }
+        if self.fixture {
+            let c = &mut self.capture;
+            c.phase = InputPhase::Walk(InkState::Off);
+            c.job = SettledJob::None;
+            c.ready = true;
+            c.inline = None;
+            c.marks.clear();
+            c.active = None;
+            return;
+        }
+        let Some(action) = gesture(HudGestureMachine::start_walkthrough) else {
+            return;
+        };
+        // Hand keys back to the app being narrated, as a walkthrough
+        // started from the chord does.
+        self.had_keys = false;
+        self.blur_draft();
+        tx.blur();
+        if let Some(overlay) = OVERLAY.get() {
+            overlay.release_keys();
+        }
+        self.apply_action(action, tx);
+    }
+
     pub(in crate::rune_ui::labs::slippy) fn control(&mut self, control: Control, tx: &mut Tx) {
         if matches!(control, Control::Remove) && !self.sending() {
             self.remove_context();
@@ -539,6 +586,10 @@ impl SlippyHud {
         }
         if matches!(control, Control::Open) {
             self.open(tx);
+            return;
+        }
+        if matches!(control, Control::Record) {
+            self.record(tx);
             return;
         }
         if self.fixture {
@@ -630,17 +681,11 @@ impl SlippyHud {
         } else {
             Duration::from_millis(50)
         });
+        // Display changes refresh through hud_insets::on_change, and the
+        // session validates its source bounds, so no per-tick screen scan.
         let Some(handle) = self.capture.handle.as_ref() else {
             return false;
         };
-        if self.capture.display.is_some_and(|display| {
-            hud_insets::display_by_id(display.id)
-                .is_none_or(|d| d.id != display.id || d.frame != display.frame)
-        }) {
-            tracing::warn!(target: "hex::slippy", "Capture display changed");
-            self.finish_capture(None, tx);
-            return true;
-        }
         let snap = handle.snapshot();
         let outcome = handle.take_outcome();
         self.capture.ready = snap.ready;

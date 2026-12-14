@@ -180,7 +180,6 @@ enum Action {
 static HUD_WAKER: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Installed once by the overlay host. Callbacks run outside capture locks.
-#[allow(dead_code)]
 pub(crate) fn set_hud_waker(wake: Arc<dyn Fn() + Send + Sync>) {
     let _ = HUD_WAKER.set(wake);
 }

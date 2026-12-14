@@ -288,14 +288,8 @@ fn thread(hud: &SlippyHud, p: Paint, dark: bool) -> El {
             );
     };
     let live = hud.live_stream();
-    let pending_text = hud.pending_text();
     let messages = if let Some(detail) = hud.detail() {
-        let show_pending = pending_text.filter(|pending| {
-            detail
-                .messages
-                .last()
-                .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
-        });
+        let show_pending = super::hud_tasks_view::pending_shown(hud);
         let phase_label: Option<String> = if show_pending.is_some() {
             Some(tr("Sending…").to_owned())
         } else if let Some(live) = live {
