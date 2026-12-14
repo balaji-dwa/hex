@@ -110,7 +110,9 @@ pub use recording::recording;
 #[cfg(test)]
 pub use retention::audio_expired;
 pub use retention::{expire, expire_audio, list, retention_for};
-pub use speakers::{Label, Labels, NameSource, SpeakerId, SpeakerName, Speakers, Tracks, VoiceCluster};
+pub use speakers::{
+    Label, Labels, NameSource, SpeakerId, SpeakerName, Speakers, Tracks, VoiceCluster,
+};
 pub use transcript::{TranscriptReader, final_progress};
 pub use turn::coalesce_transcript;
 pub use warning::TrackWarning;

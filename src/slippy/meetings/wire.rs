@@ -177,7 +177,7 @@ pub(super) fn payload(
             id: speaker.id().to_string(),
             label: speaker.display_label().to_owned(),
             kind: if speaker.is_named() { "named" } else { "voice" },
-            from: match speaker.from_source() {
+            from: match speaker.name_source() {
                 NameSource::CallApp => "app",
                 NameSource::User => "user",
                 NameSource::Voice => "voice",

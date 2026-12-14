@@ -178,7 +178,7 @@ pub(super) fn build_turns(
                         Some(found)
                             if found.is_named()
                                 && matches!(
-                                    found.from_source(),
+                                    found.name_source(),
                                     NameSource::CallApp | NameSource::User
                                 ) =>
                         {

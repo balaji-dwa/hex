@@ -311,7 +311,7 @@ impl Speaker {
         self.voice.as_ref().map(VoiceCluster::as_str)
     }
 
-    pub fn from_source(&self) -> NameSource {
+    pub fn name_source(&self) -> NameSource {
         self.from
     }
 

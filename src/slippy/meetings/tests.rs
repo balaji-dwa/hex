@@ -415,9 +415,14 @@ fn wire_payload_includes_referenced_diarization_speakers_and_entry_ids() {
 
     let fixture = Fixture::new();
     let mut m = manifest();
-    let s1 = m.speakers.add(SpeakerName::parse("Sarah Chen").unwrap(), NameSource::CallApp);
+    let s1 = m.speakers.add(
+        SpeakerName::parse("Sarah Chen").unwrap(),
+        NameSource::CallApp,
+    );
     let s2 = m.speakers.add_voice(VoiceCluster::numbered(2).unwrap());
-    let _unused = m.speakers.add(SpeakerName::parse("Never Spoke").unwrap(), NameSource::User);
+    let _unused = m
+        .speakers
+        .add(SpeakerName::parse("Never Spoke").unwrap(), NameSource::User);
 
     let ndjson = format!(
         "{}\n{}\n{}\n",

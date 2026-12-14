@@ -269,9 +269,15 @@ fn build_turns_resolves_call_app_names_and_clean_voice_labels_without_raw_ids() 
     use crate::meeting::{NameSource, SpeakerName, Speakers, VoiceCluster};
 
     let mut speakers = Speakers::default();
-    let sarah = speakers.add(SpeakerName::parse("Sarah Chen").unwrap(), NameSource::CallApp);
+    let sarah = speakers.add(
+        SpeakerName::parse("Sarah Chen").unwrap(),
+        NameSource::CallApp,
+    );
     let voice2 = speakers.add_voice(VoiceCluster::numbered(2).unwrap());
-    let cal_guess = speakers.add(SpeakerName::parse("Calendar Guess").unwrap(), NameSource::Calendar);
+    let cal_guess = speakers.add(
+        SpeakerName::parse("Calendar Guess").unwrap(),
+        NameSource::Calendar,
+    );
     let unknown_s4 = {
         let mut tmp = Speakers::default();
         let _ = tmp.add_voice(VoiceCluster::numbered(1).unwrap());
@@ -329,7 +335,14 @@ fn build_turns_resolves_call_app_names_and_clean_voice_labels_without_raw_ids() 
     let labels: Vec<&str> = turns.iter().map(|t| t.speaker.as_str()).collect();
     assert_eq!(
         labels,
-        ["You", "Sarah Chen", "Speaker 2", "Speaker 3", "Speaker 4", "Remote"]
+        [
+            "You",
+            "Sarah Chen",
+            "Speaker 2",
+            "Speaker 3",
+            "Speaker 4",
+            "Remote"
+        ]
     );
 }
 
