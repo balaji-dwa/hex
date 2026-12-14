@@ -407,6 +407,7 @@ fn to_ratio_point(x: f64, y: f64, rect: [f64; 4]) -> Option<InspectPoint> {
     let rx = (x - rx0) / rw;
     let ry = (y - ry0) / rh;
     ((0.0..=1.0).contains(&rx) && (0.0..=1.0).contains(&ry)).then_some(InspectPoint {
+        point_id: None,
         x: None,
         y: None,
         rx: Some(rx),

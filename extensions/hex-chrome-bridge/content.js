@@ -4,6 +4,20 @@
   const INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 
   let receipt;
+  let viewportSeq = 0;
+  let lastUrl = location.href;
+  function changed() {
+    viewportSeq = (viewportSeq + 1) >>> 0;
+    lastUrl = location.href;
+  }
+  for (const event of ['scroll', 'resize', 'popstate', 'hashchange', 'pageshow']) {
+    window.addEventListener(event, changed, { capture: true, passive: true });
+  }
+  window.visualViewport?.addEventListener('resize', changed);
+  window.visualViewport?.addEventListener('scroll', changed);
+  // The page's history methods run in a different JS world.
+  window.navigation?.addEventListener('currententrychange', changed);
+
 
   function randomToken() {
     return crypto.getRandomValues(new Uint32Array(4)).join('-');
@@ -232,8 +246,10 @@
   function inspectPoints(message) {
     const rawRev = document.documentElement?.dataset?.siteRev;
     const parsedRev = rawRev && /^\d+$/.test(rawRev) ? Number(rawRev) : undefined;
-    const siteRev = parsedRev && parsedRev > 0 ? parsedRev : undefined;
-    const points = Array.isArray(message.points) ? message.points.slice(0, 8) : [];
+    const siteRev = parsedRev && parsedRev > 0 && parsedRev <= 0xffffffff ? parsedRev : undefined;
+    if (lastUrl !== location.href) changed();
+    const points = Array.isArray(message.points) ? message.points : [];
+    const hits = [];
     const vv = window.visualViewport;
     const vw = vv ? vv.width : window.innerWidth;
     const vh = vv ? vv.height : window.innerHeight;
@@ -243,6 +259,10 @@
     const elements = [];
     for (const pt of points) {
       if (!pt || typeof pt !== 'object') continue;
+      const entry = { point_id: pt.point_id, hit: null };
+      if (Number.isInteger(pt.point_id) && pt.point_id >= 0 && pt.point_id <= 65535) {
+        hits.push(entry);
+      }
       let cx;
       let cy;
       if (Number.isFinite(pt.rx) && Number.isFinite(pt.ry)) {
@@ -260,19 +280,24 @@
       if (!rawHit) continue;
       const hit = promoteTarget(rawHit);
       const selector = buildSelector(hit);
-      if (!selector || seen.has(selector)) continue;
-      seen.add(selector);
-      elements.push({
+      if (!selector) continue;
+      entry.hit = {
         selector,
         tag: hit.tagName.toLowerCase(),
         text: elementSummaryText(hit),
-      });
+      };
+      if (!seen.has(selector)) elements.push(entry.hit);
+      seen.add(selector);
     }
     return {
       status: 'verified',
       title: document.title.toWellFormed(),
       url: location.href,
       ...(siteRev ? { site_rev: siteRev } : {}),
+      document_nonce: documentScope,
+      viewport_seq: viewportSeq,
+      caps: ['hits'],
+      ...(hits.length ? { hits } : {}),
       elements,
     };
   }

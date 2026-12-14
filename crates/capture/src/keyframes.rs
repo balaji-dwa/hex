@@ -3,11 +3,11 @@ use crate::sketch::{describe_event, describe_mark, settled_events};
 
 const THUMB_WIDTH: usize = 64;
 const THUMB_HEIGHT: usize = 36;
-const THUMB_PIXELS: usize = THUMB_WIDTH * THUMB_HEIGHT;
+pub(crate) const THUMB_PIXELS: usize = THUMB_WIDTH * THUMB_HEIGHT;
 const FRAME_GAP_MS: u64 = 750;
 
 /// Sample the centers of a fixed grid; cost is independent of capture resolution.
-fn luma_thumbnail(frame: &RgbaFrame) -> [f32; THUMB_PIXELS] {
+pub(crate) fn luma_thumbnail(frame: &RgbaFrame) -> [f32; THUMB_PIXELS] {
     let mut thumbnail = [0.0; THUMB_PIXELS];
     if frame.width == 0 || frame.height == 0 {
         return thumbnail;
@@ -30,7 +30,7 @@ fn luma_thumbnail(frame: &RgbaFrame) -> [f32; THUMB_PIXELS] {
     thumbnail
 }
 
-fn thumbnail_diff(a: &[f32; THUMB_PIXELS], b: &[f32; THUMB_PIXELS]) -> f32 {
+pub(crate) fn thumbnail_diff(a: &[f32; THUMB_PIXELS], b: &[f32; THUMB_PIXELS]) -> f32 {
     (a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / THUMB_PIXELS as f32).clamp(0.0, 1.0)
 }
 
@@ -288,7 +288,7 @@ fn group_marks(
 /// rank with ordinary scene changes and only break ties when they coincide with one.
 /// Every language's cues match at once, whatever the dictation language, so auto-detected and
 /// mixed speech work too.
-fn spoken_cue(word: &str) -> Option<(&'static str, f32, bool)> {
+pub(crate) fn spoken_cue(word: &str) -> Option<(&'static str, f32, bool)> {
     let word = word
         .trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()

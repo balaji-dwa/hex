@@ -16,6 +16,8 @@ flume = "0.12.0"
 hound = "3.5.1"
 libc = "0.2.189"
 png = "0.18.1"
+# webp exposes WebPConfig but not WebPConfigLosslessPreset.
+libwebp-sys = "0.9.6"
 webp = { version = "0.3.1", default-features = false }
 scrawl-router = { path = "../router" }
 serde = { version = "1.0.229", features = ["derive"] }

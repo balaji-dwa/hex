@@ -3,6 +3,8 @@ mod cache;
 #[cfg(target_os = "macos")]
 mod chrome_bridge;
 mod client;
+#[allow(dead_code, reason = "prepared for the visual capture session worker")]
+pub(crate) mod evidence;
 pub(crate) mod headless;
 mod image;
 pub(crate) mod meetings;
@@ -11,12 +13,17 @@ mod stream;
 mod sync;
 mod telemetry;
 mod thread_match;
+#[allow(dead_code, reason = "prepared for the visual capture session worker")]
+pub(crate) mod visual_pack;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(target_os = "macos")]
-pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
+#[allow(unused_imports, reason = "tab-pinned visual probes")]
+pub(crate) use chrome_bridge::{
+    BridgeReply, InspectPoint, inspect_at, inspect_points, run_native_host,
+};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use chrome_bridge::{start_shared, stop_shared};
 pub use client::{

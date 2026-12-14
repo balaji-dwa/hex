@@ -31,6 +31,7 @@ pub mod sketch;
 pub mod slim_zip;
 pub mod speech_model;
 pub mod transcribe;
+pub mod visual;
 #[cfg(target_os = "windows")]
 pub mod win;
 pub mod window_log;

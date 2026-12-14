@@ -47,6 +47,8 @@ pub(super) enum BridgeRequest {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct InspectPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) point_id: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) y: Option<f64>,
@@ -62,6 +64,12 @@ pub(crate) struct InspectedElement {
     pub(crate) tag: String,
     #[serde(default)]
     pub(crate) text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct InspectedHit {
+    pub(crate) point_id: u16,
+    pub(crate) hit: Option<InspectedElement>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -107,6 +115,14 @@ pub(crate) struct BridgeReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pong: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) document_nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) viewport_seq: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) caps: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hits: Option<Vec<InspectedHit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) site_rev: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) elements: Option<Vec<InspectedElement>>,
@@ -127,6 +143,10 @@ impl BridgeReply {
             tabs: None,
             reason: reason.map(String::from),
             pong: None,
+            document_nonce: None,
+            viewport_seq: None,
+            caps: None,
+            hits: None,
             site_rev: None,
             elements: None,
         }

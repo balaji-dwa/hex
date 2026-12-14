@@ -271,3 +271,95 @@ fn lost_confirmation_is_unverifiable_and_disconnects_the_peer() {
 fn reply(output: impl Write, id: u64, reply: BridgeReply) {
     wire::write_frame(output, &wire::encode(&ResponseFrame { id, reply }).unwrap()).unwrap();
 }
+
+fn correlated_inspection(legacy: bool) {
+    let dir = TestDirectory::new();
+    let server = ChromeBridgeServer::bind(Some(&dir.socket())).unwrap();
+    let mut peer = connect(&dir.socket()).unwrap();
+    let extension = thread::spawn(move || {
+        let element = serde_json::json!({"selector":"#same","tag":"div"});
+        for n in 0..if legacy { 4 } else { 1 } {
+            let request: RequestFrame = FrameReader::default().receive(&mut peer).unwrap().unwrap();
+            let BridgeRequest::InspectPoints { tab_id, points } = request.request else {
+                panic!()
+            };
+            assert_eq!(tab_id, Some(42));
+            assert_eq!(points.len(), if n == 0 { 3 } else { 1 });
+            let mut data = serde_json::json!({
+                "status":"verified","site_rev":7,"tab_id":42,"url":"https://example.org/",
+                "elements":[element]
+            });
+            if !legacy {
+                data["caps"] = serde_json::json!(["hits"]);
+                data["document_nonce"] = "doc".into();
+                data["viewport_seq"] = 8.into();
+                data["hits"] = serde_json::json!([
+                    {"point_id":5,"hit":element},{"point_id":2,"hit":null},
+                    {"point_id":9,"hit":element}
+                ]);
+            } else if n == 2 {
+                assert_eq!(points[0].point_id, Some(2));
+                data["elements"] = serde_json::json!([]);
+            }
+            reply(&mut peer, request.id, serde_json::from_value(data).unwrap());
+        }
+        // Like the native host, keep the socket alive through the final read.
+        peer
+    });
+    let points = [5, 2, 9]
+        .into_iter()
+        .map(|id| InspectPoint {
+            point_id: Some(id),
+            x: Some(1.),
+            y: Some(2.),
+            rx: None,
+            ry: None,
+        })
+        .collect();
+    let result = server
+        .inspect_at(Some(42), points, Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(result.site_rev, Some(7));
+    assert_eq!(result.viewport_seq, (!legacy).then_some(8));
+    assert_eq!(result.document_nonce.as_deref(), (!legacy).then_some("doc"));
+    assert_eq!(result.elements.unwrap().len(), 1);
+    let hits = result.hits.unwrap();
+    assert_eq!(
+        hits.iter().map(|h| h.point_id).collect::<Vec<_>>(),
+        [5, 2, 9]
+    );
+    assert!(hits[1].hit.is_none());
+    assert_eq!(hits[0].hit.as_ref().unwrap().selector, "#same");
+    assert_eq!(hits[0].hit, hits[2].hit);
+    extension.join().unwrap();
+}
+
+#[test]
+fn v2_keeps_misses_and_duplicate_selectors() {
+    correlated_inspection(false);
+}
+
+#[test]
+fn legacy_reprobes_individually_instead_of_zipping_elements() {
+    correlated_inspection(true);
+}
+
+#[test]
+fn partial_inspection_frame_times_out_and_discards_stream() {
+    let dir = TestDirectory::new();
+    let server = ChromeBridgeServer::bind(Some(&dir.socket())).unwrap();
+    let mut peer = connect(&dir.socket()).unwrap();
+    let extension = thread::spawn(move || {
+        let _: RequestFrame = FrameReader::default().receive(&mut peer).unwrap().unwrap();
+        peer.write_all(&[12, 0]).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    });
+    assert_eq!(
+        server
+            .inspect_points(None, vec![], Duration::from_millis(100))
+            .status,
+        BridgeStatus::Unverifiable
+    );
+    assert!(!server.is_connected());
+    extension.join().unwrap();
+}
