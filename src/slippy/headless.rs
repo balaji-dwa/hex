@@ -175,6 +175,7 @@ fn map_error(error: Error) -> ControlError {
 
 fn fetch_detail_direct(handle: &Handle, ts: &str) -> Result<Detail, Error> {
     let client = Client {
+        dispatch_cancel: None,
         auth: &handle.shared.auth,
         member: &handle.shared.member,
         cancel: &handle.shared.cancelled,
@@ -189,7 +190,7 @@ fn fetch_detail_direct(handle: &Handle, ts: &str) -> Result<Detail, Error> {
         handle.shared.update(|state| {
             upsert(state, detail.task.clone());
             remember(state, detail.clone());
-            if state.selection.as_deref() == Some(ts) {
+            if state.selection.as_deref() == Some(ts) && state.details.get(ts) == Some(detail) {
                 state.detail = Some(Ok(detail.clone()));
             }
         });
@@ -225,6 +226,7 @@ pub(super) fn get_with(handle: &Handle, ts: &str) -> Result<SlippyThreadReport, 
 
 pub(super) fn list_with(handle: &Handle, limit: u8) -> Result<Vec<Task>, ControlError> {
     let client = Client {
+        dispatch_cancel: None,
         auth: &handle.shared.auth,
         member: &handle.shared.member,
         cancel: &handle.shared.cancelled,

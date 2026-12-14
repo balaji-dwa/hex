@@ -317,6 +317,7 @@ fn the_four_endpoints_match_the_wire_contract() {
     let auth = server.client(&dir.0);
     let cancel = AtomicBool::new(false);
     let client = Client {
+        dispatch_cancel: None,
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
@@ -398,6 +399,7 @@ fn tasks_mode_appends_mode_query_param_to_every_slippy_request() {
     let auth = server.client(&dir.0);
     let cancel = AtomicBool::new(false);
     let client = Client {
+        dispatch_cancel: None,
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
@@ -449,6 +451,7 @@ fn a_rejected_bearer_refreshes_once_and_resends_the_same_idempotency_key() {
     let auth = server.client(&dir.0);
     let cancel = AtomicBool::new(false);
     let client = Client {
+        dispatch_cancel: None,
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
@@ -480,6 +483,7 @@ fn rejected_requests_map_to_their_errors_without_bad_paths() {
     let auth = server.client(&dir.0);
     let cancel = AtomicBool::new(false);
     let client = Client {
+        dispatch_cancel: None,
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
@@ -1343,6 +1347,7 @@ fn the_file_endpoint_returns_an_attachments_bytes() {
     let auth = server.client(&dir.0);
     let cancel = AtomicBool::new(false);
     let client = Client {
+        dispatch_cancel: None,
         auth: &auth,
         member: MEMBER,
         cancel: &cancel,
@@ -1564,10 +1569,10 @@ fn the_disk_cache_is_private_and_lets_the_least_recently_used_go() {
     cache.store(TS, "../F9", &full);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     // An upload waits for its id.
-    cache.stage(TS, 0, &full);
+    cache.stage(TS, TS, 0, &full);
     assert!(cache.thumb(TS, "U1").is_none());
-    assert!(cache.claim(TS, 0, "U1"));
-    assert!(!cache.claim(TS, 0, "U1"));
+    assert!(cache.claim(TS, TS, 0, "U1"));
+    assert!(!cache.claim(TS, TS, 0, "U1"));
     assert_eq!(cache.full(TS, "U1").as_deref(), Some(full.as_slice()));
     std::fs::remove_dir_all(&folder).unwrap();
 
@@ -1798,7 +1803,8 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     origin: Origin::Annotate,
                     text: "Change spread to +450 bps".into(),
                     files: vec![img],
-                    thread_key: key,
+                    destination: crate::slippy::SubmitDestination::Recent(key),
+                    idempotency_key: None,
                     encode_ms: None,
                 })
             }
@@ -1820,7 +1826,8 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     origin: Origin::Annotate,
                     text: "Make the coupon 8.99% too".into(),
                     files: vec![img],
-                    thread_key: key,
+                    destination: crate::slippy::SubmitDestination::Recent(key),
+                    idempotency_key: None,
                     encode_ms: None,
                 })
             }
@@ -1843,7 +1850,8 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     origin: Origin::Annotate,
                     text: "Update hero title".into(),
                     files: vec![img],
-                    thread_key: key,
+                    destination: crate::slippy::SubmitDestination::Recent(key),
+                    idempotency_key: None,
                     encode_ms: None,
                 })
             }
@@ -1867,7 +1875,8 @@ fn same_site_annotations_continue_existing_thread_with_image_and_fallback_on_404
                     origin: Origin::Annotate,
                     text: "One more tweak after close".into(),
                     files: vec![img],
-                    thread_key: key,
+                    destination: crate::slippy::SubmitDestination::Recent(key),
+                    idempotency_key: None,
                     encode_ms: None,
                 })
             }
@@ -2037,3 +2046,5 @@ fn active_selected_task_streams_sse_deltas_and_done_reply() {
     );
     worker.stop_and_join();
 }
+
+mod submission;

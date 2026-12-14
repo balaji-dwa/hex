@@ -27,6 +27,12 @@ pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
     FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
 };
+#[allow(unused_imports, reason = "prepared visual submissions")]
+pub(crate) use {
+    bundle::{VISUAL_PNG_NAMES, VISUAL_WEBP_NAMES},
+    client::Attachment,
+    sync::{SubmitDestination, SubmitPayload},
+};
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -45,11 +51,12 @@ pub(crate) fn send_annotation_bundle(
 ) -> Result<Receiver<Result<Task, Error>>, Error> {
     handle()?.submit_payload(move || {
         let payload = bundle::read(&path)?;
-        Ok(sync::SubmitPayload {
+        Ok(SubmitPayload {
             origin: Origin::Annotate,
             text: payload.text,
             files: vec![payload.attachment],
-            thread_key: payload.thread_key,
+            destination: SubmitDestination::Recent(payload.thread_key),
+            idempotency_key: None,
             encode_ms: Some(payload.encode_ms),
         })
     })

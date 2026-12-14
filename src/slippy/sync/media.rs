@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::{
     Command, FileKey, MAX_IMAGES, PREWARM_LIMIT, Shared, current, enqueue, remember, report,
 };
-use crate::slippy::client::{AttachmentMeta, Client, Detail, Error, Role};
+use crate::slippy::client::{AttachmentMeta, Client, Detail, Error};
 use crate::team_auth::AuthError;
 
 /// Picks the newest recent task whose detail or thumbnails are not yet cached
@@ -110,15 +110,7 @@ pub(super) fn prewarm_one(
 /// instead.
 pub(super) fn thumbs(shared: &Shared, client: &Client, detail: &Detail) {
     let is_image = |file: &&AttachmentMeta| file.mime_type.starts_with("image/");
-    // The task's first message carries the files Hex uploaded, in order.
-    let sent: Vec<&str> = detail
-        .messages
-        .iter()
-        .find(|message| message.role == Role::User)
-        .into_iter()
-        .flat_map(|message| message.files.iter().filter(is_image))
-        .map(|file| file.id.as_str())
-        .collect();
+    shared.cache.claim_uploads(detail);
     let wanted = detail
         .messages
         .iter()
@@ -139,9 +131,6 @@ pub(super) fn thumbs(shared: &Shared, client: &Client, detail: &Detail) {
             .contains_key(&key)
         {
             continue;
-        }
-        if let Some(index) = sent.iter().position(|id| *id == key.1) {
-            shared.cache.claim(&key.0, index, &key.1);
         }
         let started = Instant::now();
         if let Some(thumb) = shared.cache.thumb(&key.0, &key.1) {

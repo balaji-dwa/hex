@@ -25,6 +25,7 @@ pub(crate) enum TapEvent {
         at: Instant,
         option_down: bool,
         fn_down: bool,
+        shift_down: bool,
         other_mods: bool,
     },
     #[allow(
@@ -38,6 +39,7 @@ pub(crate) enum TapEvent {
         repeat: bool,
         option_down: bool,
         fn_down: bool,
+        shift_down: bool,
         other_mods: bool,
     },
 }
@@ -125,13 +127,14 @@ impl HudGestureMachine {
                 at,
                 option_down,
                 fn_down,
+                shift_down,
                 other_mods,
             } => {
                 let was_chord = self.option_down && self.fn_down;
                 self.option_down = option_down;
                 self.fn_down = fn_down;
                 let now_chord = option_down && fn_down;
-                let action = if other_mods {
+                let action = if shift_down || other_mods {
                     self.cancel()
                 } else if !option_down && !fn_down {
                     let action = if was_chord { self.release() } else { None };
@@ -219,6 +222,7 @@ mod tests {
             at,
             option_down,
             fn_down,
+            shift_down: false,
             other_mods: false,
         }
     }
@@ -345,6 +349,7 @@ mod tests {
                 repeat: false,
                 option_down: true,
                 fn_down: true,
+                shift_down: false,
                 other_mods: false,
             }),
             (TapDisposition::Pass, None),
@@ -375,6 +380,7 @@ mod tests {
                 at: at + Duration::from_millis(40),
                 option_down: true,
                 fn_down: true,
+                shift_down: false,
                 other_mods: true,
             }),
             (TapDisposition::Pass, None),
@@ -402,6 +408,7 @@ mod tests {
                 repeat: false,
                 option_down: false,
                 fn_down: true,
+                shift_down: false,
                 other_mods: false,
             }),
             (TapDisposition::Pass, None),
@@ -416,6 +423,7 @@ mod tests {
                     repeat,
                     option_down: true,
                     fn_down: true,
+                    shift_down: false,
                     other_mods: false,
                 }),
                 (TapDisposition::Swallow, None),
@@ -523,5 +531,60 @@ mod tests {
             None
         );
         assert_eq!(machine.mode(), HudMode::Interactive);
+    }
+
+    #[test]
+    fn default_gesture_matches_combined_modifier_traces() {
+        let at = Instant::now();
+        for mask in 0..8 {
+            let (shift, ctrl, cmd) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            for hold in [false, true] {
+                for fn_first in [false, true] {
+                    let trace = |shift_down, other_mods| {
+                        let mut machine = HudGestureMachine::new();
+                        let mut actions = vec![
+                            machine.event(flags(at, !fn_first, fn_first)),
+                            machine.event(flags(at, true, true)),
+                        ];
+                        if hold {
+                            actions.push((TapDisposition::Pass, machine.tick(at + HOLD_THRESHOLD)));
+                        }
+                        for event in [
+                            TapEvent::Key {
+                                at,
+                                code: GLOBE_KEY_CODE,
+                                down: true,
+                                repeat: false,
+                                option_down: true,
+                                fn_down: true,
+                                shift_down,
+                                other_mods,
+                            },
+                            TapEvent::Flags {
+                                at,
+                                option_down: true,
+                                fn_down: true,
+                                shift_down,
+                                other_mods,
+                            },
+                            flags(at, fn_first, !fn_first),
+                            flags(at, false, false),
+                        ] {
+                            actions.push(machine.event(event));
+                        }
+                        (
+                            actions,
+                            machine.mode(),
+                            machine.deadline(),
+                            machine.chord_active(),
+                        )
+                    };
+                    assert_eq!(
+                        trace(shift, ctrl || cmd),
+                        trace(false, shift || ctrl || cmd)
+                    );
+                }
+            }
+        }
     }
 }

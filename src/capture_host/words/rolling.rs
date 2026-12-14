@@ -15,24 +15,52 @@ use transcribe_cpp::CancelToken;
 use super::{ChosenTranscriber, HeardPiece, TranscribedPieces, heard_words, words_from_transcript};
 use crate::capture_host::{DICTATION_ENGINE, SAMPLE_RATE};
 use crate::transcription::engine::{TranscriptionEngine, dictation_transcribing};
-use crate::transcription::gguf_session::{quiet_cut, with_job_cancel};
+use crate::transcription::gguf_session::{quiet_cut_within, with_job_cancel};
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::pieces::PIECE_SAMPLES;
 
-/// Quiet cuts are 10–15 s apart, preserving phrase context instead of
-/// repeatedly decoding tiny fragments. The existing timed model path still
-/// applies its own padding, word timing, and model-specific window limit.
-const WINDOW: usize = 15 * SAMPLE_RATE as usize;
+const SECOND: usize = SAMPLE_RATE as usize;
+const WINDOW: usize = 15 * SECOND;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::capture_host) enum TailPolicy {
+    FullClip,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "reserved for Slippy visual capture")
+    )]
+    PadToOneSecond,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::capture_host) struct RollingConfig {
+    pub window_samples: usize,
+    pub quiet_search_samples: usize,
+    pub tail_policy: TailPolicy,
+}
+
+impl RollingConfig {
+    pub fn annotate_default() -> Self {
+        Self {
+            window_samples: WINDOW,
+            quiet_search_samples: 5 * SECOND,
+            tail_policy: TailPolicy::FullClip,
+        }
+    }
+}
+
 const STOP_BUDGET: Duration = Duration::from_secs(2);
 type Reply = mpsc::Receiver<Option<Result<HeardPiece>>>;
 type Submit = Box<dyn FnMut(Vec<f32>, CancelToken) -> Result<Reply> + Send>;
 
 struct Pending {
-    frames: usize,
+    valid_frames: usize,
+    padded: bool,
     reply: Reply,
 }
 
 pub(in crate::capture_host) struct Rolling {
+    config: RollingConfig,
     cancel: CancelToken,
     selection: TranscriptionSelection,
     submit: Submit,
@@ -45,7 +73,14 @@ pub(in crate::capture_host) struct Rolling {
 
 impl Rolling {
     pub(in crate::capture_host) fn start(cancel: CancelToken) -> Option<Self> {
-        if !uses_hex() {
+        Self::start_with_config(cancel, RollingConfig::annotate_default())
+    }
+
+    pub(in crate::capture_host) fn start_with_config(
+        cancel: CancelToken,
+        config: RollingConfig,
+    ) -> Option<Self> {
+        if !(1..=PIECE_SAMPLES).contains(&config.window_samples) || !uses_hex() {
             return None;
         }
         let (_, selection) = crate::app_settings::transcription_selection();
@@ -58,7 +93,8 @@ impl Rolling {
             .unwrap_or_else(|error| error.into_inner())
             .clone()?;
         let chosen = selection.clone();
-        Some(Self::new(
+        Some(Self::configured(
+            config,
             cancel,
             selection,
             Box::new(move |samples, cancel| {
@@ -73,8 +109,19 @@ impl Rolling {
         ))
     }
 
+    #[cfg(test)]
     fn new(cancel: CancelToken, selection: TranscriptionSelection, submit: Submit) -> Self {
+        Self::configured(RollingConfig::annotate_default(), cancel, selection, submit)
+    }
+
+    fn configured(
+        config: RollingConfig,
+        cancel: CancelToken,
+        selection: TranscriptionSelection,
+        submit: Submit,
+    ) -> Self {
         Self {
+            config,
             cancel,
             selection,
             submit,
@@ -95,22 +142,28 @@ impl Rolling {
                 self.abort();
                 return;
             }
-            let take = samples.len().min(WINDOW - self.samples.len());
+            let take = samples
+                .len()
+                .min(self.config.window_samples - self.samples.len());
             self.samples.extend(
                 samples[..take]
                     .iter()
                     .map(|&sample| f32::from(scrawl_capture::audio::pcm16(sample)) / 32768.0),
             );
             samples = &samples[take..];
-            if self.samples.len() == WINDOW {
+            if self.samples.len() == self.config.window_samples {
                 if !self.collect(None) {
                     self.abort();
                     return;
                 }
-                let cut = quiet_cut(&self.samples, WINDOW);
+                let cut = quiet_cut_within(
+                    &self.samples,
+                    self.config.window_samples,
+                    self.config.quiet_search_samples,
+                );
                 let rest = self.samples.split_off(cut);
                 let piece = std::mem::replace(&mut self.samples, rest);
-                if !self.enqueue(piece) {
+                if !self.enqueue(piece, cut) {
                     self.abort();
                 }
             }
@@ -139,7 +192,7 @@ impl Rolling {
     pub(in crate::capture_host) fn seal(mut self, kept: usize) -> Option<Arc<dyn Transcriber>> {
         if self.failed
             || self.cancel.is_cancelled()
-            || self.submitted == 0
+            || (self.submitted == 0 && self.config.tail_policy == TailPolicy::FullClip)
             || kept < self.submitted
             || kept > self.submitted + self.samples.len()
         {
@@ -149,15 +202,19 @@ impl Rolling {
         Some(Arc::new(Finished(Mutex::new(Some(self)))))
     }
 
-    fn enqueue(&mut self, samples: Vec<f32>) -> bool {
+    fn enqueue(&mut self, samples: Vec<f32>, valid_frames: usize) -> bool {
         if self.cancel.is_cancelled() || samples.len() > PIECE_SAMPLES {
             return false;
         }
-        let frames = samples.len();
+        let padded = samples.len() > valid_frames;
         match (self.submit)(samples, self.cancel.clone()) {
             Ok(reply) => {
-                self.submitted += frames;
-                self.pending = Some(Pending { frames, reply });
+                self.submitted += valid_frames;
+                self.pending = Some(Pending {
+                    valid_frames,
+                    padded,
+                    reply,
+                });
                 true
             }
             Err(_) => false,
@@ -178,16 +235,22 @@ impl Rolling {
             None => pending.reply.try_recv().ok(),
         };
         match reply {
-            Some(Some(Ok(heard))) if !self.cancel.is_cancelled() => {
-                self.joined.append(pending.frames, heard);
+            Some(Some(Ok(mut heard))) if !self.cancel.is_cancelled() => {
+                if pending.padded {
+                    trim_padding(&mut heard, pending.valid_frames);
+                }
+                self.joined.append(pending.valid_frames, heard);
                 true
             }
             _ => false,
         }
     }
 
-    fn finish(mut self, budget: Duration) -> Option<TranscriptData> {
-        if self.failed || self.cancel.is_cancelled() || self.submitted == 0 {
+    pub(in crate::capture_host) fn finish(mut self, budget: Duration) -> Option<TranscriptData> {
+        if self.failed
+            || self.cancel.is_cancelled()
+            || (self.submitted == 0 && self.config.tail_policy == TailPolicy::FullClip)
+        {
             return None;
         }
         let deadline = Instant::now() + budget;
@@ -195,18 +258,32 @@ impl Rolling {
             return None;
         }
         if !self.samples.is_empty() {
-            // A cut immediately before Stop can leave a fragment too short
-            // for reliable independent words. Reuse the full-clip path.
-            if self.samples.len() < SAMPLE_RATE as usize {
-                return None;
+            let valid_frames = self.samples.len();
+            let mut tail = std::mem::take(&mut self.samples);
+            if valid_frames < SECOND {
+                match self.config.tail_policy {
+                    TailPolicy::FullClip => return None,
+                    TailPolicy::PadToOneSecond => tail.resize(SECOND, 0.0),
+                }
             }
-            let tail = std::mem::take(&mut self.samples);
-            if !self.enqueue(tail) || !self.collect(Some(deadline)) {
+            if !self.enqueue(tail, valid_frames) || !self.collect(Some(deadline)) {
                 return None;
             }
         }
         Some(std::mem::take(&mut self.joined).into_transcript(self.selection.model))
     }
+}
+
+/// Compare starts before rounding: even a one-frame tail contains time zero.
+fn trim_padding(heard: &mut HeardPiece, valid_frames: usize) {
+    let end = valid_frames as i64 * 1000;
+    heard.words.retain_mut(|word| {
+        word.end_ms = word.end_ms.min(end / SECOND as i64);
+        word.start_ms.saturating_mul(SECOND as i64) < end
+    });
+    heard.text = crate::transcription::cjk_spacing::join_pieces(
+        heard.words.iter().map(|word| word.text.as_str()),
+    );
 }
 
 impl Drop for Rolling {

@@ -43,7 +43,7 @@ pub(super) fn hide_level() {
 /// The microphone a capture keeps.
 pub(super) enum Microphone {
     /// The dictation timeline's.
-    Timeline,
+    Timeline(super::CaptureLease),
     /// None: the sender is only held so the collector keeps running until the
     /// capture stops.
     Silent(SyncSender<CaptureAudio>),
@@ -91,19 +91,19 @@ impl Microphone {
     ) -> Result<Self> {
         match choice {
             Choice::Silent => Ok(Self::Silent(sink)),
-            Choice::Timeline => audio.open_sink(sink, since).map(|()| Self::Timeline),
+            Choice::Timeline => audio.open_sink(sink, since).map(Self::Timeline),
             #[cfg(target_os = "macos")]
             Choice::Device(device) => {
                 match own::OwnMicrophone::open(&device, sink.clone(), since) {
                     Ok(own) => Ok(Self::Own(own)),
                     Err(error) => {
                         tracing::warn!(%error, device, "recording with dictation's microphone instead");
-                        audio.open_sink(sink, since).map(|()| Self::Timeline)
+                        audio.open_sink(sink, since).map(Self::Timeline)
                     }
                 }
             }
             #[cfg(not(target_os = "macos"))]
-            Choice::Device(_) => audio.open_sink(sink, since).map(|()| Self::Timeline),
+            Choice::Device(_) => audio.open_sink(sink, since).map(Self::Timeline),
         }
     }
 
@@ -112,7 +112,7 @@ impl Microphone {
     pub(super) fn show_level(&self, shown: bool) {
         let level = match self {
             _ if !shown => NO_LEVEL,
-            Self::Timeline => DICTATION_LEVEL,
+            Self::Timeline(_) => DICTATION_LEVEL,
             Self::Silent(_) => NO_LEVEL,
             #[cfg(target_os = "macos")]
             Self::Own(_) => OWN_LEVEL,
@@ -127,7 +127,7 @@ impl Microphone {
         through: CaptureInstant,
     ) -> Result<Option<CaptureSinkClosed>> {
         match self {
-            Self::Timeline => audio.close_sink(through),
+            Self::Timeline(lease) => audio.close_sink(lease, through),
             Self::Silent(sink) => {
                 drop(sink);
                 Ok(None)

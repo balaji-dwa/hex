@@ -105,7 +105,7 @@ pub(crate) struct Attachment {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Create<'a> {
-    idempotency_key: String,
+    idempotency_key: &'a str,
     origin: Origin,
     text: &'a str,
 }
@@ -113,12 +113,14 @@ pub(super) struct Create<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Reply<'a> {
-    idempotency_key: String,
+    idempotency_key: &'a str,
     text: &'a str,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Created {
+    #[serde(default, rename = "messageTs")]
+    pub message_ts: Option<String>,
     pub task: Task,
     #[cfg(test)]
     pub deduplicated: bool,
@@ -184,6 +186,7 @@ pub(super) struct Client<'a> {
     pub auth: &'a AuthClient,
     pub member: &'a str,
     pub cancel: &'a AtomicBool,
+    pub dispatch_cancel: Option<&'a AtomicBool>,
     pub tasks_mode: bool,
 }
 
@@ -201,7 +204,17 @@ impl Client<'_> {
         text: &str,
         files: &[Attachment],
     ) -> Result<Created, Error> {
-        let key = idempotency_key()?;
+        self.create_keyed(origin, text, files, &idempotency_key()?)
+    }
+
+    pub(super) fn create_keyed(
+        &self,
+        origin: Origin,
+        text: &str,
+        files: &[Attachment],
+        key: &str,
+    ) -> Result<Created, Error> {
+        validate_key(key)?;
         let text = request_text(text)?;
         let (mut created, payload_bytes): (Created, u64) = if files.is_empty() {
             let body = Create {
@@ -211,7 +224,7 @@ impl Client<'_> {
             };
             self.post_measured(TASKS, &body)?
         } else {
-            self.post_multipart(TASKS, &key, Some(origin), text, files)?
+            self.post_multipart(TASKS, key, Some(origin), text, files)?
         };
         created.payload_bytes = payload_bytes;
         Ok(created)
@@ -231,7 +244,17 @@ impl Client<'_> {
         text: &str,
         files: &[Attachment],
     ) -> Result<Replied, Error> {
-        let key = idempotency_key()?;
+        self.reply_keyed(ts, text, files, &idempotency_key()?)
+    }
+
+    pub(super) fn reply_keyed(
+        &self,
+        ts: &str,
+        text: &str,
+        files: &[Attachment],
+        key: &str,
+    ) -> Result<Replied, Error> {
+        validate_key(key)?;
         let text = request_text(text)?;
         let path = format!("{}/messages", task_path(ts)?);
         let (mut replied, payload_bytes): (Replied, u64) = if files.is_empty() {
@@ -241,7 +264,7 @@ impl Client<'_> {
             };
             self.post_measured(&path, &body)?
         } else {
-            self.post_multipart(&path, &key, None, text, files)?
+            self.post_multipart(&path, key, None, text, files)?
         };
         replied.payload_bytes = payload_bytes;
         Ok(replied)
@@ -276,7 +299,13 @@ impl Client<'_> {
         text: &str,
         files: &[Attachment],
     ) -> Result<(T, u64), Error> {
-        let boundary = format!("hex-mp-{}", idempotency_key);
+        // A valid key can be 128 bytes. Keep the multipart delimiter
+        // below 70 bytes and stable across retries, even for short keys.
+        use sha2::{Digest, Sha256};
+        let boundary = format!(
+            "hex-{}",
+            hex_bytes(&Sha256::digest(idempotency_key.as_bytes()))
+        );
         let body = build_multipart(&boundary, idempotency_key, origin, text, files);
         let len = body.len() as u64;
         let content_type = format!("multipart/form-data; boundary={boundary}");
@@ -300,9 +329,13 @@ impl Client<'_> {
         limit: u64,
     ) -> Result<(String, Vec<u8>), Error> {
         let path = self.mode_path(path);
-        let mut response =
-            self.auth
-                .send_authorized_with_content_type(self.member, &path, body, self.cancel)?;
+        let mut response = self.auth.send_authorized_with_content_type(
+            self.member,
+            &path,
+            body,
+            self.cancel,
+            self.dispatch_cancel,
+        )?;
         if !response.status().is_success() {
             return Err(Error::Rejected(response.status().as_u16()));
         }
@@ -354,15 +387,27 @@ fn request_text(text: &str) -> Result<&str, Error> {
     Ok(text)
 }
 
+fn validate_key(key: &str) -> Result<(), Error> {
+    if valid_file_id(key) && key.as_bytes()[0].is_ascii_alphanumeric() {
+        Ok(())
+    } else {
+        Err(Error::Rejected(400))
+    }
+}
+
 fn idempotency_key() -> Result<String, Error> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
+    Ok(hex_bytes(&bytes))
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    let mut key = String::with_capacity(32);
+    let mut key = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(key, "{byte:02x}").unwrap();
     }
-    Ok(key)
+    key
 }
 
 fn build_multipart(
