@@ -260,6 +260,7 @@ struct ActiveWatch {
     ts: String,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -268,6 +269,12 @@ pub(super) struct StreamWatcher {
 }
 
 impl StreamWatcher {
+    pub(super) fn connected(&self, ts: &str) -> bool {
+        self.active.as_ref().is_some_and(|w| {
+            w.ts == ts && w.connected.load(Ordering::Acquire) && !w.done.load(Ordering::Acquire)
+        })
+    }
+
     pub(super) fn stop(&mut self) {
         if let Some(watch) = self.active.take() {
             watch.cancel.store(true, Ordering::Release);
@@ -298,6 +305,8 @@ impl StreamWatcher {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
+        let connected = Arc::new(AtomicBool::new(false));
+        let watch_connected = connected.clone();
         let watch_cancel = Arc::clone(&cancel);
         let watch_done = Arc::clone(&done);
         let auth = Arc::clone(auth);
@@ -324,11 +333,15 @@ impl StreamWatcher {
                 }
                 let Ok(response) = auth.send_authorized_stream(&member, &path, &watch_cancel)
                 else {
+                    tracing::debug!(target: "hex::slippy", "Slippy stream connection failed");
                     return;
                 };
                 if !response.status().is_success() {
+                    tracing::warn!(target: "hex::slippy", status = response.status().as_u16(), "Slippy stream rejected");
                     return;
                 }
+                watch_connected.store(true, Ordering::Release);
+                tracing::debug!(target: "hex::slippy", "Slippy stream connected");
                 let reader = response.into_body().into_reader();
                 let mut emit = |update: StreamUpdate| {
                     if !watch_cancel.load(Ordering::Acquire) && !worker_stopped() {
@@ -336,11 +349,14 @@ impl StreamWatcher {
                     }
                 };
                 read_sse_stream(&stream_ts, reader, &watch_cancel, &mut emit);
+                watch_connected.store(false, Ordering::Release);
+                tracing::debug!(target: "hex::slippy", "Slippy stream disconnected");
             });
         if spawned.is_ok() {
             self.active = Some(ActiveWatch {
                 ts: ts.to_owned(),
                 cancel,
+                connected,
                 done,
             });
         }

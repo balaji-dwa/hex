@@ -18,7 +18,7 @@ use scrawl_capture::{
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAX_FILES: usize = 4;
@@ -82,6 +82,16 @@ pub(crate) enum PackError {
 pub(crate) struct Pack {
     pub tier: Tier,
     pub payload: SubmitPayload,
+}
+
+impl Pack {
+    /// Submission telemetry covers rendering and packing. Return the packing
+    /// portion separately for the local capture stage breakdown.
+    pub(crate) fn include_render_time(&mut self, render: Duration) -> f64 {
+        let pack_ms = self.payload.encode_ms.unwrap_or_default();
+        self.payload.encode_ms = Some(pack_ms + render.as_secs_f64() * 1000.);
+        pack_ms
+    }
 }
 
 #[derive(Clone)]

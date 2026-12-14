@@ -7,13 +7,46 @@ use crate::visual::{
     ring::SLOT_BYTES,
 };
 use anyhow::{Result, anyhow, ensure};
-use core_graphics::display::CGDisplay;
+use core_graphics::{
+    display::CGDisplay,
+    window::{create_window_list, kCGNullWindowID, kCGWindowListOptionOnScreenOnly},
+};
 use objc2::rc::autoreleasepool;
 
 pub struct SckFrameSource {
     display: CGDisplay,
     config: SCStreamConfiguration,
+    cached: Option<CachedFilter>,
     size: (u32, u32),
+}
+
+// The display is fixed for the lifetime of the source. Compare only window
+// IDs on the hot path, without retrieving titles or enumerating SCK objects.
+struct CachedFilter {
+    filter: SCContentFilter,
+    visible: Vec<u32>,
+    ordinary_pids: Vec<i32>,
+}
+
+impl CachedFilter {
+    fn reusable(&self, visible: &[u32]) -> bool {
+        if self.visible == visible {
+            return true;
+        }
+        // A new owner may be a password manager. Rebuild for unknown owners,
+        // Hex, and every other filtered app (including window-only fallback).
+        let windows = crate::windows::raw_windows();
+        let ordinary = |id: &u32| {
+            windows
+                .iter()
+                .find(|w| w.id == *id)
+                .is_some_and(|w| self.ordinary_pids.contains(&w.pid))
+        };
+        visible
+            .iter()
+            .filter(|id| self.visible.binary_search(id).is_err())
+            .all(ordinary)
+    }
 }
 
 impl SckFrameSource {
@@ -40,17 +73,14 @@ impl SckFrameSource {
                 .with_shows_cursor(false);
             Ok(Self {
                 display: cg,
+                cached: None,
                 config,
                 size,
             })
         })
     }
 
-    // A walkthrough can stay armed indefinitely. Refresh the exclusion list
-    // for each still so a newly opened password manager or Hex window is
-    // excluded even when only window-based filtering is available.
-    // Called inside frame’s autorelease pool.
-    fn filter(&self) -> Result<SCContentFilter> {
+    fn filter(&self, visible: Vec<u32>) -> Result<CachedFilter> {
         let display_id = self.display.id;
         let unavailable = |reason: &'static str| {
             tracing::warn!(target: "hex::slippy", reason, "ScreenCaptureKit unavailable");
@@ -89,9 +119,19 @@ impl SckFrameSource {
                 .collect::<Vec<_>>();
             builder.with_excluding_windows(&excluded)
         };
-        builder
+        let filter = builder
             .build()
-            .map_err(|_| unavailable("capture filter unavailable"))
+            .map_err(|_| unavailable("capture filter unavailable"))?;
+        let ordinary_pids = apps
+            .iter()
+            .filter(|app| !exclude(app.process_id(), &app.bundle_identifier()))
+            .map(|app| app.process_id())
+            .collect();
+        Ok(CachedFilter {
+            filter,
+            visible,
+            ordinary_pids,
+        })
     }
 }
 
@@ -139,13 +179,27 @@ fn normalize(frame: RgbaFrame, (w, h): (u32, u32)) -> Option<RgbaFrame> {
 
 impl FrameSource for SckFrameSource {
     fn frame(&mut self, t_ms: u64) -> Option<RgbaFrame> {
-        autoreleasepool(|_| {
+        let frame = autoreleasepool(|_| {
             if !self.display.is_active() || dimensions(&self.display) != self.size {
                 return None;
             }
-            let frame = capture_sck_frame(&self.filter().ok()?, &self.config, t_ms)?;
-            normalize(frame, self.size)
-        })
+            let ids = create_window_list(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)?;
+            let mut visible: Vec<_> = ids.iter().map(|id| *id).collect();
+            visible.sort_unstable();
+            if let Some(cached) = &mut self.cached
+                && cached.reusable(&visible)
+            {
+                cached.visible = visible;
+            } else {
+                self.cached = Some(self.filter(visible).ok()?);
+            }
+            let filter = &self.cached.as_ref()?.filter;
+            normalize(capture_sck_frame(filter, &self.config, t_ms)?, self.size)
+        });
+        if frame.is_none() {
+            self.cached = None;
+        }
+        frame
     }
 }
 

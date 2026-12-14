@@ -21,7 +21,7 @@ fn speech(block: &[f32]) -> bool {
 }
 
 fn config(mode: Mode) -> RollingConfig {
-    let (window, search) = if mode == Mode::Hold { (8, 3) } else { (15, 5) };
+    let (window, search) = if mode == Mode::Hold { (5, 2) } else { (6, 2) };
     RollingConfig {
         window_samples: window * RATE,
         quiet_search_samples: search * RATE,
@@ -70,6 +70,17 @@ impl AudioCollector {
             Some(Lease::open(tx, t0, audio.mask.clone()).ok_or(StartError::AudioUnavailable)?);
         audio.rolling =
             Rolling::start_with_config(transcribe_cpp::CancelToken::new(), config(mode));
+        if !cfg!(test)
+            && audio.rolling.is_some()
+            && !crate::transcription::engine::dictation_transcribing()
+            && let Some(engine) = crate::capture_host::DICTATION_ENGINE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(Weak::upgrade)
+        {
+            engine.prewarm();
+        }
         Ok(audio)
     }
 
@@ -319,10 +330,7 @@ impl AudioCollector {
     pub fn frames(&self) -> usize {
         self.pcm.len()
     }
-    pub fn finish(mut self) -> Option<TranscriptData> {
-        if !self.voiced() {
-            return None;
-        }
+    pub fn finish_voiced(mut self) -> Option<TranscriptData> {
         let offset = self.pcm_offset_ms();
         #[cfg(test)]
         let fixture = self.transcript.take();
@@ -422,7 +430,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let word = &audio.finish().unwrap().words[0];
+        let word = &audio.finish_voiced().unwrap().words[0];
         assert_eq!((word.t0, word.t1), (0, 430));
     }
 
@@ -454,7 +462,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let transcript = audio.finish().unwrap();
+        let transcript = audio.finish_voiced().unwrap();
         let word = &transcript.words[0];
         let segment = &transcript.segments[0];
         assert_eq!((word.t0, word.t1), (1000, 1250));

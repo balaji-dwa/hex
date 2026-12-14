@@ -461,6 +461,25 @@ impl HudGestureMachine {
         None
     }
 
+    /// Starts a walkthrough from the open chat's Record button, as a tap of
+    /// the chord would, but without closing the chat first.
+    pub(super) fn start_walkthrough(&mut self) -> Option<HudAction> {
+        if !self.capture_enabled
+            || self.visibility != HudVisibility::Interactive
+            || self.phase.live()
+            || !matches!(
+                self.job,
+                SettledJob::None | SettledJob::Grace | SettledJob::Ready
+            )
+        {
+            return None;
+        }
+        self.composer_focused = false;
+        self.job = SettledJob::None;
+        self.phase = InputPhase::Walk(self.resting_pen());
+        Some(HudAction::Begin(self.phase))
+    }
+
     pub(super) fn promote(&mut self) {
         self.cancel_pending();
         self.visibility = HudVisibility::Interactive;
@@ -1104,5 +1123,36 @@ mod capture_tests {
             assert_eq!(machine.job, job);
             assert!(!machine.phase.live());
         }
+    }
+
+    #[test]
+    fn record_starts_a_walkthrough_only_from_an_idle_open_chat() {
+        let mut m = HudGestureMachine {
+            capture_enabled: true,
+            composer_focused: true,
+            ..Default::default()
+        };
+        assert_eq!(m.start_walkthrough(), None, "the chat must be open");
+        m.promote();
+        for job in [
+            SettledJob::Paused,
+            SettledJob::InFlight,
+            SettledJob::Sealing,
+        ] {
+            m.job = job;
+            assert_eq!(m.start_walkthrough(), None);
+            assert!(!m.phase.live());
+        }
+        m.job = SettledJob::Grace;
+        assert_eq!(m.start_walkthrough(), Some(HudAction::Begin(Walk(Off))));
+        assert_eq!(m.job, SettledJob::None);
+        assert!(!m.composer_focused);
+        assert_eq!(m.mode(), HudMode::Interactive);
+        assert_eq!(m.start_walkthrough(), None, "already recording");
+        assert_eq!(walking().start_walkthrough(), None);
+        let mut off = HudGestureMachine::default();
+        off.promote();
+        assert_eq!(off.start_walkthrough(), None, "Lab off");
+        assert_eq!(off.phase, Idle);
     }
 }

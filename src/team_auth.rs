@@ -11,7 +11,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use session::StoredSession;
 use url::Url;
@@ -157,10 +157,8 @@ pub(crate) struct Client {
     store: PathBuf,
     origin: Url,
     client_id: Option<String>,
-    /// Keep-alive agents for [`send_authorized`](Self::send_authorized)'s
-    /// GETs and POSTs, so a poll's requests share one TLS connection.
-    gets: OnceLock<ureq::Agent>,
-    posts: OnceLock<ureq::Agent>,
+    requests: OnceLock<ureq::Agent>,
+    last_response: Mutex<Option<Instant>>,
     streams: OnceLock<ureq::Agent>,
 }
 
@@ -184,8 +182,8 @@ impl Client {
             store,
             origin: oauth::origin(origin)?,
             client_id: client_id.filter(|id| !id.is_empty()),
-            gets: OnceLock::new(),
-            posts: OnceLock::new(),
+            requests: OnceLock::new(),
+            last_response: Mutex::default(),
             streams: OnceLock::new(),
         })
     }
@@ -350,14 +348,63 @@ impl Client {
         cancelled: &AtomicBool,
         dispatch_cancel: Option<&AtomicBool>,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
-        let (agent, seconds) = if body.is_some() {
-            (&self.posts, 45)
-        } else {
-            (&self.gets, 12)
+        let response = self.send_authorized_on_agent(
+            self.agent(),
+            member_sub,
+            path,
+            body,
+            cancelled,
+            dispatch_cancel,
+        )?;
+        *self.last_response.lock().unwrap() = Some(Instant::now());
+        Ok(response)
+    }
+
+    fn agent(&self) -> &ureq::Agent {
+        self.requests.get_or_init(|| oauth::agent(&self.origin))
+    }
+
+    /// Best effort on a background worker. Rotation uses the same serialized
+    /// compare-and-refresh as a foreground request.
+    pub(crate) fn prewarm_if_idle(&self, member: &str, cancelled: &AtomicBool) {
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(session) = self.load_member(member)
+            && session
+                .access_expires_at_ms
+                .is_some_and(|at| at <= now_ms().saturating_add(90_000))
+        {
+            let _ = self.refresh(&session, cancelled);
+        }
+        if cancelled.load(Ordering::Acquire)
+            || self
+                .last_response
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() <= Duration::from_secs(30))
+        {
+            return;
+        }
+        let Ok(url) = self.origin.join("/__health") else {
+            return;
         };
-        let agent = agent
-            .get_or_init(|| oauth::agent_with_timeout(&self.origin, Duration::from_secs(seconds)));
-        self.send_authorized_on_agent(agent, member_sub, path, body, cancelled, dispatch_cancel)
+        if let Ok(mut response) = self
+            .agent()
+            .get(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .call()
+            && response
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024)
+                .read_to_vec()
+                .is_ok()
+        {
+            *self.last_response.lock().unwrap() = Some(Instant::now());
+        }
     }
 
     /// Open a long-lived authorized GET stream (SSE) without a global body timeout.
@@ -398,32 +445,45 @@ impl Client {
             }
             Ok::<_, AuthError>(())
         };
+        let send = |session: Option<&StoredSession>| {
+            before_dispatch()?;
+            let bearer = session.map(|session| format!("Bearer {}", session.access_token));
+            match body {
+                Some((content_type, body)) => {
+                    let mut post = agent
+                        .post(url.as_str())
+                        .config()
+                        .timeout_global(Some(Duration::from_secs(45)))
+                        .build()
+                        .header("Content-Type", content_type);
+                    if let Some(token) = bearer {
+                        post = post.header("Authorization", token);
+                    }
+                    post.send(body)
+                }
+                None => {
+                    // The request agent defaults to 12 seconds. SSE has no global timeout.
+                    let mut get = agent.get(url.as_str());
+                    if let Some(token) = bearer {
+                        get = get.header("Authorization", token);
+                    }
+                    get.call()
+                }
+            }
+            .map_err(|_| {
+                tracing::warn!(target: "hex::team_auth", "Team auth request failed");
+                AuthError::Service
+            })
+        };
         before_dispatch()?;
-        let session = match self.load_member(member_sub) {
+        let mut session = match self.load_member(member_sub) {
             Ok(session) => session,
             Err(_)
                 if self.is_loopback()
                     && self.load()?.is_none()
                     && cached_loopback_member(&self.origin).as_deref() == Some(member_sub) =>
             {
-                before_dispatch()?;
-                let response = match body {
-                    Some((content_type, body)) => agent
-                        .post(url.as_str())
-                        .header("Content-Type", content_type)
-                        .send(body),
-                    None => agent.get(url.as_str()).call(),
-                }
-                .map_err(|error| {
-                    tracing::warn!(
-                        target: "hex::team_auth",
-                        origin = %self.origin,
-                        path,
-                        error = %error,
-                        "Team auth loopback request failed"
-                    );
-                    AuthError::Service
-                })?;
+                let response = send(None)?;
                 check_cancelled(cancelled)?;
                 if oauth::access_rejected(&response) {
                     return Err(AuthError::Refresh);
@@ -432,42 +492,16 @@ impl Client {
             }
             Err(error) => return Err(error),
         };
-        let mut session = session;
         if refresh_due(&session) {
             session = self.refresh(&session, cancelled)?;
         }
-        let send = |session: &StoredSession| {
-            before_dispatch()?;
-            let bearer = format!("Bearer {}", session.access_token);
-            match body {
-                Some((content_type, body)) => agent
-                    .post(url.as_str())
-                    .header("Authorization", bearer)
-                    .header("Content-Type", content_type)
-                    .send(body),
-                None => agent
-                    .get(url.as_str())
-                    .header("Authorization", bearer)
-                    .call(),
-            }
-            .map_err(|error| {
-                tracing::warn!(
-                    target: "hex::team_auth",
-                    origin = %self.origin,
-                    path,
-                    error = %error,
-                    "Team auth request failed"
-                );
-                AuthError::Service
-            })
-        };
-        let response = send(&session)?;
+        let response = send(Some(&session))?;
         if !oauth::access_rejected(&response) {
             check_cancelled(cancelled)?;
             return Ok(response);
         }
         drop(response);
-        let response = send(&self.refresh(&session, cancelled)?)?;
+        let response = send(Some(&self.refresh(&session, cancelled)?))?;
         check_cancelled(cancelled)?;
         if oauth::access_rejected(&response) {
             return Err(AuthError::Refresh);

@@ -270,12 +270,8 @@ pub(super) fn whoami(origin: &Url, access_token: &str) -> Result<Option<Member>,
         .get(url.as_str())
         .header("Authorization", format!("Bearer {access_token}"))
         .call()
-        .map_err(|error| {
-            tracing::warn!(
-                target: "hex::team_auth",
-                origin = %origin,
-                path = WHOAMI,
-                error = %error,
+        .map_err(|_| {
+            tracing::warn!(target: "hex::team_auth",
                 "Team auth whoami failed"
             );
             AuthError::Service
@@ -294,12 +290,8 @@ pub(super) fn whoami_local(origin: &Url) -> Result<Option<Member>, AuthError> {
         return Ok(None);
     }
     let url = join(origin, WHOAMI)?;
-    let response = agent(&url).get(url.as_str()).call().map_err(|error| {
-        tracing::warn!(
-            target: "hex::team_auth",
-            origin = %origin,
-            path = WHOAMI,
-            error = %error,
+    let response = agent(&url).get(url.as_str()).call().map_err(|_| {
+        tracing::warn!(target: "hex::team_auth",
             "Team auth local whoami failed"
         );
         AuthError::Service
@@ -363,16 +355,13 @@ fn join(origin: &Url, path: &str) -> Result<Url, AuthError> {
     origin.join(path).map_err(|_| AuthError::Configuration)
 }
 
-fn agent(url: &Url) -> ureq::Agent {
-    agent_with_timeout(url, Duration::from_secs(12))
-}
-
-pub(super) fn agent_with_timeout(url: &Url, timeout: Duration) -> ureq::Agent {
+pub(super) fn agent(url: &Url) -> ureq::Agent {
     let config = |builder: crate::net::Config| {
         builder
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_global(Some(timeout))
+            .max_idle_age(Duration::from_secs(75))
+            .timeout_global(Some(Duration::from_secs(12)))
     };
     if url.scheme() == "http" {
         crate::net::loopback_agent(config)

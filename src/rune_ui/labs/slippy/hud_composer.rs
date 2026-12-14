@@ -1,7 +1,7 @@
 use super::super::hud::Control;
 use super::*;
 
-/// The round ↑ and ✕ the composer and a recording's panel share.
+/// The round ↑, ✕ and mic the composer and a recording's panel share.
 const ROUND: f32 = 26.0;
 
 fn frost(p: Paint, dark: bool, light_fill: f32) -> (Color, Color) {
@@ -68,6 +68,30 @@ pub(in crate::rune_ui::labs::slippy) fn round_cancel<S: 'static>(
                 .color(p.muted())
                 .a11y_hidden(),
         )
+}
+
+/// Starts another walkthrough once the last one is discarded or sent.
+fn round_record<S: 'static>(p: Paint, dark: bool, enabled: bool, state: HudState<S>) -> El {
+    let button = el()
+        .key("capture-record")
+        .role("button")
+        .label(tr("Record screen"))
+        .size(ROUND, ROUND)
+        .radius(ROUND / 2.0)
+        .center()
+        .child(
+            rune::icon(&crate::rune_ui::icons::MIC, 15.0)
+                .color(if enabled { p.muted() } else { p.faint() })
+                .a11y_hidden(),
+        );
+    if enabled {
+        button
+            .hover(p.text().alpha(if dark { 0.10 } else { 0.07 }))
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |model: &mut S, tx: &mut Tx| state(model).control(Control::Record, tx))
+    } else {
+        button.disabled(true)
+    }
 }
 
 pub(super) fn composer_tray<S: 'static>(
@@ -137,6 +161,10 @@ pub(super) fn composer_tray<S: 'static>(
         .fill(box_fill)
         .border(p.hair, box_border)
         .child(input)
+        .children(
+            hud.can_record()
+                .then(|| round_record(p, dark, !hud.sending(), state)),
+        )
         .child(send);
 
     let bg_activity = show_background.then(|| hud.current_bg_activity()).flatten();

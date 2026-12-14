@@ -1,4 +1,4 @@
-use super::{Shared, State};
+use super::{State, StreamWatcher};
 
 pub(super) fn has_active_tasks(state: &State) -> bool {
     state
@@ -18,11 +18,13 @@ pub(super) fn has_active_tasks(state: &State) -> bool {
             .is_some_and(|live| !live.active_tasks.is_empty())
 }
 
-pub(super) fn selected_has_active_tasks(shared: &Shared) -> bool {
-    let state = shared.state.lock().unwrap();
+pub(super) fn selected_has_active_tasks(state: &State, watcher: &StreamWatcher) -> bool {
     let Some(ts) = state.selection.as_deref() else {
         return false;
     };
+    if state.tasks.get(ts).is_some_and(|task| task.status.active()) && watcher.connected(ts) {
+        return false;
+    }
     state
         .tasks
         .get(ts)

@@ -14,7 +14,7 @@ use crate::slippy::{self, Attachment, SubmitDestination, Task};
 use scrawl_capture::visual::{Mode, Pin, motion::Event};
 use std::collections::VecDeque;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Condvar, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -164,6 +164,7 @@ pub(crate) fn drain_through<T>(
 #[derive(Clone)]
 struct StopSignal {
     cutoff: CaptureInstant,
+    wake: Duration,
     cancelled: Arc<AtomicBool>,
     undo: Option<Duration>,
 }
@@ -176,11 +177,20 @@ enum Action {
     Discard,
 }
 
+static HUD_WAKER: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Installed once by the overlay host. Callbacks run outside capture locks.
+pub(crate) fn set_hud_waker(wake: Arc<dyn Fn() + Send + Sync>) {
+    let _ = HUD_WAKER.set(wake);
+}
+
 struct Shared {
     stop: Mutex<Option<StopSignal>>,
     cancelled: Arc<AtomicBool>,
     hud: Mutex<VisualHudSnapshot>,
-    released: std::sync::Condvar,
+    released: Condvar,
+    stopped: Condvar,
+    acted: Condvar,
     stage: AtomicBool,
     action: Mutex<Option<Action>>,
     outcome: Mutex<Option<VisualOutcome>>,
@@ -196,6 +206,8 @@ impl Shared {
             stop: Mutex::default(),
             cancelled: Arc::default(),
             released: Default::default(),
+            stopped: Default::default(),
+            acted: Default::default(),
             hud: Mutex::new(VisualHudSnapshot {
                 id: spec.id,
                 mode,
@@ -214,6 +226,28 @@ impl Shared {
         }
     }
 
+    fn transition(&self, status: Status, update: impl FnOnce(&mut VisualHudSnapshot)) {
+        let changed = {
+            let mut hud = self.hud.lock().unwrap();
+            update(&mut hud);
+            std::mem::replace(&mut hud.status, status) != status
+        };
+        if changed {
+            self.released.notify_all();
+            if let Some(wake) = HUD_WAKER.get() {
+                wake();
+            }
+        }
+    }
+
+    fn wait_for_stop(&self, tick: Duration) {
+        drop(
+            self.stopped
+                .wait_timeout_while(self.stop.lock().unwrap(), tick, |s| s.is_none())
+                .unwrap(),
+        );
+    }
+
     fn stop(&self, cutoff: CaptureInstant, cancel: bool, undo: Option<Duration>) {
         let mut slot = self.stop.lock().unwrap();
         if cancel {
@@ -224,9 +258,13 @@ impl Shared {
         }
         slot.get_or_insert_with(|| StopSignal {
             cutoff,
+            wake: Duration::ZERO,
             cancelled: self.cancelled.clone(),
             undo,
         });
+        drop(slot);
+        self.stopped.notify_one();
+        self.acted.notify_one();
     }
 
     fn retire(&self) -> Result<(), StartError> {
@@ -259,6 +297,7 @@ impl Shared {
     fn discard(&self) {
         self.stop(CaptureInstant::now(), true, None);
         *self.action.lock().unwrap() = Some(Action::Discard);
+        self.acted.notify_one();
         self.outcome.lock().unwrap().take();
     }
 }
@@ -324,6 +363,7 @@ impl VisualHandle {
     fn act(&self, status: Status, action: Action) {
         if self.snapshot().status == status {
             self.shared.action.lock().unwrap().get_or_insert(action);
+            self.shared.acted.notify_one();
         }
     }
     pub fn snapshot(&self) -> VisualHudSnapshot {

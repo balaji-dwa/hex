@@ -888,6 +888,7 @@ fn authorized_requests_share_one_kept_alive_connection() {
     let connections = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let (accepted, stopped) = (connections.clone(), stop.clone());
+    let (tx, requests) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
         for stream in listener.incoming() {
             if stopped.load(Ordering::Acquire) {
@@ -895,11 +896,13 @@ fn authorized_requests_share_one_kept_alive_connection() {
             }
             let Ok(mut stream) = stream else { continue };
             accepted.fetch_add(1, Ordering::AcqRel);
+            let tx = tx.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 loop {
                     let mut line = String::new();
-                    // One request: its line and headers (GETs have no body).
+                    let mut headers = String::new();
+                    let mut length = 0;
                     loop {
                         line.clear();
                         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -908,7 +911,15 @@ fn authorized_requests_share_one_kept_alive_connection() {
                         if line == "\r\n" {
                             break;
                         }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                        headers.push_str(&line);
                     }
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    tx.send(headers).unwrap();
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
                     );
@@ -923,20 +934,40 @@ fn authorized_requests_share_one_kept_alive_connection() {
         "access-0",
     );
     let cancelled = AtomicBool::new(false);
-    for path in [
-        "/api/hex/tasks",
-        "/api/hex/tasks/1",
-        "/api/hex/tasks/1/files/F1",
-    ] {
+    assert_eq!(
+        client.agent().config().max_idle_age(),
+        Duration::from_secs(75)
+    );
+    client.prewarm_if_idle("member-sub", &cancelled);
+    let health = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(health.starts_with("GET /__health "));
+    assert!(!health.to_ascii_lowercase().contains("authorization:"));
+    for body in [None, Some(&b"{}"[..]), None] {
         let mut response = client
-            .send_authorized("member-sub", path, None, &cancelled)
+            .send_authorized("member-sub", "/api/hex/tasks", body, &cancelled)
             .unwrap();
         assert_eq!(response.status().as_u16(), 200);
         assert_eq!(response.body_mut().read_to_vec().unwrap(), b"{}");
     }
+    client.prewarm_if_idle("member-sub", &cancelled);
+    assert_eq!(requests.try_iter().count(), 3);
     assert_eq!(connections.load(Ordering::Acquire), 1);
     drop(client);
     stop.store(true, Ordering::Release);
     let _ = TcpStream::connect(address);
     server.join().unwrap();
+}
+
+#[test]
+fn capture_refreshes_a_near_expiry_session_even_on_a_warm_pool() {
+    let fixture = TempDir::new();
+    let server = Mock::start();
+    let client = signed_in_with_stale_token(&server, &fixture);
+    let mut session = client.load().unwrap().unwrap();
+    session.access_expires_at_ms = Some(now_ms() + 80_000);
+    session::save(&client.store, &session).unwrap();
+    *client.last_response.lock().unwrap() = Some(Instant::now());
+    client.prewarm_if_idle("member-id", &AtomicBool::new(false));
+    assert_eq!(server.state.lock().unwrap().refreshes, 1);
+    assert_eq!(client.load().unwrap().unwrap().access_token, "access-1");
 }

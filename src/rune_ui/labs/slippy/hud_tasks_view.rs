@@ -140,12 +140,22 @@ fn bg_activity_strip(
 }
 
 /// A typed message still on its way, unless the thread already holds it.
-fn pending_shown(hud: &SlippyHud) -> Option<&str> {
-    hud.pending_text().filter(|pending| {
-        hud.detail()
-            .and_then(|detail| detail.messages.last())
-            .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
-    })
+/// A visual note lands with its capture context after a blank line.
+pub(super) fn pending_shown(hud: &SlippyHud) -> Option<&str> {
+    let (pending, visual) = hud.pending_note()?;
+    let held = hud
+        .detail()
+        .and_then(|detail| detail.messages.last())
+        .is_some_and(|last| {
+            let text = last.text.trim();
+            last.role == Role::User
+                && (text == pending
+                    || visual
+                        && text
+                            .strip_prefix(pending)
+                            .is_some_and(|context| context.starts_with("\n\n[Hex ")))
+        });
+    (!held).then_some(pending)
 }
 
 fn generic_phase(label: &str) -> bool {

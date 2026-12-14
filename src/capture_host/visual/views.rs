@@ -96,6 +96,7 @@ pub(super) struct ViewTracker {
     pub private: bool,
     pub omitted_private: bool,
     dirty: Option<Slot>,
+    closing: Vec<Slot>,
     armed: bool,
     secure: Vec<[f64; 4]>,
 }
@@ -111,6 +112,7 @@ impl ViewTracker {
             private: false,
             omitted_private: false,
             dirty: None,
+            closing: vec![],
             armed: mode == Mode::Walk,
             secure: vec![],
         }
@@ -136,6 +138,21 @@ impl ViewTracker {
         self.boundary(at, scene);
     }
     fn boundary(&mut self, at: u64, scene: Scene) {
+        if let Some(current) = self.records.last_mut() {
+            if let Some((previous, _)) = current.previous.take() {
+                self.ring.drop_slot(previous);
+            }
+            if let Some((slot, _)) = current.slot {
+                if self.armed {
+                    self.ring.drop_slot(slot);
+                } else {
+                    // Boundary detection also runs during the final input drain.
+                    // Only start speculative encodes from the recording loop.
+                    self.closing.push(slot);
+                }
+            }
+        }
+        self.dirty = None;
         if self.armed {
             self.records.clear();
         }
@@ -220,8 +237,10 @@ impl ViewTracker {
         };
         if self.armed {
             self.ring.retain_preview(slot);
-        } else if v
-            .slot
+            v.slot = Some((slot, t));
+            return true;
+        }
+        if v.slot
             .is_some_and(|(old, _)| self.ring.changed_since(old, 0.08))
         {
             let scene = v.scene.clone();
@@ -231,8 +250,16 @@ impl ViewTracker {
             next.slot = Some((slot, t));
             return true;
         }
-        if !v.marked {
+        if v.marked {
+            self.ring.drop_slot(slot);
+        } else {
+            if let Some((previous, _)) = v.previous.take() {
+                self.ring.drop_slot(previous);
+            }
             v.previous = v.slot.replace((slot, t));
+            if let Some((old, _)) = v.previous {
+                self.dirty = (!self.ring.reuse_overview(old, slot)).then_some(slot);
+            }
         }
         true
     }
@@ -305,6 +332,9 @@ impl ViewTracker {
         let v = self.records.last_mut()?;
         let (slot, _) = v.slot?;
         self.ring.mark(slot, RegionStamp { pin, region }).ok()?;
+        if let Some((previous, _)) = v.previous.take() {
+            self.ring.drop_slot(previous);
+        }
         v.marked = true;
         self.dirty = Some(slot);
         self.registry.candidates.push(Candidate {
@@ -326,6 +356,9 @@ impl ViewTracker {
     }
 
     pub fn warm(&mut self) {
+        for slot in self.closing.drain(..) {
+            self.ring.seal(slot);
+        }
         if let Some(slot) = self.dirty.take() {
             self.ring.preencode(slot);
         }
@@ -355,6 +388,7 @@ impl ViewTracker {
 
     pub fn render(mut self, cutoff: u64) -> Rendered {
         let mut views = vec![];
+        let mut selected = Vec::new();
         let mut timeline = vec![];
         let mut missed = self.registry.missed;
         let last_safe = self
@@ -369,7 +403,12 @@ impl ViewTracker {
             let Some(slot) = v.at_cutoff(cutoff) else {
                 continue;
             };
-            let Ok(frame) = self.ring.take(slot) else {
+            selected.push((v, slot));
+        }
+        let slots = selected.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
+        let (frames, encode_hits) = self.ring.take_many(&slots);
+        for ((v, _), frame) in selected.into_iter().zip(frames) {
+            let Ok(frame) = frame else {
                 missed += usize::from(v.marked);
                 continue;
             };
@@ -386,6 +425,8 @@ impl ViewTracker {
             });
         }
         Rendered {
+            encode_hits,
+            encode_misses: slots.len() - encode_hits,
             views,
             timeline,
             candidates: self.registry.candidates,
@@ -396,6 +437,8 @@ impl ViewTracker {
 }
 
 pub(super) struct Rendered {
+    pub encode_hits: usize,
+    pub encode_misses: usize,
     pub views: Vec<View>,
     timeline: Vec<(u64, ViewId)>,
     candidates: Vec<Candidate>,
@@ -459,6 +502,52 @@ mod tests {
         fn frame(&mut self, ms: u64) -> Option<RgbaFrame> {
             Some(RgbaFrame::new(ms, 64, 36, vec![255; 64 * 36 * 4]))
         }
+    }
+
+    #[test]
+    fn stable_views_are_warm_and_uncached_views_render_in_order() {
+        let geometry = Geometry {
+            bounds: [0., 0., 64., 36.],
+            size: [64, 36],
+        };
+        let mut tracker = ViewTracker::new(geometry, Mode::Hold);
+        for ms in [1, 351, 701] {
+            tracker.sample(&mut Still, ms);
+            tracker.warm();
+        }
+        tracker.change(800, Some(super::super::tests::scene("Next")));
+        tracker.warm();
+        let result = tracker.render(801);
+        assert_eq!((result.encode_hits, result.encode_misses), (1, 0));
+        assert_eq!(result.views[0].frame.t_ms, 701);
+
+        let mut tracker = ViewTracker::new(geometry, Mode::Hold);
+        for (index, ms) in [10, 20, 30].into_iter().enumerate() {
+            tracker.change(
+                ms,
+                Some(super::super::tests::scene(&format!("App {index}"))),
+            );
+            tracker.sample(&mut Still, ms);
+            tracker
+                .mark(
+                    &mut Still,
+                    Pin(index as u16 + 1),
+                    ms,
+                    ms,
+                    Shape::Point([8., 8.]),
+                )
+                .unwrap();
+        }
+        let result = tracker.render(50);
+        assert_eq!((result.encode_hits, result.encode_misses), (0, 3));
+        assert_eq!(
+            result
+                .views
+                .iter()
+                .map(|v| v.frame.t_ms)
+                .collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
     }
 
     #[test]

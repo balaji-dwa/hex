@@ -64,3 +64,29 @@ pub(crate) fn send_annotation_bundle(
         })
     })
 }
+
+/// Capture startup must never wait on keychain, proxy discovery or the network.
+pub(crate) fn prewarm_connection() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARMING: AtomicBool = AtomicBool::new(false);
+    let Ok(handle) = handle() else { return };
+    if handle.visual_epoch().is_none() || WARMING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WARMING.store(false, Ordering::Release);
+        }
+    }
+    let reset = Reset;
+    let shared = handle.shared;
+    let _ = std::thread::Builder::new()
+        .name("hex-slippy-warm".into())
+        .spawn(move || {
+            let _reset = reset;
+            shared
+                .auth
+                .prewarm_if_idle(&shared.member, &shared.cancelled);
+        });
+}

@@ -1,6 +1,6 @@
 use super::*;
 use crate::rune_ui::controls::MODAL;
-use crate::rune_ui::labs::slippy::hud_tasks_view::scroll_key;
+use crate::rune_ui::labs::slippy::hud_tasks_view::{pending_shown, scroll_key};
 use crate::rune_ui::offscreen;
 use rune::{Env, Runtime, render::Gpu, text::TextSystem};
 
@@ -639,4 +639,117 @@ fn resizing_a_long_chat_keeps_the_newest_message_visible_and_the_scrollbar_clear
     assert_eq!(rt.state.panel_width(), w);
     click(&mut rt, "close");
     assert_eq!(rt.state.mode, HudMode::Hidden);
+}
+
+fn send_pending(hud: &mut SlippyHud, text: &str, visual: bool) {
+    hud.pending = Some(Submission {
+        visual,
+        target: hud.draft_target().cloned(),
+        text: text.into(),
+        response: std::sync::mpsc::channel().1,
+    });
+}
+
+#[test]
+fn record_reopens_a_walkthrough_after_one_is_discarded() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    assert!(rt.find("capture-record").is_none());
+    click(&mut rt, "capture-cancel");
+    assert!(rt.find("recording").is_none());
+    let [record_x, record_y, record_w, record_h] = rect(&rt, "capture-record");
+    let [send_x, send_y, _, send_h] = rect(&rt, "slippy-hud-send");
+    let [row_x, row_y, row_w, row_h] = rect(&rt, "input-row");
+    assert_eq!((record_w, record_h), (26., 26.));
+    assert_eq!(record_x + record_w + 6., send_x);
+    assert_eq!(record_y + record_h, send_y + send_h);
+    assert!(record_x > row_x && send_x < row_x + row_w);
+    assert!(record_y > row_y && record_y + record_h < row_y + row_h);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("\"name\":\"Record screen\"")
+    );
+    click(&mut rt, "capture-record");
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
+    assert!(rt.find("recording").is_some());
+    assert!(rt.find("capture-cancel").is_some());
+    assert!(rt.find("capture-record").is_none());
+    // Sending floats the take into the chat; Record returns once it lands.
+    click(&mut rt, "capture-send");
+    assert!(rt.find("capture-record").is_none());
+    rt.update(|hud, _| {
+        hud.capture.inline = None;
+        hud.capture.job = SettledJob::None;
+    });
+    rt.frame(0.);
+    assert!(rt.find("capture-record").is_some());
+}
+
+#[test]
+fn record_hides_while_a_take_is_live_or_staged_and_without_the_lab() {
+    let mut rt = runtime("mac-slippy-chat-show", false);
+    click(&mut rt, "capture-cancel");
+    assert!(rt.find("capture-record").is_some());
+    rt.update(|hud, _| {
+        hud.capture.staged = Some(Context::new("ctx".into(), Vec::new()));
+        hud.capture.job = SettledJob::Ready;
+    });
+    rt.frame(0.);
+    assert!(rt.find("visual-context").is_some());
+    assert!(rt.find("capture-record").is_none());
+    rt.update(|hud, tx| hud.control(Control::Record, tx));
+    assert!(!rt.state.capture.phase.live());
+    rt.update(|hud, _| {
+        hud.remove_context();
+        hud.fixture_capture = false;
+    });
+    rt.frame(0.);
+    assert!(rt.find("capture-record").is_none());
+    rt.update(|hud, tx| hud.control(Control::Record, tx));
+    assert!(!rt.state.capture.phase.live());
+    // A typed send in flight disables Record rather than hiding it.
+    rt.update(|hud, _| {
+        hud.fixture_capture = true;
+        send_pending(hud, "Typed", false);
+    });
+    rt.frame(0.);
+    let record = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("capture-record"))
+        .unwrap();
+    assert!(record.disabled);
+    rt.update(|hud, tx| hud.control(Control::Record, tx));
+    assert!(!rt.state.capture.phase.live());
+}
+
+#[test]
+fn a_visual_note_echoed_with_its_context_drops_the_optimistic_bubble() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    click(&mut rt, "capture-cancel");
+    rt.update(|hud, _| send_pending(hud, "Check this", true));
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(pending_shown(&rt.state), Some("Check this"));
+    assert!(rt.find("message-optimistic").is_some());
+    rt.update(|hud, _| {
+        let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
+        detail.messages.push(slippy::Message {
+            ts: "1800000003.000000".into(),
+            role: slippy::Role::User,
+            text: "Check this\n\n[Hex · Hold 3.4s · ctx 1]\nInspect the images.".into(),
+            files: vec![],
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(pending_shown(&rt.state), None);
+    assert!(rt.find("message-optimistic").is_none());
+    assert!(rt.find("message-1800000003.000000").is_some());
+    // A typed message only matches itself, and a note only its own context.
+    rt.update(|hud, _| send_pending(hud, "Check this", false));
+    assert_eq!(pending_shown(&rt.state), Some("Check this"));
+    rt.update(|hud, _| send_pending(hud, "Check", true));
+    assert_eq!(pending_shown(&rt.state), Some("Check"));
 }

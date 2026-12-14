@@ -191,7 +191,17 @@ pub(super) struct Client<'a> {
     pub tasks_mode: bool,
 }
 
-impl Client<'_> {
+impl<'a> Client<'a> {
+    pub(super) fn reader(shared: &'a super::sync::Shared) -> Self {
+        Self {
+            auth: &shared.auth,
+            member: &shared.member,
+            cancel: &shared.cancelled,
+            dispatch_cancel: None,
+            tasks_mode: shared.tasks_mode,
+        }
+    }
+
     fn mode_path(&self, path: &str) -> String {
         if !self.tasks_mode {
             return path.to_owned();

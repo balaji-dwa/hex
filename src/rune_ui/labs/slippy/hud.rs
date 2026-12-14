@@ -91,6 +91,12 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
             overlay.update_if(SlippyHud::refresh);
         }
     });
+    // A take's status change redraws at once instead of on the next poll.
+    crate::capture_host::visual::set_hud_waker(std::sync::Arc::new(|| {
+        if let Some(overlay) = OVERLAY.get() {
+            overlay.update_if(SlippyHud::refresh);
+        }
+    }));
 }
 
 type Target = Option<String>;
@@ -124,6 +130,8 @@ pub(in crate::rune_ui) struct SlippyHud {
     bg_activity_task_id: Option<String>,
     bg_activity_rotated_at: Option<Instant>,
     pub(super) fixture: bool,
+    /// Whether a fixture stands in for the visual capture Lab being on.
+    pub(super) fixture_capture: bool,
 }
 
 impl SlippyHud {
@@ -409,10 +417,15 @@ impl SlippyHud {
     }
 
     pub(super) fn pending_text(&self) -> Option<&str> {
+        self.pending_note().map(|(text, _)| text)
+    }
+
+    /// The typed text still on its way, and whether it is a visual note.
+    pub(super) fn pending_note(&self) -> Option<(&str, bool)> {
         self.pending
             .as_ref()
             .filter(|pending| pending.target.as_ref() == self.draft_target())
-            .map(|pending| pending.text.as_str())
+            .map(|pending| (pending.text.as_str(), pending.visual))
     }
 
     pub(super) fn live_stream(&self) -> Option<&slippy::LiveStream> {

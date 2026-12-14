@@ -86,7 +86,7 @@ impl Handle {
         &self,
         prepare: impl FnOnce() -> Result<SubmitPayload, Error> + Send + 'static,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.enqueue_write(Box::new(prepare), None, false)
+        self.enqueue_write(Box::new(prepare), None, false, None)
     }
 
     pub(crate) fn submit_prepared(
@@ -94,12 +94,21 @@ impl Handle {
         payload: SubmitPayload,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
+        self.submit_prepared_timed(payload, cancelled, None)
+    }
+
+    pub(crate) fn submit_prepared_timed(
+        &self,
+        payload: SubmitPayload,
+        cancelled: Arc<AtomicBool>,
+        http: Option<Arc<OnceLock<Duration>>>,
+    ) -> Result<Receiver<Result<Task, Error>>, Error> {
         if payload.files.len() > 4
             || payload.files.iter().map(|f| f.raw.len()).sum::<usize>() > 8 * 1024 * 1024
         {
             return Err(Error::Image);
         }
-        self.enqueue_write(Box::new(move || Ok(payload)), Some(cancelled), false)
+        self.enqueue_write(Box::new(move || Ok(payload)), Some(cancelled), false, http)
     }
 
     pub(crate) fn reply(
@@ -115,6 +124,7 @@ impl Handle {
             }),
             None,
             true,
+            None,
         )
     }
 
@@ -123,6 +133,7 @@ impl Handle {
         prepare: Payload,
         cancelled: Option<Arc<AtomicBool>>,
         followup: bool,
+        http: Option<Arc<OnceLock<Duration>>>,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         check_account(&self.shared)?;
         let (answer, wait) = mpsc::channel();
@@ -135,6 +146,7 @@ impl Handle {
                 cancelled,
                 followup,
                 answer,
+                http,
                 enqueued_at: Instant::now(),
             })
             .map_err(|_| Error::Unavailable)?;
@@ -147,6 +159,7 @@ struct Write {
     cancelled: Option<Arc<AtomicBool>>,
     followup: bool,
     answer: Answer,
+    http: Option<Arc<OnceLock<Duration>>>,
     enqueued_at: Instant,
 }
 
@@ -184,6 +197,7 @@ pub(super) fn start(
                     cancelled,
                     followup,
                     answer,
+                    http,
                     enqueued_at,
                 } = write;
                 let started = Instant::now();
@@ -197,9 +211,18 @@ pub(super) fn start(
                 let result = check_account(&shared)
                     .and_then(|()| prepare())
                     .and_then(|payload| {
-                        dispatch(&shared, &client, payload, followup, enqueued_at, started)
+                        dispatch(
+                            &shared,
+                            &client,
+                            payload,
+                            followup,
+                            enqueued_at,
+                            started,
+                            http.as_deref(),
+                        )
                     });
-                let refresh_detail = result.as_ref().is_ok_and(|sent| sent.reply) || followup;
+                let refresh_detail =
+                    result.as_ref().is_ok_and(|sent| sent.reply) || followup || shared.tasks_mode;
                 let result = result.map(|sent| sent.task);
                 if let Err(error) = result
                     && !should_stop(&shared)
@@ -231,6 +254,7 @@ fn dispatch(
     followup: bool,
     enqueued_at: Instant,
     started: Instant,
+    http: Option<&OnceLock<Duration>>,
 ) -> Result<Sent, Error> {
     let SubmitPayload {
         origin,
@@ -262,12 +286,22 @@ fn dispatch(
                 .and_then(|d| last_assistant_ts(&d.messages))
         })
     });
+    // Measure the client round trip separately from queue wait, attachment
+    // staging and the UI update. Include failed submissions as well.
+    let request = Instant::now();
+    let record_http = || {
+        if let Some(http) = http {
+            let _ = http.set(request.elapsed());
+        }
+    };
     let create = || {
         check_account(shared)?;
         let created = match idempotency_key.as_deref() {
             Some(key) => client.create_keyed(origin, &text, &files, key),
             None => client.create(origin, &text, &files),
-        }?;
+        };
+        record_http();
+        let created = created?;
         // A tasks-mode create may append to a long conversation. Its task
         // timestamp alone cannot identify which message owns these files.
         let message_ts = created
@@ -286,6 +320,7 @@ fn dispatch(
             Some(key) => client.reply_keyed(&ts, &text, &files, key),
             None => client.reply(&ts, &text, &files),
         };
+        record_http();
         match response {
             Ok(reply) => Sent {
                 task: reply.task,
@@ -334,19 +369,17 @@ fn dispatch(
             prev_reply_ts,
         },
     );
-    if let Some(message_ts) = &sent.message_ts {
+    if client.dispatch_cancel.is_some() || crate::slippy::visual_pack::is_context(&text) {
+        shared
+            .cache
+            .stage_visual(task, sent.message_ts.as_deref(), &text, &files);
+    } else if let Some(message_ts) = &sent.message_ts {
         for (index, file) in files
             .iter()
             .filter(|f| f.mime_type.starts_with("image/"))
             .enumerate()
         {
-            if client.dispatch_cancel.is_some() || crate::slippy::visual_pack::is_context(&text) {
-                shared
-                    .cache
-                    .stage_visual(&task.ts, message_ts, index, &file.raw);
-            } else {
-                shared.cache.stage(&task.ts, message_ts, index, &file.raw);
-            }
+            shared.cache.stage(&task.ts, message_ts, index, &file.raw);
         }
     }
     shared.update(|state| {

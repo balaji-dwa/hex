@@ -44,8 +44,7 @@ impl Raw {
     }
 }
 
-/// Owns all frame storage. Preparation is synchronous on the worker so
-/// borrowed encoder inputs count against the same slot ceiling.
+/// Owns all frame storage. Only detached slots may be encoded in parallel.
 pub struct FrameRing {
     capacity: usize,
     next: u64,
@@ -114,10 +113,54 @@ impl FrameRing {
         }
     }
 
+    /// The tracker no longer needs these pixels, even for a late stop.
+    /// Keep the small luma history for intervening-change checks.
+    pub fn drop_slot(&mut self, slot: Slot) {
+        self.raw.retain(|raw| raw.slot != slot);
+        self.invalidate(slot);
+    }
+
+    /// Reuse a settled overview only for pixel-identical masked samples.
+    /// The previous timestamp remains available for a late stop.
+    pub fn reuse_overview(&mut self, old: Slot, new: Slot) -> bool {
+        let Some((id, prepared)) = self.cache.iter_mut().find(|(id, _)| *id == old) else {
+            return false;
+        };
+        let Some(before) = self.raw.iter().find(|r| r.slot == old) else {
+            return false;
+        };
+        let Some(after) = self.raw.back().filter(|r| r.slot == new) else {
+            return false;
+        };
+        if !prepared.marks.is_empty()
+            || !after.marks.is_empty()
+            || before.view != after.view
+            || before.frame.width != after.frame.width
+            || before.frame.height != after.frame.height
+            || before.frame.rgba != after.frame.rgba
+        {
+            return false;
+        }
+        *id = new;
+        prepared.t_ms = after.frame.t_ms;
+        self.raw.back_mut().unwrap().frame.rgba = before.frame.rgba.clone();
+        true
+    }
+
+    /// Once a view closes no more marks can invalidate its prepared images.
+    pub fn seal(&mut self, slot: Slot) {
+        self.preencode(slot);
+        if self.cache.iter().any(|(id, _)| *id == slot) {
+            self.raw.retain(|raw| raw.slot != slot);
+        }
+    }
+
     /// Warm the bounded cache without closing the slot to later marks.
     /// RgbaFrame clones share their backing allocation.
     pub fn preencode(&mut self, slot: Slot) {
-        self.invalidate(slot);
+        if self.cache.iter().any(|(id, _)| *id == slot) {
+            return;
+        }
         let Some(raw) = self.raw.iter().find(|r| r.slot == slot) else {
             return;
         };
@@ -143,8 +186,10 @@ impl FrameRing {
         if self.raw.len() < self.capacity {
             return Ok(());
         }
-        let index = (1..self.raw.len() - 1)
-            .filter(|&i| Some(self.raw[i].slot) != keep_raw)
+        // Protect the original still only while it is actually retained.
+        // After drop_slot, the front of the deque is an ordinary candidate.
+        let index = (0..self.raw.len() - 1)
+            .filter(|&i| self.raw[i].slot != Slot(0) && Some(self.raw[i].slot) != keep_raw)
             .min_by_key(|&i| !self.raw[i].marks.is_empty())
             .context("no evictable frame")?;
         let raw = self.raw.remove(index).unwrap();
@@ -214,6 +259,43 @@ impl FrameRing {
         Ok(slot)
     }
 
+    /// Resolve hits immediately and encode misses in pairs. Each raw frame
+    /// may itself have a crop worker. Keep output in timeline order.
+    pub fn take_many(&mut self, slots: &[Slot]) -> (Vec<Result<PreparedFrame>>, usize) {
+        let mut pending = VecDeque::new();
+        let mut results = Vec::with_capacity(slots.len());
+        let mut hits = 0;
+        for &slot in slots {
+            if self.cache.iter().any(|(id, _)| *id == slot) {
+                hits += 1;
+                results.push(Some(self.take(slot)));
+            } else {
+                if let Some(i) = self.raw.iter().position(|r| r.slot == slot) {
+                    pending.push_back((results.len(), self.raw.remove(i).unwrap()));
+                }
+                results.push(None);
+            }
+        }
+        while let Some((i, first)) = pending.pop_front() {
+            if let Some((j, second)) = pending.pop_front() {
+                std::thread::scope(|scope| {
+                    let branch = scope.spawn(move || first.prepare());
+                    results[j] = Some(second.prepare());
+                    results[i] = Some(branch.join().unwrap());
+                });
+            } else {
+                results[i] = Some(first.prepare());
+            }
+        }
+        (
+            results
+                .into_iter()
+                .map(|frame| frame.context("frame expired")?)
+                .collect(),
+            hits,
+        )
+    }
+
     /// Consume exactly the requested slot, never a later substitute.
     pub fn take(&mut self, slot: Slot) -> Result<PreparedFrame> {
         if let Some(i) = self.cache.iter().position(|(id, _)| *id == slot) {
@@ -246,6 +328,47 @@ mod tests {
             ))
         }
     }
+    #[test]
+    fn dropped_samples_never_enter_the_encoder_or_displace_live_frames() {
+        let mut ring = FrameRing::new(Mode::Hold);
+        let first = ring.sample(&mut Fake, ViewId(1), 0, &[], None).unwrap();
+        ring.preencode(first);
+        ring.drop_slot(first);
+        assert_eq!(ring.cached_bytes, 0);
+        for t in 1..30 {
+            let slot = ring.sample(&mut Fake, ViewId(1), t, &[], None).unwrap();
+            ring.drop_slot(slot);
+            assert!(ring.raw.is_empty() && ring.cache.is_empty());
+        }
+        for t in 30..37 {
+            ring.sample(&mut Fake, ViewId(2), t, &[], None).unwrap();
+        }
+        assert_eq!(ring.raw.front().unwrap().slot, Slot(31));
+        assert!(ring.take(first).is_err());
+    }
+
+    #[test]
+    fn parallel_misses_preserve_slot_order_among_hits() {
+        let mut ring = FrameRing::new(Mode::Hold);
+        let slots: Vec<_> = (1..=4)
+            .map(|t| {
+                ring.sample(&mut Fake, ViewId(t as u16), t, &[], None)
+                    .unwrap()
+            })
+            .collect();
+        ring.seal(slots[1]);
+        let (frames, hits) = ring.take_many(&slots);
+        assert_eq!(hits, 1);
+        assert_eq!(
+            frames
+                .into_iter()
+                .map(|f| f.unwrap().t_ms)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert!(ring.cache.is_empty() && ring.raw.is_empty());
+    }
+
     #[test]
     fn full_ring_never_seals_the_active_marked_slot() {
         let mut ring = FrameRing::new(Mode::Hold);
