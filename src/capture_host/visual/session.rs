@@ -4,7 +4,6 @@ use super::{
     views::{Geometry, ViewTracker},
     *,
 };
-use crate::accessibility::visual::{SecureMask, scan};
 use crate::slippy::{
     SubmitPayload,
     visual_pack::{Pack, Take, Tier},
@@ -68,33 +67,6 @@ impl Runtime for Live {
     }
 }
 
-struct CheckedFrame<'a> {
-    source: &'a mut SckFrameSource,
-    job: &'a probe::Job,
-    mask: &'a SecureMask,
-    shared: &'a Shared,
-    cap: CaptureInstant,
-}
-impl FrameSource for CheckedFrame<'_> {
-    fn frame(&mut self, t_ms: u64) -> Option<scrawl_capture::model::RgbaFrame> {
-        let live =
-            || self.shared.stop.lock().unwrap().is_none() && CaptureInstant::now() < self.cap;
-        if !live() {
-            return None;
-        }
-        let frame = self.source.frame(t_ms)?;
-        // The bridge or ring eviction may have delayed this still. Only a
-        // matching scan after SCK returns can authorize these pixels.
-        (live()
-            && self
-                .mask
-                .confirmed_by(scan(self.job.scene.pid, self.job.point))
-            && live()
-            && Scene::at(self.job.point).as_ref() == Some(&self.job.scene))
-        .then_some(frame)
-    }
-}
-
 pub(super) fn start(
     spec: VisualStartSpec,
     shared: Arc<Shared>,
@@ -110,23 +82,29 @@ pub(super) fn start(
         .spawn(move || {
             let mode = shared.hud.lock().unwrap().mode;
             if !runtime.valid() || !slippy::active() {
+                tracing::warn!(target: "hex::slippy", "Visual capture no longer active");
                 return;
             }
             let audio = match AudioCollector::open(spec.t0, mode) {
                 Ok(audio) => audio,
                 Err(e) => {
+                    tracing::warn!(target: "hex::slippy", "Capture audio unavailable");
                     let _ = tx.send(Err(e));
                     return;
                 }
             };
             if tx.send(Ok(())).is_err() {
+                tracing::warn!(target: "hex::slippy", "Capture startup receiver closed");
                 return;
             }
             if shared.cancelled.load(Ordering::Acquire) {
+                drop(audio);
                 complete(&shared, VisualOutcome::Cancelled);
                 return;
             }
             let Ok(source) = SckFrameSource::new(spec.display_id) else {
+                tracing::warn!(target: "hex::slippy", "Cannot initialize display source");
+                drop(audio);
                 complete(&shared, failed(slippy::Error::Image, None));
                 return;
             };
@@ -134,125 +112,146 @@ pub(super) fn start(
                 bounds: source.bounds(),
                 size: source.size().into(),
             };
-            let mut session = Session {
+            let session = Session {
                 spec,
                 mode,
                 source,
                 audio,
                 views: ViewTracker::new(geometry, mode),
             };
-            let Ok(probe) = Probe::start() else {
-                complete(&shared, failed(slippy::Error::Unavailable, None));
-                return;
-            };
-            let mut next = Instant::now();
-            let mut last_permission = next;
-            let mut last_hud = next;
-            let mut failed_frames = 0;
-            let (stop, capped) = loop {
-                let now = runtime.now();
-                if !runtime.valid()
-                    || !slippy::active()
-                    || (last_permission.elapsed() >= Duration::from_millis(500) && {
-                        last_permission = Instant::now();
-                        !permissions() || geometry.bounds != session.source.bounds()
-                    })
-                {
-                    shared.discard();
-                }
-                let signal = shared.stop.lock().unwrap().clone();
-                let through = signal.as_ref().map_or(now, |s| s.cutoff);
-                let mut input_job = |job| {
-                    if signal.is_none() {
-                        probe.request(job);
-                    }
-                };
-                for input in inputs.drain(through) {
-                    session.input(input, through, &mut input_job);
-                }
-                let cap = session.spec.t0 + limit(session.mode);
-                if signal.is_some() || now >= cap {
-                    let mut stop = signal.unwrap_or_else(|| StopSignal {
-                        cutoff: cap,
-                        cancelled: shared.cancelled.clone(),
-                        undo: None,
-                    });
-                    let capped = stop.cutoff >= cap;
-                    stop.cutoff = stop.cutoff.min(cap);
-                    break (stop, capped);
-                }
-                session.audio.drain();
-                let t = session.ms(now);
-                if Instant::now() >= next {
-                    next = Instant::now() + Duration::from_millis(200);
-                    let point =
-                        current_mouse_screen().filter(|p| probe::contains(geometry.bounds, *p));
-                    session.views.change(t, point.and_then(Scene::at));
-                    if let Some(p) = point
-                        && let Some(job) = session.views.job(p, None, false)
-                    {
-                        probe.request(job);
-                    }
-                }
-                for ready in probe.ready.try_iter() {
-                    if ready.at.elapsed() > Duration::from_millis(200)
-                        || Scene::at(ready.job.point).as_ref() != Some(&ready.job.scene)
-                    {
-                        continue;
-                    }
-                    if let Some((sample_job, mask)) = session.views.accept(ready, t)
-                        && shared.stop.lock().unwrap().is_none()
-                        && runtime.now() < cap
-                    {
-                        let sample_ms = session.ms(runtime.now());
-                        let sampled = session.views.sample(
-                            &mut CheckedFrame {
-                                source: &mut session.source,
-                                job: &sample_job,
-                                mask: &mask,
-                                shared: &shared,
-                                cap,
-                            },
-                            sample_ms,
-                            &mask.0,
-                        );
-                        failed_frames = if sampled { 0 } else { failed_frames + 1 };
-                        if failed_frames >= 2 {
-                            shared.discard();
-                        }
-                    }
-                }
-                if shared.stop.lock().unwrap().is_none() {
-                    session.views.warm();
-                }
-                if last_hud.elapsed() >= Duration::from_millis(50) {
-                    last_hud = Instant::now();
-                    let mut hud = shared.hud.lock().unwrap();
-                    hud.mode = session.mode;
-                    hud.elapsed = now.duration_since(session.spec.t0);
-                    hud.remaining = cap.duration_since(now);
-                    hud.level = session.audio.level();
-                    hud.marks = session.views.marks();
-                    hud.private = session.views.private;
-                    hud.view_generation = session.views.generation;
-                }
-                thread::sleep(TICK);
-            };
-            // Consume only already delivered evidence. Never join the AX/bridge worker.
-            for ready in probe.ready.try_iter() {
-                if ready.job.target.is_some() && ready.finished <= stop.cutoff {
-                    session.views.accept(ready, session.ms(stop.cutoff));
-                }
-            }
-            drop(probe);
-            let result = session.settle(stop, capped, &shared, &mut runtime);
+            let result = record(session, geometry, &shared, &inputs, &mut runtime);
             complete(&shared, result);
         })
-        .map_err(|_| StartError::Busy)?;
-    rx.recv().unwrap_or(Err(StartError::Busy))
+        .map_err(|_| {
+            tracing::warn!(target: "hex::slippy", "Cannot spawn capture worker");
+            StartError::Busy
+        })?;
+    rx.recv().unwrap_or_else(|_| {
+        tracing::warn!(target: "hex::slippy", "Capture worker exited during startup");
+        Err(StartError::Busy)
+    })
+}
+
+fn record(
+    mut session: Session<SckFrameSource>,
+    geometry: Geometry,
+    shared: &Shared,
+    inputs: &InputQueue,
+    runtime: &mut Live,
+) -> VisualOutcome {
+    let probe = Probe::start()
+        .inspect_err(|_| {
+            tracing::warn!(target: "hex::slippy", "Continuing without metadata probe");
+        })
+        .ok();
+    let mut next_scene = Instant::now();
+    let mut next_frame = next_scene;
+    let mut last_permission = next_scene;
+    let mut last_hud = next_scene;
+    let mut generation = 0;
+    let (stop, capped) = loop {
+        let now = runtime.now();
+        if !runtime.valid()
+            || !slippy::active()
+            || (last_permission.elapsed() >= Duration::from_millis(500) && {
+                last_permission = Instant::now();
+                !permissions() || geometry.bounds != session.source.bounds()
+            })
+        {
+            tracing::warn!(target: "hex::slippy", "Capture permission, display or session changed");
+            shared.discard();
+        }
+        let signal = shared.stop.lock().unwrap().clone();
+        let through = signal.as_ref().map_or(now, |s| s.cutoff);
+        let batch = inputs.drain(through);
+        let onset = session.drain_audio(&batch);
+        let t = session.ms(through);
+        if signal.is_none() && (onset || Instant::now() >= next_scene) {
+            next_scene = Instant::now() + Duration::from_millis(200);
+            let point = current_mouse_screen().filter(|p| probe::contains(geometry.bounds, *p));
+            session.views.change(t, point.and_then(Scene::at));
+            if let Some(probe) = &probe
+                && let Some(p) = point
+                && let Some(job) = session.views.job(p, None, false)
+            {
+                probe.request(job);
+            }
+        }
+        if let Some(probe) = &probe {
+            for ready in probe.ready.try_iter() {
+                if ready.at.elapsed() <= Duration::from_millis(200)
+                    && signal.as_ref().is_none_or(|s| ready.finished <= s.cutoff)
+                {
+                    session.views.accept(ready, t);
+                }
+            }
+        }
+        if signal.is_none()
+            && (generation != session.views.generation || onset || Instant::now() >= next_frame)
+            && session.cap().is_none_or(|cap| now < cap)
+        {
+            if !session.views.private {
+                session.views.sample(&mut session.source, t);
+            }
+            generation = session.views.generation;
+            next_frame = Instant::now() + Duration::from_millis(350);
+        }
+        if onset {
+            session.views.activate();
+        }
+        if !shared.cancelled.load(Ordering::Acquire) {
+            for input in batch {
+                session.input(input, through, &mut |job| {
+                    if signal.is_none()
+                        && let Some(probe) = &probe
+                    {
+                        probe.request(job);
+                    }
+                });
+            }
+        }
+        let cap = session.cap();
+        if signal.is_some() || cap.is_some_and(|cap| now >= cap) {
+            let mut stop = signal.unwrap_or_else(|| StopSignal {
+                cutoff: now,
+                cancelled: shared.cancelled.clone(),
+                undo: None,
+            });
+            let capped = cap.is_some_and(|cap| stop.cutoff >= cap);
+            if let Some(cap) = cap {
+                stop.cutoff = stop.cutoff.min(cap);
+            }
+            break (stop, capped);
+        }
+        if shared.stop.lock().unwrap().is_none() {
+            session.views.warm();
+        }
+        if last_hud.elapsed() >= Duration::from_millis(50) {
+            last_hud = Instant::now();
+            let mut hud = shared.hud.lock().unwrap();
+            hud.mode = session.mode;
+            hud.ready = cap.is_none();
+            hud.elapsed = Duration::from_millis(session.ms(now));
+            hud.remaining = limit(session.mode).saturating_sub(hud.elapsed);
+            hud.level = if hud.ready { 0. } else { session.audio.level() };
+            hud.marks = session.views.marks();
+            hud.private = session.views.private;
+            hud.view_generation = session.views.generation;
+        }
+        thread::sleep(TICK);
+    };
+    // Consume only already delivered evidence. Never join the AX/bridge worker.
+    for ready in probe.iter().flat_map(|p| p.ready.try_iter()) {
+        if ready.job.target.is_some() && ready.finished <= stop.cutoff {
+            session.views.accept(ready, session.ms(stop.cutoff));
+        }
+    }
+    drop(probe);
+    session.settle(stop, capped, shared, runtime)
 }
 
 fn failed(error: slippy::Error, retryable_payload: Option<SessionId>) -> VisualOutcome {
+    tracing::warn!(target: "hex::slippy", retryable = retryable_payload.is_some(), "Visual capture failed");
     VisualOutcome::Failed {
         message: error.message(),
         retryable_payload,
@@ -261,6 +260,7 @@ fn failed(error: slippy::Error, retryable_payload: Option<SessionId>) -> VisualO
 fn complete(shared: &Shared, result: VisualOutcome) {
     *shared.outcome.lock().unwrap() = Some(result);
     shared.hud.lock().unwrap().status = Status::Done;
+    shared.released.notify_all();
 }
 
 pub(super) struct Session<F: FrameSource> {
@@ -272,8 +272,33 @@ pub(super) struct Session<F: FrameSource> {
 }
 
 impl<F: FrameSource> Session<F> {
+    pub(super) fn drain_audio(&mut self, batch: &VecDeque<Input>) -> bool {
+        if self.onset().is_some() {
+            self.audio.drain();
+            return false;
+        }
+        let first_draw = batch
+            .iter()
+            .filter_map(|input| match input {
+                Input::Observe(i) if i.event == Event::Draw => Some(i.at),
+                Input::Mark(_, at, _, _) => Some(*at),
+                _ => None,
+            })
+            .filter(|at| *at >= self.spec.t0)
+            .min();
+        self.audio
+            .drain_for(first_draw.map(|at| at.duration_since(self.spec.t0).as_millis() as u64));
+        self.onset().is_some()
+    }
+    fn onset(&self) -> Option<CaptureInstant> {
+        Some(self.spec.t0 + Duration::from_millis(self.audio.onset_ms()?))
+    }
+    pub(super) fn cap(&self) -> Option<CaptureInstant> {
+        Some(self.onset()? + limit(self.mode))
+    }
     fn ms(&self, at: CaptureInstant) -> u64 {
-        at.duration_since(self.spec.t0).as_millis() as u64
+        self.onset()
+            .map_or(0, |start| at.duration_since(start).as_millis() as u64)
     }
     pub fn input(
         &mut self,
@@ -281,8 +306,8 @@ impl<F: FrameSource> Session<F> {
         through: CaptureInstant,
         send: &mut impl FnMut(probe::Job),
     ) {
-        let valid =
-            |at| at >= self.spec.t0 && at <= through && at < self.spec.t0 + limit(self.mode);
+        let Some(onset) = self.onset() else { return };
+        let valid = |at| at >= onset && at <= through && at < onset + limit(self.mode);
         let job = match input {
             Input::Escalate(at) if valid(at) && self.mode == Mode::Hold => {
                 self.mode = Mode::Walk;
@@ -292,7 +317,8 @@ impl<F: FrameSource> Session<F> {
             }
             Input::Observe(i) if valid(i.at) => self.views.observe(self.ms(i.at), i),
             Input::Mark(pin, a, b, shape) if valid(b) => {
-                self.views.mark(pin, self.ms(a), self.ms(b), shape)
+                let (start, end) = (self.ms(a), self.ms(b));
+                self.views.mark(&mut self.source, pin, start, end, shape)
             }
             _ => None,
         };
@@ -302,34 +328,43 @@ impl<F: FrameSource> Session<F> {
     }
 
     pub fn settle(
-        self,
+        mut self,
         stop: StopSignal,
         capped: bool,
         shared: &Shared,
         runtime: &mut impl Runtime,
     ) -> VisualOutcome {
+        let cancelled = stop.cancelled.load(Ordering::Acquire);
+        self.audio.freeze(stop.cutoff, cancelled);
+        if self.audio.onset_ms().is_none() {
+            return if cancelled {
+                VisualOutcome::Cancelled
+            } else {
+                VisualOutcome::DroppedEmpty
+            };
+        }
         let duration = self.ms(stop.cutoff);
         let Self {
             spec,
             mode,
-            mut audio,
+            audio,
             views,
             source,
         } = self;
         drop(source);
         let marks = views.marks();
-        let cancelled = stop.cancelled.load(Ordering::Acquire);
         {
             let mut hud = shared.hud.lock().unwrap();
             hud.status = Status::Sealing;
-            hud.elapsed = stop.cutoff.duration_since(spec.t0);
+            shared.released.notify_all();
+            hud.ready = false;
+            hud.elapsed = Duration::from_millis(duration);
             hud.marks = marks;
             hud.mode = mode;
             hud.level = 0.;
         }
         let mut review = capped;
         if cancelled {
-            audio.freeze(stop.cutoff, true);
             let grace = stop.undo.unwrap_or_default().min(GRACE);
             if duration <= 5000
                 || grace.is_zero()
@@ -346,14 +381,15 @@ impl<F: FrameSource> Session<F> {
             stop.cancelled.store(false, Ordering::Release);
             review = true;
         }
-        if !runtime.valid() || shared.action.lock().unwrap().as_ref() == Some(&Action::Discard) {
+        if !runtime.valid() {
+            tracing::warn!(target: "hex::slippy", "Capture session expired before rendering");
+            return VisualOutcome::Cancelled;
+        }
+        if shared.action.lock().unwrap().as_ref() == Some(&Action::Discard) {
             return VisualOutcome::Cancelled;
         }
         let (heard, rendered) = thread::scope(|scope| {
             let branch = scope.spawn(move || {
-                if !cancelled {
-                    audio.freeze(stop.cutoff, false);
-                }
                 let voiced = audio.voiced();
                 let omitted = omissions(&audio);
                 (voiced, omitted, audio.finish())
@@ -363,6 +399,7 @@ impl<F: FrameSource> Session<F> {
         });
         let (voiced, mut omitted, transcript) = heard;
         if !runtime.valid() || stop.cancelled.load(Ordering::Acquire) {
+            tracing::warn!(target: "hex::slippy", "Capture revoked during rendering");
             return VisualOutcome::Cancelled;
         }
         if !review && mode == Mode::Hold && marks == 0 && !voiced {
@@ -391,7 +428,10 @@ impl<F: FrameSource> Session<F> {
         let pack = slippy::idempotency_key()
             .ok()
             .and_then(|key| take.build(spec.destination, key).ok());
-        review |= pack.is_none() || rendered.missed > 0 || (voiced && speech.is_empty());
+        if pack.is_none() || rendered.missed > 0 || (voiced && speech.is_empty()) {
+            tracing::warn!(target: "hex::slippy", packed = pack.is_some(), missed = rendered.missed, transcription_missing = voiced && speech.is_empty(), "Visual take needs review");
+            review = true;
+        }
         if review {
             *shared.outcome.lock().unwrap() = Some(VisualOutcome::PausedForReview {
                 can_send: pack.is_some(),
@@ -410,7 +450,7 @@ impl<F: FrameSource> Session<F> {
         let Some(pack) = pack else {
             return failed(slippy::Error::Image, None);
         };
-        if mode == Mode::Hold && marks > 0 && !voiced {
+        if shared.stage.load(Ordering::Acquire) || (mode == Mode::Hold && marks > 0 && !voiced) {
             let payload = pack.payload;
             return VisualOutcome::SilentBoxesToComposer {
                 text_context: payload.text,

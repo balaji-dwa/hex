@@ -65,6 +65,7 @@ pub(in crate::capture_host) struct Rolling {
     submitted: usize,
     pending: Option<Pending>,
     joined: TranscribedPieces,
+    padded_tail: Option<(usize, usize)>,
     failed: bool,
 }
 
@@ -128,6 +129,7 @@ impl Rolling {
             submitted: 0,
             pending: None,
             joined: TranscribedPieces::default(),
+            padded_tail: None,
             failed: false,
         }
     }
@@ -247,9 +249,11 @@ impl Rolling {
             None => pending.reply.try_recv().ok(),
         };
         match reply {
-            Some(Some(Ok(mut heard))) if !self.cancel.is_cancelled() => {
-                if pending.padded {
-                    trim_padding(&mut heard, pending.valid_frames);
+            Some(Some(Ok(heard))) if !self.cancel.is_cancelled() => {
+                // Remember the timed tail only. Untimed text is spread over
+                // the real frames by append, so it needs no trimming.
+                if pending.padded && !heard.words.is_empty() {
+                    self.padded_tail = Some((self.joined.words.len(), self.joined.text.len()));
                 }
                 self.joined.append(pending.valid_frames, heard);
                 true
@@ -282,20 +286,34 @@ impl Rolling {
                 return None;
             }
         }
-        Some(std::mem::take(&mut self.joined).into_transcript(self.selection.model))
+        // into_transcript applies model lag once across all piece boundaries.
+        let mut heard = std::mem::take(&mut self.joined).into_transcript(self.selection.model);
+        if let Some((word, byte)) = self.padded_tail {
+            trim_padding(&mut heard, word, byte, self.submitted);
+        }
+        Some(heard)
     }
 }
 
-/// Compare starts before rounding: even a one-frame tail contains time zero.
-fn trim_padding(heard: &mut HeardPiece, valid_frames: usize) {
-    let end = valid_frames as i64 * 1000;
-    heard.words.retain_mut(|word| {
-        word.end_ms = word.end_ms.min(end / SECOND as i64);
-        word.start_ms.saturating_mul(SECOND as i64) < end
+/// Compare corrected starts before rounding: even a one-frame tail contains time zero.
+fn trim_padding(heard: &mut TranscriptData, word: usize, byte: usize, frames: usize) {
+    let end = frames as u64 * 1000;
+    let mut tail = heard.words.split_off(word);
+    let count = tail.len();
+    tail.retain_mut(|w| {
+        w.t1 = w.t1.min(end / SECOND as u64);
+        w.t0.saturating_mul(SECOND as u64) < end
     });
-    heard.text = crate::transcription::cjk_spacing::join_pieces(
-        heard.words.iter().map(|word| word.text.as_str()),
-    );
+    if tail.len() != count {
+        heard.text.truncate(byte);
+        let text =
+            crate::transcription::cjk_spacing::join_pieces(tail.iter().map(|w| w.text.as_str()));
+        if !heard.text.is_empty() && !text.is_empty() {
+            heard.text.push(' ');
+        }
+        heard.text.push_str(&text);
+    }
+    heard.words.append(&mut tail);
 }
 
 impl Drop for Rolling {

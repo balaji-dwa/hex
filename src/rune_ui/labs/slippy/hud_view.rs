@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL, PLUS_SMALL};
 
 use super::hud::{COMPOSER, SlippyHud};
-use super::hud_gesture::HudMode;
+use super::hud_gesture::{HudMode, SettledJob};
 use crate::desktop::i18n::{event_age, event_age_at, tr, tr_fill};
 use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
 use crate::slippy::{Role, Status, Task};
@@ -23,8 +23,9 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     let dark = cx.system_dark();
     let p = Paint::new(dark, cx.env().scale);
     cx.foreground(p.text());
+    hud.capture.ribbon.set(cx.window_layout("recording"));
+    hud.capture.chat.set(cx.window_layout("slippy-hud-thread"));
     if hud.mode == HudMode::Capture {
-        hud.capture.ribbon.set(cx.window_layout("recording"));
         return super::capture_view::view(hud, p, state);
     }
     let root = col()
@@ -40,7 +41,27 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
         return root;
     }
     if hud.single_conversation {
-        return super::hud_tasks_view::view(hud, p, dark, root, state);
+        let panel = super::hud_tasks_view::view(hud, p, dark, root, state);
+        // The panel under the chat carries a live walkthrough's controls, so
+        // the top of the screen stays clear and only the ink draws over it.
+        if hud.mode == HudMode::Interactive && hud.capture.phase.live() {
+            return col()
+                .w_full()
+                .h_full()
+                .child(panel)
+                .child(super::capture_view::marks_overlay(hud, p));
+        }
+        if hud.capture.phase.live()
+            || hud.capture.hint.is_some()
+            || !matches!(hud.capture.job, SettledJob::None | SettledJob::Ready)
+        {
+            return col()
+                .w_full()
+                .h_full()
+                .child(panel)
+                .child(super::capture_view::view(hud, p, state).absolute(0., 0.));
+        }
+        return panel;
     }
     let interactive = hud.mode == HudMode::Interactive;
     let left = if interactive {

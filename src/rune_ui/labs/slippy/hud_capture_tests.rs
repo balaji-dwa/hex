@@ -98,17 +98,95 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
 }
 
 #[test]
-fn show_slippy_preserves_draft_and_undo_opens_a_stopped_preview() {
+fn tap_records_under_the_chat_and_close_discards_it_with_the_chat() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     rt.update(|hud, _| hud.draft_mut().text = "draft".into());
-    click(&mut rt, "capture-show");
+    rt.update(|hud, tx| {
+        hud.on_focus(true, tx);
+        hud.on_focus(false, tx);
+    });
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert!(rt.find(COMPOSER).is_some());
+    // The walkthrough's controls sit in a short panel under the chat card,
+    // not at the top or inside the composer; Send comes before Cancel.
+    assert!(rt.find("slippy-capture").is_none());
+    assert!(rt.find("capture-shield").is_none());
+    assert!(rt.find("thread-header").is_none());
+    let rect = |key: &str| {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key));
+        el.unwrap_or_else(|| panic!("{key}")).rect
+    };
+    let [chat_x, chat_y, chat_w, chat_h] = rect("slippy-hud-thread");
+    let [bar_x, bar_y, bar_w, _] = rect("recording");
+    assert_eq!((bar_x, bar_w), (chat_x, chat_w));
+    assert_eq!(bar_y, chat_y + chat_h + 8.);
+    let (field_x, field_y) = rt.find(COMPOSER).unwrap();
+    assert!(field_y < bar_y && field_x > chat_x);
+    let [send_x, send_y, ..] = rect("capture-send");
+    let [cancel_x, cancel_y, ..] = rect("capture-cancel");
+    assert!(send_x < cancel_x && send_y > bar_y && cancel_y > bar_y);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Cancel capture")
+    );
     assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
     assert_eq!(rt.state.draft().unwrap().text, "draft");
+    // The ✕ is invisible at rest yet stays in the accessibility tree, and
+    // shows once the pointer is over the card.
+    assert!(!rt.state.chat_hovered);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("\"name\":\"Close\"")
+    );
+    let (x, y) = rt.find("close").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.);
+    assert!(rt.state.chat_hovered);
+    click(&mut rt, "close");
+    assert_eq!(rt.state.mode, HudMode::Hidden);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
     let mut undo = runtime("mac-slippy-undo", true);
     click(&mut undo, "capture-undo");
     assert_eq!(undo.state.capture.phase, InputPhase::Idle);
     assert!(undo.find("capture-discard").is_some());
     assert!(undo.find("capture-send").is_some());
+    click(&mut undo, "capture-discard");
+    assert_eq!(undo.state.mode, HudMode::Hidden);
+}
+
+#[test]
+fn composer_cancel_discards_the_walkthrough_and_keeps_the_chat() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, _| hud.draft_mut().text = "keep typing".into());
+    click(&mut rt, "capture-cancel");
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
+    assert_eq!(rt.state.capture.job, SettledJob::None);
+    assert!(rt.state.capture.marks.is_empty());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("capture-undo").is_none());
+    assert!(rt.find(COMPOSER).is_some());
+    assert_eq!(rt.state.draft().unwrap().text, "keep typing");
+}
+
+#[test]
+fn a_typed_message_discards_the_walkthrough() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, _| hud.draft_mut().text = "Just text".into());
+    assert!(rt.state.can_send());
+    rt.update(|hud, tx| hud.send(tx));
+    rt.frame(0.);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
+    assert!(rt.state.capture.staged.is_none());
+    assert!(!rt.state.sending());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("slippy-capture").is_none());
 }
 
 #[test]
@@ -116,6 +194,9 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     let cancelled = Arc::new(AtomicBool::new(false));
     rt.update(|hud, _| {
+        hud.capture.phase = InputPhase::Idle;
+        hud.capture.ready = false;
+        hud.capture.job = SettledJob::Ready;
         hud.capture.epoch = Some(AccountEpoch(12));
         hud.capture.generation = 7;
         hud.capture.staged = Some(Context {
@@ -129,6 +210,7 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
             cancelled: cancelled.clone(),
         });
     });
+    rt.settle_all();
     rt.frame(0.);
     assert!(!rt.state.can_send());
     let c = &mut rt.state.capture;
@@ -180,6 +262,8 @@ fn attach_recording(hud: &mut SlippyHud) {
         id: 1,
         frame,
         visible: frame,
+        notch: None,
+        bar_height: 0.,
     });
     hud.capture.marks.clear();
     hud.capture.active = None;
@@ -214,8 +298,8 @@ fn dwell_before_a_box_preserves_highlight_one_in_hud_and_submission() {
     assert_eq!(capture.marks[0].pin, Pin(1));
     let pack = capture.handle.as_ref().unwrap().fixture_submission(start);
     assert!(pack.text.contains("[#1] V1 box"), "{}", pack.text);
-    assert!(pack.text.contains("V1 dwell"));
-    assert!(!pack.text.contains("[#1] V1 dwell"));
+    assert!(!pack.text.contains("dwell"));
+    assert!(!pack.text.contains("#129"));
 }
 
 #[test]
@@ -247,6 +331,8 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
     assert_eq!(future[0].at, at(400));
     assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::UntilShiftUp));
     assert!(hud.capture.active.is_none());
+    assert!(hud.capture.pointer.is_none());
+    assert!(hud.capture.marks[0].ended_at.is_some());
     assert_eq!(hud.capture.marks[0].generation, hud.capture.view);
     let pack = hud
         .capture
@@ -255,4 +341,54 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
         .unwrap()
         .fixture_submission(at(0));
     assert!(pack.text.contains("[#1] V1 ink"), "{}", pack.text);
+}
+
+#[test]
+fn hardware_key_up_cannot_cut_off_a_box_already_completed_on_the_shield() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.update(|hud, _| attach_recording(hud));
+    rt.pointer_down(60., 70.);
+    rt.pointer_move(120., 100.);
+    let key_up = CaptureInstant::now();
+    rt.pointer_up(120., 100.);
+    rt.frame(0.);
+    let committed = rt.state.capture.last_mark_at.unwrap();
+    rt.update(|hud, tx| {
+        hud.apply_action(
+            HudAction::Stop {
+                at: key_up,
+                cancel: false,
+            },
+            tx,
+        );
+    });
+    let handle = rt.state.capture.handle.as_ref().unwrap();
+    assert_eq!(handle.fixture_cutoff(), committed);
+}
+
+#[test]
+fn a_box_finished_before_the_presentation_callback_uses_the_first_frame() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.update(|hud, _| {
+        attach_recording(hud);
+        hud.capture.handle = None;
+    });
+    rt.pointer_down(60., 70.);
+    rt.pointer_move(120., 100.);
+    rt.pointer_up(120., 100.);
+    rt.frame(0.);
+    let start = CaptureInstant::now();
+    rt.state.capture.attach(VisualHandle::fixture(), start);
+    let pack = rt
+        .state
+        .capture
+        .handle
+        .as_ref()
+        .unwrap()
+        .fixture_submission(start);
+    assert!(
+        pack.text.contains("[#1] V1 box 0.00-0.00s"),
+        "{}",
+        pack.text
+    );
 }

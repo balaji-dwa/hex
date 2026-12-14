@@ -117,20 +117,13 @@ pub fn scale(src: &RgbaFrame, edge: u32, bytes: usize) -> RgbaFrame {
     dst
 }
 
-fn webp(frame: &RgbaFrame, lossless: bool) -> Option<Vec<u8>> {
+fn webp(frame: &RgbaFrame, quality: f32, limit: usize) -> Option<Vec<u8>> {
     let mut config = webp::WebPConfig::new().ok()?;
-    if lossless {
-        // SAFETY: libwebp receives an initialized config and a valid preset.
-        if unsafe { libwebp_sys::WebPConfigLosslessPreset(&mut config, 1) } == 0 {
-            return None;
-        }
-    } else {
-        config.quality = 82.;
-        config.method = 1;
-    }
+    config.quality = quality;
+    config.method = 1;
     let encoder = webp::Encoder::from_rgba(&frame.rgba, frame.width, frame.height);
     let data = encoder.encode_advanced(&config).ok()?;
-    (data.len() <= MAX_BYTES).then(|| data.to_vec())
+    (data.len() <= limit).then(|| data.to_vec())
 }
 
 fn png(frame: &RgbaFrame) -> Result<Vec<u8>> {
@@ -147,13 +140,17 @@ fn png(frame: &RgbaFrame) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn encode(frame: &RgbaFrame, lossless: bool) -> Result<Image> {
+fn bounded_webp(frame: &RgbaFrame, quality: f32, limit: usize) -> Option<Vec<u8>> {
+    webp(frame, quality, limit).or_else(|| webp(frame, 65., limit))
+}
+
+fn encode(frame: &RgbaFrame, quality: f32) -> Result<Image> {
     let (width, height) = (frame.width, frame.height);
     ensure!(
         width.min(height) > 0 && width.max(height) <= MAX_EDGE,
         "invalid image dimensions"
     );
-    let (format, bytes) = match webp(frame, lossless) {
+    let (format, bytes) = match bounded_webp(frame, quality, MAX_BYTES) {
         Some(data) => (Format::Webp, data),
         None => (Format::Png, png(frame)?),
     };
@@ -168,7 +165,7 @@ fn encode(frame: &RgbaFrame, lossless: bool) -> Result<Image> {
 pub fn overview(clean: &RgbaFrame, stamps: &[RegionStamp]) -> Result<Image> {
     let mut out = scale(clean, 1600, usize::MAX);
     stamp_region_pins(&mut out, Rect::full(clean), stamps);
-    encode(&out, false)
+    encode(&out, 82.)
 }
 
 pub fn native_crop(clean: &RgbaFrame, r: Rect, stamps: &[RegionStamp]) -> Result<Image> {
@@ -186,7 +183,7 @@ pub fn native_crop(clean: &RgbaFrame, r: Rect, stamps: &[RegionStamp]) -> Result
     }
     let mut out = RgbaFrame::new(clean.t_ms, r.w, r.h, rgba);
     stamp_region_pins(&mut out, r, stamps);
-    encode(&out, true)
+    encode(&out, 85.)
 }
 
 pub fn render(clean: &RgbaFrame, stamps: &[RegionStamp]) -> Result<Images> {
@@ -238,7 +235,21 @@ impl Image {
 mod tests {
     use super::*;
     #[test]
-    fn masked_native_crop_is_lossless_and_overview_is_bounded() {
+    fn oversized_crop_retries_at_lower_quality() {
+        let rgba = (0u32..256 * 256)
+            .flat_map(|i| {
+                let [r, g, b, _] = i.wrapping_mul(2654435761).to_le_bytes();
+                [r, g, b, 255]
+            })
+            .collect();
+        let frame = RgbaFrame::new(0, 256, 256, rgba);
+        let smaller = webp(&frame, 65., MAX_BYTES).unwrap();
+        assert!(webp(&frame, 85., smaller.len()).is_none());
+        assert_eq!(bounded_webp(&frame, 85., smaller.len()).unwrap(), smaller);
+    }
+
+    #[test]
+    fn masked_native_crop_is_lossy_and_overview_is_bounded() {
         let mut frame = RgbaFrame::new(1, 2000, 400, vec![255; 2000 * 400 * 4]);
         let rect = Rect {
             x: 40,
@@ -249,14 +260,14 @@ mod tests {
         super::super::render::mask_secure_fields(&mut frame, &[rect]);
         let image = native_crop(&frame, rect, &[]).unwrap();
         assert_eq!(image.format, Format::Webp);
-        assert_eq!(&image.bytes[12..16], b"VP8L");
+        assert_eq!(&image.bytes[12..16], b"VP8 ");
         assert!(
             image
                 .decode()
                 .unwrap()
                 .rgba
                 .chunks_exact(4)
-                .all(|p| p == [0, 0, 0, 255])
+                .all(|p| p[..3].iter().all(|&v| v < 10) && p[3] == 255)
         );
         let image = overview(&frame, &[]).unwrap();
         assert_eq!((image.width, image.height), (1600, 320));

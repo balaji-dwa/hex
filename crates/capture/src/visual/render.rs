@@ -2,7 +2,7 @@
 //! stay in display points until the host maps their anchors to this frame.
 use super::Pin;
 use crate::model::RgbaFrame;
-use crate::render::{RED, WHITE, draw_pin, polyline, ring};
+use crate::render::{RED, WHITE, annotation_sizes, draw_ink, draw_pin, polyline, ring};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -104,7 +104,7 @@ pub fn plan_crops(frame: &RgbaFrame, stamps: &[RegionStamp]) -> Vec<Crop> {
         let Some(r) = stamp.bounds() else { continue };
         if r.x >= w
             || r.y >= h
-            || (matches!(stamp.region, Region::Box(_))
+            || (matches!(stamp.region, Region::Box(_) | Region::Ink(_))
                 && r.w as f64 * r.h as f64 > 0.4 * w as f64 * h as f64)
         {
             continue;
@@ -169,30 +169,33 @@ pub fn stamp_region_pins(frame: &mut RgbaFrame, transform: Rect, stamps: &[Regio
         };
         let [x, y] = map([r.x, r.y]);
         let [right, bottom] = map([r.right(), r.bottom()]);
-        for (color, width) in [(WHITE, 3.0), (RED, 1.7)] {
-            match &stamp.region {
-                Region::Box(_) => polyline(
-                    frame,
-                    &[[x, y], [right, y], [right, bottom], [x, bottom], [x, y]],
-                    width,
-                    color,
-                ),
-                Region::Ink(path) => polyline(
-                    frame,
-                    &path.iter().copied().map(map).collect::<Vec<_>>(),
-                    width,
-                    color,
-                ),
-                kind => {
-                    let radius = match kind {
-                        Region::Dwell(_) => 12.,
-                        Region::Loop(_) => 18.,
-                        _ => 7.,
-                    };
-                    ring(frame, [x, y], radius, width * 2., color)
+        let ([x, y], [right, bottom]) = if let Region::Ink(path) = &stamp.region {
+            let points = path.iter().copied().map(map).collect::<Vec<_>>();
+            let start = points[0]; // bounds() excludes empty paths
+            // The Annotate outline includes a round dot for a tap.
+            draw_ink(frame, &points, annotation_sizes(w, h).1);
+            (start, start)
+        } else {
+            for (color, width) in [(WHITE, 3.0), (RED, 1.7)] {
+                match &stamp.region {
+                    Region::Box(_) => polyline(
+                        frame,
+                        &[[x, y], [right, y], [right, bottom], [x, bottom], [x, y]],
+                        width,
+                        color,
+                    ),
+                    kind => {
+                        let radius = match kind {
+                            Region::Dwell(_) => 12.,
+                            Region::Loop(_) => 18.,
+                            _ => 7.,
+                        };
+                        ring(frame, [x, y], radius, width * 2., color)
+                    }
                 }
             }
-        }
+            ([x, y], [right, bottom])
+        };
         let margin = 17_f32.min(w / 2.).min(h / 2.);
         let candidates = [
             [x - 21., y - 21.],
@@ -225,6 +228,30 @@ pub fn stamp_region_pins(frame: &mut RgbaFrame, transform: Rect, stamps: &[Regio
 mod tests {
     use super::*;
     #[test]
+    fn ink_taps_and_strokes_are_visible_and_badged_at_the_start() {
+        for path in [vec![[80, 160]], vec![[80, 160], [120, 120], [180, 60]]] {
+            let mut frame = RgbaFrame::new(0, 240, 240, vec![255; 240 * 240 * 4]);
+            let full = Rect::full(&frame);
+            let stroke = path.len() > 1;
+            stamp_region_pins(
+                &mut frame,
+                full,
+                &[RegionStamp {
+                    pin: Pin(1),
+                    region: Region::Ink(path),
+                }],
+            );
+            let green = |x: usize, y: usize| frame.rgba[(y * 240 + x) * 4 + 1];
+            assert!(green(80, 160) < 150);
+            assert!(green(52, 139) < 150);
+            if stroke {
+                assert!(green(120, 120) < 150);
+                assert_eq!(green(52, 39), 255);
+            }
+        }
+    }
+
+    #[test]
     fn crops_merge_only_readable_targets_and_skip_large_boxes() {
         let f = RgbaFrame::new(0, 1800, 900, vec![255; 1800 * 900 * 4]);
         let stamps = [
@@ -237,6 +264,7 @@ mod tests {
                 w: 1500,
                 h: 800,
             }),
+            Region::Ink(vec![[0, 0], [1499, 799]]),
         ]
         .into_iter()
         .enumerate()

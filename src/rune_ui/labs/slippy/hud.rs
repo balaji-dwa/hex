@@ -65,6 +65,8 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
             display: DisplayTarget::UnderPointer,
             keys: KeyPolicy::OnDemand,
             input: OverlayInput::Regions,
+            exclude_from_capture: true,
+            level: rune::OverlayLevel::AboveOverlays,
             ..Default::default()
         })
         .srgb_blend(true)
@@ -102,6 +104,8 @@ pub(in crate::rune_ui) struct SlippyHud {
     pub(super) mode: HudMode,
     pub(super) capture: Capture,
     pub(super) single_conversation: bool,
+    pub(super) chat_hovered: bool,
+    pub(super) close_focused: bool,
     pub(super) snapshot: Snapshot,
     pub(super) new_request: bool,
     pub(super) decoded: HashMap<FileKey, Image>,
@@ -224,9 +228,13 @@ impl SlippyHud {
                 self.refresh(tx);
                 if let Some(overlay) = overlay {
                     overlay.show();
-                    overlay.request_keys();
+                    if !self.capture.phase.live() {
+                        overlay.request_keys();
+                    }
                 }
-                tx.focus_when_shown(COMPOSER, false);
+                if !self.capture.phase.live() {
+                    tx.focus_when_shown(COMPOSER, false);
+                }
             }
         }
         true
@@ -235,6 +243,17 @@ impl SlippyHud {
     fn on_focus(&mut self, focused: bool, tx: &mut Tx) {
         if self.mode != HudMode::Interactive {
             return;
+        }
+        if self.capture.phase.live() {
+            if !self.fixture {
+                gesture(|m| m.composer_focused = focused);
+            }
+            if !focused {
+                self.had_keys = false;
+                self.blur_draft();
+                tx.blur();
+                return;
+            }
         }
         if focused {
             self.had_keys = true;
@@ -512,7 +531,14 @@ impl SlippyHud {
     }
 
     pub(super) fn send(&mut self, tx: &mut Tx) {
-        if self.fixture || self.mode != HudMode::Interactive || !is_active() || !self.can_send() {
+        if self.mode != HudMode::Interactive || !self.can_send() {
+            return;
+        }
+        // A typed message replaces a walkthrough started from the chat.
+        if self.capture.phase.live() {
+            self.discard_walkthrough(tx);
+        }
+        if self.fixture || !is_active() {
             return;
         }
         let target = self.target().cloned();
@@ -553,6 +579,14 @@ impl SlippyHud {
     }
 
     pub(super) fn close(&mut self, tx: &mut Tx) {
+        if self.capture.phase.live() {
+            let chat = self.mode == HudMode::Interactive;
+            self.control(Control::Cancel, tx);
+            // Closing the chat also closes it, not just the walkthrough.
+            if !chat || self.capture.phase.live() {
+                return;
+            }
+        }
         let mode = if self.fixture {
             HudMode::Hidden
         } else {
@@ -708,59 +742,7 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
     }
 }
 
-pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
-    let mut hud = fixture(false);
-    hud.single_conversation = true;
-    hud.capture.enabled = true;
-    if scene == "mac-slippy-chat-show" {
-        return hud;
-    }
-    hud.mode = HudMode::Capture;
-    let c = &mut hud.capture;
-    c.elapsed = Duration::from_secs(12);
-    c.level = 0.86;
-    c.phase = match scene {
-        "mac-slippy-hold" => InputPhase::Hold,
-        "mac-slippy-ribbon" => InputPhase::Walk(InkState::Off),
-        "mac-slippy-inking" => InputPhase::Walk(InkState::Down),
-        "mac-slippy-undo" => {
-            c.job = SettledJob::Grace;
-            c.remaining = Duration::from_millis(2050);
-            return hud;
-        }
-        _ => unreachable!(),
-    };
-    c.view = 1;
-    let mark = |pin, shape, generation| Mark {
-        pin: scrawl_capture::visual::Pin(pin),
-        shape,
-        at: CaptureInstant::ZERO,
-        generation,
-    };
-    c.marks.push(mark(
-        1,
-        Shape::Box([114., 156.], [356., 244.]),
-        u64::from(c.phase == InputPhase::Hold),
-    ));
-    if c.phase == InputPhase::Hold {
-        c.marks
-            .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
-        c.marks
-            .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
-    } else if c.phase == InputPhase::Walk(InkState::Down) {
-        let path = (0..88)
-            .map(|i| {
-                let angle = i as f32 * 0.08;
-                [
-                    438. + 116. * angle.cos() + i as f32 * 0.22,
-                    342. + 54. * angle.sin() - i as f32 * 0.18,
-                ]
-            })
-            .collect();
-        c.active = Some(mark(2, Shape::Ink(path), 1));
-    }
-    hud
-}
+pub(in crate::rune_ui) use capture::capture_fixture;
 
 #[cfg(test)]
 #[path = "hud_tests.rs"]

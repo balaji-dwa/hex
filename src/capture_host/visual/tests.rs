@@ -143,7 +143,7 @@ impl Runtime for Fake {
 
 fn fixture(voice: bool, boxes: usize) -> (Session<Frames>, Fake) {
     let (tx, rx) = mpsc::sync_channel(2);
-    let mut audio = AudioCollector::new(t(0), rx);
+    let mut audio = AudioCollector::new(t(0), rx, Mode::Hold);
     let samples = vec![if voice { 0.15 } else { 0. }; 16_000];
     tx.send(CaptureAudio::Samples {
         samples,
@@ -190,11 +190,19 @@ fn fixture(voice: bool, boxes: usize) -> (Session<Frames>, Fake) {
         ),
     };
     session.views.change(0, Some(scene("Example")));
-    assert!(
-        session
-            .views
-            .sample(&mut session.source, 40, &[[-380., 10., 10., 20.]])
-    );
+    assert!(session.views.accept(
+        probe::Ready {
+            job: session.views.job([-380., 10.], None, false).unwrap(),
+            at: std::time::Instant::now(),
+            finished: t(20),
+            secure: vec![[-380., 10., 10., 20.]],
+            page: None,
+            element: None,
+            changed: false,
+        },
+        20
+    ));
+    assert!(session.views.sample(&mut session.source, 40));
     for i in 0..boxes {
         let x = -330. + 180. * i as f32;
         let at = 200 + i as u64 * 400;
@@ -217,7 +225,7 @@ fn finish(session: Session<Frames>, rt: &mut Fake, ms: u64, cancel: bool) -> Vis
     let shared = rt.shared.clone();
     shared.stop(t(ms), cancel, cancel.then_some(Duration::from_secs(5)));
     let stop = shared.stop.lock().unwrap().clone().unwrap();
-    let capped = stop.cutoff >= session.spec.t0 + limit(session.mode);
+    let capped = session.cap().is_some_and(|cap| stop.cutoff >= cap);
     session.settle(stop, capped, &shared, rt)
 }
 
@@ -231,8 +239,12 @@ fn voiced_boxes_submit_one_ordered_ctx_pack_without_disk() {
     let [pack] = rt.sent.as_slice() else {
         panic!("expected one submission")
     };
-    assert!(pack.text.contains("ctx 1") && pack.text.contains("[#1][#2]"));
-    assert!(pack.text.contains("move this and this"));
+    assert!(pack.text.contains("ctx 1"));
+    assert!(
+        pack.text.contains("\"move this [#1] and this [#2]\""),
+        "{}",
+        pack.text
+    );
     assert_eq!(pack.files[0].name, "01.webp");
     assert!((2..=4).contains(&pack.files.len()));
     assert!(pack.files.iter().map(|f| f.raw.len()).sum::<usize>() <= 8 << 20);
@@ -398,7 +410,7 @@ fn private_views_cannot_request_probes_or_pixels() {
         session.views.change(100, Some(scene(name)));
         assert!(session.views.private);
         assert!(session.views.job([-50., 50.], None, false).is_none());
-        assert!(!session.views.sample(&mut session.source, 200, &[]));
+        assert!(!session.views.sample(&mut session.source, 200));
     }
     assert_eq!(session.source.calls.load(Ordering::Acquire), 1);
 }
@@ -409,8 +421,8 @@ fn secure_fields_mask_native_pixels_before_eager_encode() {
     let rendered = session.views.render(1000);
     let crop = rendered.views[0].frame.images.crops[0].1.decode().unwrap();
     let pixel = |x: usize, y: usize| &crop.rgba[(y * 800 + x) * 4..(y * 800 + x + 1) * 4];
-    assert_eq!(pixel(45, 32), [0, 0, 0, 255]);
-    assert_eq!(pixel(65, 32), [255, 255, 255, 255]);
+    assert!(pixel(45, 32)[..3].iter().all(|&v| v < 10));
+    assert!(pixel(65, 32)[..3].iter().all(|&v| v > 245));
 }
 
 #[test]
@@ -504,6 +516,10 @@ impl VisualHandle {
         }
     }
 
+    pub(crate) fn fixture_cutoff(&self) -> CaptureInstant {
+        self.shared.stop.lock().unwrap().as_ref().unwrap().cutoff
+    }
+
     pub(crate) fn fixture_submission(&self, start: CaptureInstant) -> SubmitPayload {
         let (mut session, mut rt) = fixture(true, 0);
         // Translate the HUD event clock to the fixture's one-second audio clip.
@@ -523,7 +539,6 @@ impl VisualHandle {
 
 #[test]
 fn scroll_and_typing_invalidate_pending_scans_before_and_after_the_first_frame() {
-    use crate::accessibility::visual::SecureMask;
     let (mut session, _) = fixture(false, 0);
     let views = &mut session.views;
     let point = [-240., 60.];
@@ -532,7 +547,7 @@ fn scroll_and_typing_invalidate_pending_scans_before_and_after_the_first_frame()
             job: views.job(point, None, false).unwrap(),
             at: std::time::Instant::now(),
             finished: t(ms),
-            secure: Some(SecureMask(vec![])),
+            secure: vec![],
             page: None,
             element: None,
             changed: false,
@@ -545,6 +560,226 @@ fn scroll_and_typing_invalidate_pending_scans_before_and_after_the_first_frame()
                 event,
             },
         );
-        assert!(views.accept(pending, ms + 1).is_none());
+        assert!(!views.accept(pending, ms + 1));
     }
+}
+
+fn chat_fixture() -> (Session<Frames>, Fake) {
+    let (mut session, mut rt) = fixture(false, 0);
+    session.spec.entry = VisualEntry::Chat;
+    rt.shared = Arc::new(Shared::new(&session.spec));
+    session.mode = Mode::Walk;
+    session.views = ViewTracker::new(
+        Geometry {
+            bounds: [-400., 0., 400., 200.],
+            size: [800, 400],
+        },
+        Mode::Walk,
+    );
+    session.audio = AudioCollector::new(t(0), mpsc::channel().1, Mode::Walk);
+    (session, rt)
+}
+
+#[test]
+fn first_draw_after_long_idle_keeps_only_the_onset_scene_and_starts_a_full_walk() {
+    let (mut session, mut rt) = chat_fixture();
+    assert!(rt.shared.hud.lock().unwrap().ready);
+    session.views.change(0, Some(scene("Reading")));
+    assert!(session.views.sample(&mut session.source, 0));
+    session.views.change(20_000, Some(scene("1Password")));
+    session.views.change(40_000, None);
+    session.input(
+        Input::Observe(TimedInput {
+            at: t(44_000),
+            point: [-200., 25.],
+            event: Event::Click,
+        }),
+        t(44_000),
+        &mut |_| panic!("idle click must not be registered"),
+    );
+    assert!(session.cap().is_none());
+    let draw = TimedInput {
+        at: t(45_000),
+        point: [-200., 25.],
+        event: Event::Draw,
+    };
+    assert!(session.drain_audio(&VecDeque::from([Input::Observe(draw)])));
+    session.views.activate();
+    session.input(Input::Observe(draw), t(45_000), &mut |_| {});
+    assert_eq!(session.cap(), Some(t(165_000)));
+    let calls = session.source.calls.load(Ordering::Relaxed);
+    session.input(
+        Input::Mark(
+            Pin(1),
+            t(45_000),
+            t(45_500),
+            Shape::Ink(vec![[-200., 25.], [-180., 60.]]),
+        ),
+        t(45_500),
+        &mut |_| {},
+    );
+    assert_eq!(session.source.calls.load(Ordering::Relaxed), calls + 1);
+    assert!(matches!(
+        finish(session, &mut rt, 46_000, false),
+        VisualOutcome::Sent
+    ));
+    let text = &rt.sent[0].text;
+    assert!(
+        text.contains("Walk 1.0s") && text.contains("[#1] V1 ink 0.00-0.50s"),
+        "{text}"
+    );
+    assert!(text.contains("Screen") && !text.contains("Reading") && !text.contains("private view"));
+}
+
+#[test]
+fn idle_send_drops_the_preview_and_never_submits_it() {
+    let (mut session, mut rt) = chat_fixture();
+    session.views.change(0, None);
+    assert!(session.views.sample(&mut session.source, 0));
+    assert!(matches!(
+        finish(session, &mut rt, 180_000, false),
+        VisualOutcome::DroppedEmpty
+    ));
+    assert!(rt.sent.is_empty());
+}
+
+#[test]
+fn typed_walkthrough_stages_drawings_without_dispatching_a_second_message() {
+    let (mut session, mut rt) = chat_fixture();
+    session.views.change(0, None);
+    let mark = Input::Mark(Pin(1), t(100), t(300), Shape::Point([-100., 80.]));
+    let mut batch = VecDeque::from([mark]);
+    assert!(session.drain_audio(&batch));
+    session.views.activate();
+    session.input(batch.pop_front().unwrap(), t(400), &mut |_| {});
+    rt.shared.stage.store(true, Ordering::Release);
+    let VisualOutcome::SilentBoxesToComposer {
+        text_context,
+        attachments,
+    } = finish(session, &mut rt, 500, false)
+    else {
+        panic!("expected context")
+    };
+    assert!(text_context.contains("[#1] V1"));
+    assert!(!attachments.is_empty());
+    assert!(rt.sent.is_empty());
+}
+
+#[test]
+fn stills_recover_without_ax_and_leave_pixels_outside_the_window_visible() {
+    struct Missing;
+    impl FrameSource for Missing {
+        fn frame(&mut self, _: u64) -> Option<RgbaFrame> {
+            None
+        }
+    }
+    let (mut session, _) = fixture(false, 0);
+    let mut tiny = scene("Example");
+    tiny.bounds = [-390., 10., 20., 20.];
+    tiny.covered.push([-230., 60., 40., 60.]);
+    session.views.change(100, Some(tiny));
+    for ms in [100, 450] {
+        assert!(!session.views.sample(&mut Missing, ms));
+    }
+    session.input(
+        Input::Mark(Pin(1), t(500), t(550), Shape::Point([-200., 80.])),
+        t(560),
+        &mut |_| {},
+    );
+    let rendered = session.views.render(600);
+    assert_eq!(rendered.missed, 0);
+    let frame = &rendered.views.last().unwrap().frame;
+    assert_eq!(frame.t_ms, 550);
+    let image = frame.images.crops[0].1.decode().unwrap();
+    assert!(
+        image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 220)
+            .count()
+            > image.rgba.len() / 8
+    );
+}
+
+#[test]
+fn a_slow_still_cannot_move_onset_past_the_first_drawing_or_voice_block() {
+    for (draw, expected) in [(44_940, 44_940), (45_040, 45_000)] {
+        let (mut session, _) = chat_fixture();
+        let (tx, rx) = mpsc::channel();
+        session.audio = AudioCollector::new(t(0), rx, Mode::Walk);
+        tx.send(CaptureAudio::Samples {
+            samples: vec![0.1; 1600],
+            sample_rate: 16_000,
+            captured_through: t(45_100),
+        })
+        .unwrap();
+        let batch = VecDeque::from([Input::Observe(TimedInput {
+            at: t(draw),
+            point: [-200., 25.],
+            event: Event::Draw,
+        })]);
+        assert!(session.drain_audio(&batch));
+        assert_eq!(session.audio.first_voice_ms(), Some(45_000));
+        assert_eq!(session.cap(), Some(t(expected + 120_000)));
+    }
+}
+
+#[test]
+fn retrigger_waits_for_cancelled_capture_but_leaves_live_recordings_alone() {
+    let shared = Shared::new(&spec());
+    assert_eq!(shared.retire(), Err(StartError::Busy));
+    assert!(shared.stop.lock().unwrap().is_none());
+    shared.stop(t(100), true, None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while shared.action.lock().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            shared.hud.lock().unwrap().status = Status::Sealing;
+            shared.released.notify_all();
+        });
+        assert_eq!(shared.retire(), Ok(()));
+        assert_eq!(shared.hud.lock().unwrap().status, Status::Sealing);
+    });
+    for status in [Status::Grace, Status::Paused, Status::Failed, Status::Done] {
+        let shared = Shared::new(&spec());
+        shared.hud.lock().unwrap().status = status;
+        assert_eq!(shared.retire(), Ok(()));
+        assert!(shared.cancelled.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn motion_and_clicks_never_freeze_a_view_or_consume_the_mark_budget() {
+    let (mut session, _) = fixture(true, 0);
+    let point = [-220., 80.];
+    for (ms, event) in [(50, Event::Move), (220, Event::Move)]
+        .into_iter()
+        .chain((221..400).map(|ms| (ms, Event::Click)))
+    {
+        session.views.observe(
+            ms,
+            TimedInput {
+                at: t(ms),
+                point,
+                event,
+            },
+        );
+    }
+    assert_eq!(session.views.marks(), 0);
+    assert!(session.views.sample(&mut session.source, 450));
+    assert!(
+        session
+            .views
+            .mark(&mut session.source, Pin(1), 480, 500, Shape::Point(point))
+            .is_some()
+    );
+    let rendered = session.views.render(600);
+    let frame = &rendered.views[0].frame;
+    assert_eq!(frame.t_ms, 450);
+    assert_eq!(frame.marks.len(), 1);
+    assert_eq!(frame.marks[0].pin, Pin(1));
+    assert_eq!(rendered.missed, 0);
 }

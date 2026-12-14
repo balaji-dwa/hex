@@ -16,14 +16,13 @@ flume = "0.12.0"
 hound = "3.5.1"
 libc = "0.2.189"
 png = "0.18.1"
-# webp exposes WebPConfig but not WebPConfigLosslessPreset.
-libwebp-sys = "0.9.6"
 webp = { version = "0.3.1", default-features = false }
 scrawl-router = { path = "../router" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tracing = "0.1.44"
 block2 = "0.6.2"
 capture-core = { path = "../capture-core" }
 core-foundation = "0.10.0"

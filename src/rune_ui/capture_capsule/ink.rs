@@ -26,11 +26,15 @@ use scrawl_capture::sketch::{slice_laser_window, smooth_ink_points, smooth_laser
 
 use crate::capture_host::InkSource;
 
+#[path = "ink_stroke.rs"]
+mod paint;
+pub(crate) use paint::{layer, stroke, tip};
+
 /// How long the laser's tail trails its tip.
 const TAIL_MS: u64 = 420;
 /// Lifted ink stays this long, then fades over as long again.
-const INK_HOLD_MS: u64 = 650;
-const INK_FADE_MS: u64 = 650;
+pub(crate) const INK_HOLD_MS: u64 = 650;
+pub(crate) const INK_FADE_MS: u64 = 650;
 /// The start glow rises over the first 0.12 s and is gone by 1.1 s.
 const GLOW_RISE_MS: f32 = 120.0;
 const GLOW_FALL_MS: [f32; 2] = [350.0, 1100.0];
@@ -163,7 +167,7 @@ impl Scene {
 }
 
 /// A lifted ink stroke's opacity `age_ms` after it lifted.
-fn ink_alpha(age_ms: u64) -> f32 {
+pub(crate) fn ink_alpha(age_ms: u64) -> f32 {
     if age_ms <= INK_HOLD_MS {
         return 1.0;
     }
@@ -674,16 +678,7 @@ pub(crate) fn view(s: &InkState, cx: &mut rune::Cx<InkState>) -> El {
     }
     // Each stroke fades as one, so its overlapping segments don't darken.
     for (points, alpha) in &scene.ink {
-        let segments = points.windows(2).map(|pair| {
-            let width = |p: f32| 4.5 * p.clamp(0.55, 1.15);
-            (
-                pair[0].0,
-                pair[1].0,
-                (width(pair[0].1) + width(pair[1].1)) * 0.5,
-            )
-        });
-        let dot = (points.len() == 1).then(|| (points[0].0, points[0].0, 4.5 * points[0].1));
-        if let Some(layer) = layer(segments.chain(dot), ink_red(), 2.0) {
+        if let Some(layer) = stroke(points) {
             root = root.child(layer.opacity(*alpha));
         }
     }
@@ -706,13 +701,8 @@ pub(crate) fn view(s: &InkState, cx: &mut rune::Cx<InkState>) -> El {
     if let Some(core) = layer(laser(|w| 0.9 * w.powf(0.82)), laser_hot(), 2.0) {
         root = root.child(core.opacity(0.95));
     }
-    if let Some([x, y]) = scene.tip {
-        root = root.child(
-            el().absolute(x - 2.0, y - 2.0)
-                .size(4.0, 4.0)
-                .radius(2.0)
-                .fill(ink_red()),
-        );
+    if let Some(at) = scene.tip {
+        root = root.child(tip(at));
     }
     root
 }
@@ -789,48 +779,6 @@ fn draw_surface(drawing: bool, scale: f32, space: crate::capture_host::InkSpace)
             },
         )
         .child(regions)
-}
-
-/// One canvas holding `segments` (from, to, width), cropped to their bounds
-/// plus `pad` so a blur or opacity layer covers only what it draws.
-pub(crate) fn layer(
-    segments: impl Iterator<Item = ([f32; 2], [f32; 2], f32)>,
-    color: Color,
-    pad: f32,
-) -> Option<El> {
-    let segments: Vec<_> = segments.collect();
-    let reach = segments.iter().map(|s| s.2).fold(0.0_f32, f32::max) * 0.5 + pad;
-    let mut lo = [f32::INFINITY; 2];
-    let mut hi = [f32::NEG_INFINITY; 2];
-    for (a, b, _) in &segments {
-        for p in [a, b] {
-            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
-            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
-        }
-    }
-    if segments.is_empty() {
-        return None;
-    }
-    let origin = [lo[0] - reach, lo[1] - reach];
-    let local = |p: [f32; 2]| [p[0] - origin[0], p[1] - origin[1]];
-    let shape = segments.iter().fold(Shape::new(), |shape, &(a, b, width)| {
-        if a == b {
-            shape.line(
-                local(a),
-                [local(a)[0] + 0.01, local(a)[1]],
-                width,
-                LineCap::Round,
-                color,
-            )
-        } else {
-            shape.line(local(a), local(b), width, LineCap::Round, color)
-        }
-    });
-    Some(
-        canvas(shape)
-            .absolute(origin[0], origin[1])
-            .size(hi[0] - lo[0] + 2.0 * reach, hi[1] - lo[1] + 2.0 * reach),
-    )
 }
 
 #[cfg(test)]

@@ -71,6 +71,7 @@ pub(crate) enum Status {
 pub(crate) struct VisualHudSnapshot {
     pub id: SessionId,
     pub mode: Mode,
+    pub ready: bool,
     pub elapsed: Duration,
     pub remaining: Duration,
     pub level: f32,
@@ -103,12 +104,12 @@ pub(crate) enum VisualOutcome {
 pub(crate) enum StartError {
     LabOff,
     AnnotateRecording,
+    AudioUnavailable,
     PermissionDenied,
     Busy,
 }
 
-// Frames can be encoded before the last HUD mark. Reserve the entire
-// deliberate range so implicit targets never require relabeling pixels.
+// Only deliberate marks consume pin IDs.
 pub(crate) const MAX_MARKS: usize = 128;
 
 pub(crate) enum Shape {
@@ -179,6 +180,8 @@ struct Shared {
     stop: Mutex<Option<StopSignal>>,
     cancelled: Arc<AtomicBool>,
     hud: Mutex<VisualHudSnapshot>,
+    released: std::sync::Condvar,
+    stage: AtomicBool,
     action: Mutex<Option<Action>>,
     outcome: Mutex<Option<VisualOutcome>>,
 }
@@ -192,9 +195,11 @@ impl Shared {
         Self {
             stop: Mutex::default(),
             cancelled: Arc::default(),
+            released: Default::default(),
             hud: Mutex::new(VisualHudSnapshot {
                 id: spec.id,
                 mode,
+                ready: spec.entry == VisualEntry::Chat,
                 elapsed: Duration::ZERO,
                 remaining: limit(mode),
                 level: 0.,
@@ -203,6 +208,7 @@ impl Shared {
                 private: false,
                 view_generation: 0,
             }),
+            stage: AtomicBool::new(false),
             action: Mutex::default(),
             outcome: Mutex::default(),
         }
@@ -221,6 +227,33 @@ impl Shared {
             cancelled: self.cancelled.clone(),
             undo,
         });
+    }
+
+    fn retire(&self) -> Result<(), StartError> {
+        let status = self.hud.lock().unwrap().status;
+        if !self.cancelled.load(Ordering::Acquire)
+            && !matches!(
+                status,
+                Status::Grace | Status::Paused | Status::Failed | Status::Done
+            )
+        {
+            return Err(StartError::Busy);
+        }
+        self.discard();
+        // Recording owns the lease until freeze completes. A cancelled
+        // worker may still be inside a synchronous SCK call.
+        let (hud, _) = self
+            .released
+            .wait_timeout_while(
+                self.hud.lock().unwrap(),
+                Duration::from_millis(300),
+                |hud| hud.status == Status::Recording,
+            )
+            .unwrap();
+        if hud.status == Status::Recording {
+            return Err(StartError::Busy);
+        }
+        Ok(())
     }
 
     fn discard(&self) {
@@ -314,15 +347,19 @@ impl Drop for VisualHandle {
 
 fn permissions() -> bool {
     use crate::desktop::onboarding::{PermissionState, microphone_state};
-    use scrawl_capture::capture::{accessibility_granted, screen_capture_usable};
-    screen_capture_usable(false)
-        && accessibility_granted()
-        && microphone_state() == PermissionState::Ready
+    use scrawl_capture::capture::screen_capture_usable;
+    screen_capture_usable(true) && microphone_state() == PermissionState::Ready
 }
 
 static CURRENT: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
 
 pub(crate) fn begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
+    try_begin(spec).inspect_err(|reason| {
+        tracing::warn!(target: "hex::slippy", ?reason, "Cannot begin visual capture");
+    })
+}
+
+fn try_begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
     if !crate::labs::slippy_visual_capture_enabled() {
         return Err(StartError::LabOff);
     }
@@ -341,12 +378,7 @@ pub(crate) fn begin(spec: VisualStartSpec) -> Result<VisualHandle, StartError> {
     {
         let mut current = CURRENT.lock().unwrap();
         if let Some(prev) = current.upgrade() {
-            let status = prev.hud.lock().unwrap().status;
-            match status {
-                Status::Grace => prev.discard(),
-                Status::Done => {}
-                _ => return Err(StartError::Busy),
-            }
+            prev.retire()?;
         }
         *current = Arc::downgrade(&shared);
     }

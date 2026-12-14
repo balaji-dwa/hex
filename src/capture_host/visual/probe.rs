@@ -1,5 +1,4 @@
-//! Probe metadata asynchronously. The capture worker verifies the secure
-//! mask again against the still before the frame ring can retain it.
+//! Optional AX and browser metadata. Frame acquisition never waits for this worker.
 use super::*;
 use crate::slippy::{
     BridgeReply, InspectPoint,
@@ -27,6 +26,16 @@ pub(super) fn contains([x, y, w, h]: [f64; 4], [px, py]: [f32; 2]) -> bool {
 }
 
 impl Scene {
+    pub fn screen(bounds: [f64; 4]) -> Self {
+        Self {
+            pid: 0,
+            window: 0,
+            app: "Screen".into(),
+            bundle: String::new(),
+            bounds,
+            covered: vec![],
+        }
+    }
     pub fn private(&self) -> bool {
         scrawl_capture::capture::visual::private_bundle(&self.bundle)
             || matches!(
@@ -42,7 +51,8 @@ impl Scene {
             NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid)?
                 .bundleIdentifier()
                 .map(|id| id.to_string())
-        })?;
+        })
+        .unwrap_or_default();
         Some(Self {
             pid: w.pid,
             window: w.id,
@@ -88,7 +98,7 @@ pub(super) struct Ready {
     pub job: Job,
     pub at: Instant,
     pub finished: CaptureInstant,
-    pub secure: Option<crate::accessibility::visual::SecureMask>,
+    pub secure: Vec<[f64; 4]>,
     pub page: Option<Page>,
     pub element: Option<Element>,
     pub changed: bool,
@@ -137,8 +147,13 @@ impl Browser {
     fn inspect(&mut self, result: &mut Ready, web: ([f64; 4], String)) {
         let job = &result.job;
         let (rect, url) = web;
+        if !contains(rect, job.point) {
+            return;
+        }
+        // AX already verified the WebArea owner. The bridge can enrich
+        // this with a revision and selectors when the active tab agrees.
+        result.page = Page::verified(&url, None);
         if !super::super::context_probe::is_chromium(Some(&job.scene.bundle))
-            || !contains(rect, job.point)
             || scrawl_capture::capture::frontmost_external_pid() != Some(job.scene.pid)
             || Scene::at(job.point).as_ref() != Some(&job.scene)
         {
@@ -217,7 +232,7 @@ struct Queue {
 }
 impl Queue {
     fn push(&mut self, job: Job) {
-        if self.closed || job.scene.private() {
+        if self.closed || job.scene.pid == 0 || job.scene.private() {
             return;
         }
         if let Some(shadow) = self
@@ -273,13 +288,7 @@ impl Probe {
                     if Scene::at(job.point).as_ref() != Some(&job.scene) {
                         continue;
                     }
-                    let Some(ax) = crate::accessibility::visual::read(
-                        job.scene.pid,
-                        job.point,
-                        job.target.is_none(),
-                    ) else {
-                        continue;
-                    };
+                    let ax = crate::accessibility::visual::read(job.scene.pid, job.point);
                     if pending.0.lock().unwrap().closed {
                         break;
                     }
@@ -323,6 +332,40 @@ impl Drop for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ax_web_area_supplies_a_scrubbed_url_without_a_chromium_bridge() {
+        let mut scene = super::super::tests::scene("Browser");
+        scene.bundle = "com.apple.Safari".into();
+        let rect = scene.bounds;
+        let mut result = Ready {
+            job: Job {
+                view: ViewId(1),
+                scene_gen: 1,
+                scene,
+                point: [-100., 20.],
+                target: Some(Pin(1)),
+                speculative: false,
+            },
+            at: Instant::now(),
+            finished: CaptureInstant::ZERO,
+            secure: vec![],
+            page: None,
+            element: None,
+            changed: false,
+        };
+        Browser::default().inspect(
+            &mut result,
+            (
+                rect,
+                "https://example.org/docs?token=private#fragment".into(),
+            ),
+        );
+        let page = result.page.unwrap();
+        assert_eq!(page.url, "https://example.org/docs");
+        assert_eq!(page.revision, None);
+        assert!(result.element.is_none());
+    }
+
     #[test]
     fn queue_coalesces_and_evicts_speculation_first() {
         let mut q = Queue::default();
