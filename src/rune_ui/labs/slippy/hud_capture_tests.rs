@@ -98,7 +98,7 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
 }
 
 #[test]
-fn tap_records_in_the_composer_and_close_discards_it_with_the_chat() {
+fn tap_records_under_the_chat_and_close_discards_it_with_the_chat() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     rt.update(|hud, _| hud.draft_mut().text = "draft".into());
     rt.update(|hud, tx| {
@@ -107,13 +107,27 @@ fn tap_records_in_the_composer_and_close_discards_it_with_the_chat() {
     });
     assert_eq!(rt.state.mode, HudMode::Interactive);
     assert!(rt.find(COMPOSER).is_some());
-    // The walkthrough's controls sit in the composer, not at the top.
+    // The walkthrough's controls sit in a short panel under the chat card,
+    // not at the top or inside the composer; Send comes before Cancel.
     assert!(rt.find("slippy-capture").is_none());
     assert!(rt.find("capture-shield").is_none());
-    let (_, bar) = rt.find("recording").unwrap();
-    let (_, send) = rt.find("capture-send").unwrap();
-    let (_, field) = rt.find(COMPOSER).unwrap();
-    assert!(bar > SIZE.1 / 2. && send > SIZE.1 / 2. && bar < field);
+    assert!(rt.find("thread-header").is_none());
+    let rect = |key: &str| {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key));
+        el.unwrap_or_else(|| panic!("{key}")).rect
+    };
+    let [chat_x, chat_y, chat_w, chat_h] = rect("slippy-hud-thread");
+    let [bar_x, bar_y, bar_w, _] = rect("recording");
+    assert_eq!((bar_x, bar_w), (chat_x, chat_w));
+    assert_eq!(bar_y, chat_y + chat_h + 8.);
+    let (field_x, field_y) = rt.find(COMPOSER).unwrap();
+    assert!(field_y < bar_y && field_x > chat_x);
+    let [send_x, send_y, ..] = rect("capture-send");
+    let [cancel_x, cancel_y, ..] = rect("capture-cancel");
+    assert!(send_x < cancel_x && send_y > bar_y && cancel_y > bar_y);
     assert!(
         rt.accessibility_json()
             .to_string()
@@ -121,6 +135,18 @@ fn tap_records_in_the_composer_and_close_discards_it_with_the_chat() {
     );
     assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
     assert_eq!(rt.state.draft().unwrap().text, "draft");
+    // The ✕ is invisible at rest yet stays in the accessibility tree, and
+    // shows once the pointer is over the card.
+    assert!(!rt.state.chat_hovered);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("\"name\":\"Close\"")
+    );
+    let (x, y) = rt.find("close").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.);
+    assert!(rt.state.chat_hovered);
     click(&mut rt, "close");
     assert_eq!(rt.state.mode, HudMode::Hidden);
     assert_eq!(rt.state.capture.phase, InputPhase::Idle);

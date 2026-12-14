@@ -104,6 +104,8 @@ pub(in crate::rune_ui) struct SlippyHud {
     pub(super) mode: HudMode,
     pub(super) capture: Capture,
     pub(super) single_conversation: bool,
+    pub(super) chat_hovered: bool,
+    pub(super) close_focused: bool,
     pub(super) snapshot: Snapshot,
     pub(super) new_request: bool,
     pub(super) decoded: HashMap<FileKey, Image>,

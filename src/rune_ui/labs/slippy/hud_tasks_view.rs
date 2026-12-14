@@ -9,7 +9,7 @@ use super::hud::{COMPOSER, SlippyHud};
 use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
-use crate::rune_ui::controls::{Paint, pulsing_dot, status_dot};
+use crate::rune_ui::controls::{CAPSULE, Paint, pulsing_dot, status_dot};
 use crate::slippy::{ActiveTaskStatusItem, AttachmentMeta, Role, Status};
 
 const SINGLE_PANEL_W: f32 = 368.0;
@@ -21,6 +21,9 @@ const BUBBLE_R: f32 = 16.0;
 const BUBBLE_TIGHT_R: f32 = 5.0;
 const GROUP_GAP: f32 = 3.0;
 const TURN_GAP: f32 = 10.0;
+const PANEL_GAP: f32 = 8.0;
+const CLOSE_INSET: f32 = 8.0;
+const CLOSE_REST_OPACITY: f32 = 0.02;
 
 fn slate() -> Color {
     rune::color::hex("#4E6A83").unwrap_or(Color::BLACK)
@@ -187,10 +190,20 @@ pub(super) fn view<S: 'static>(
     root: El,
     state: HudState<S>,
 ) -> El {
-    let panel = if hud.mode == HudMode::Interactive {
-        interactive_panel(hud, p, dark, state)
-    } else {
+    let panel = if hud.mode != HudMode::Interactive {
         peek_panel(hud, p, dark, state)
+    } else if hud.capture.phase.live() {
+        // A walkthrough started from the chat records in a short panel
+        // under the card, so the composer stays a plain message field.
+        col()
+            .key("slippy-hud-column")
+            .shrink()
+            .min_h(0.0)
+            .gap(PANEL_GAP)
+            .child(interactive_panel(hud, p, dark, state))
+            .child(recording_panel(hud, p, dark, state))
+    } else {
+        interactive_panel(hud, p, dark, state)
     };
     let stage = row()
         .key("slippy-hud-stage")
@@ -204,38 +217,6 @@ pub(super) fn view<S: 'static>(
 }
 
 fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
-    let age = hud.selected().map(|task| age_for(hud, task.updated_at));
-    let header = row()
-        .key("thread-header")
-        .h(44.0)
-        .pl(14.0)
-        .pr(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(header_dot(hud, p, dark))
-        .child(
-            text(tr("Slippy"))
-                .key("title")
-                .font(p.title())
-                .color(p.text())
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
-        .children(age.filter(|a| !a.is_empty()).map(|age| {
-            text(&age)
-                .key("time")
-                .font(p.tabular(p.meta()))
-                .color(p.faint())
-        }))
-        .child(action_icon(
-            p,
-            "close",
-            &CLOSE_SMALL,
-            tr("Close"),
-            move |model, tx| state(model).close(tx),
-        ));
-
     let scroll_key = hud
         .selected()
         .map(|task| format!("conversation-{}", task.ts))
@@ -251,11 +232,44 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
         .scroll_bar(p.k);
 
     single_glass(p, dark, "slippy-hud-thread", SINGLE_PANEL_W)
-        .child(header)
-        .child(divider(p, dark))
+        .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
         .child(viewport)
         .child(divider(p, dark))
         .child(composer_tray(hud, p, dark, state))
+        .child(hover_close(hud, p, dark, state))
+}
+
+/// The chat's ✕ floats in the top-right inset and shows only while the
+/// pointer is over the card or the ✕ has keyboard focus. Rune drops opacity-0
+/// elements from input and the accessibility tree, so at rest it stays at an
+/// invisible `CLOSE_REST_OPACITY` to remain reachable by Tab and VoiceOver.
+fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
+    let border = if dark {
+        p.text().alpha(0.10)
+    } else {
+        p.k.c.border_base.alpha(0.55)
+    };
+    row()
+        .key("close-chip")
+        .pin(None, Some(CLOSE_INSET), Some(CLOSE_INSET), None)
+        .size(CAPSULE.close, CAPSULE.close)
+        .center()
+        .radius(CAPSULE.close / 2.0)
+        .fill(p.k.c.bg_base.alpha(0.92))
+        .border(p.hair, border)
+        .opacity(if hud.chat_hovered || hud.close_focused {
+            1.0
+        } else {
+            CLOSE_REST_OPACITY
+        })
+        .on_focus_within_change(move |model: &mut S, inside, _| state(model).close_focused = inside)
+        .child(action_icon(
+            p,
+            "close",
+            &CLOSE_SMALL,
+            tr("Close"),
+            move |model, tx| state(model).close(tx),
+        ))
 }
 
 fn messages_column(hud: &SlippyHud, p: Paint, dark: bool) -> El {
@@ -612,7 +626,7 @@ fn sending_caption_row(p: Paint) -> El {
 
 #[path = "hud_composer.rs"]
 mod composer;
-use composer::composer_tray;
+use composer::{composer_tray, recording_panel};
 
 fn peek_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
     let age = hud.selected().map(|task| age_for(hud, task.updated_at));

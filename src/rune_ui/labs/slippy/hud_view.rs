@@ -42,8 +42,8 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     }
     if hud.single_conversation {
         let panel = super::hud_tasks_view::view(hud, p, dark, root, state);
-        // The composer carries a live walkthrough's controls, so the top of
-        // the screen stays clear and only the ink draws over it.
+        // The panel under the chat carries a live walkthrough's controls, so
+        // the top of the screen stays clear and only the ink draws over it.
         if hud.mode == HudMode::Interactive && hud.capture.phase.live() {
             return col()
                 .w_full()
