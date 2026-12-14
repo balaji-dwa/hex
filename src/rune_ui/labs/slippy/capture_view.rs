@@ -13,7 +13,7 @@ use super::{
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::ink;
 use crate::rune_ui::controls::{CAPSULE, METRICS, MODAL, Paint, status_dot};
-use rune::{Anim, Color, El, LineCap, Tx, canvas, col, el, row, text};
+use rune::{Anim, Color, El, LineCap, Shadow, SystemMaterial, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 use scrawl_capture::sketch::smooth_ink_points;
 
@@ -34,6 +34,10 @@ struct Metrics {
     core: f32,
     divider_h: f32,
     keycap_h: f32,
+    /// The floating capsule's tint over its frosted glass.
+    glass_tint: f32,
+    /// The notch island's tint over its frosted glass.
+    island_tint: f32,
 }
 
 const CAPTURE: Metrics = Metrics {
@@ -49,21 +53,31 @@ const CAPTURE: Metrics = Metrics {
     core: 8.,
     divider_h: 16.,
     keycap_h: 18.,
+    glass_tint: 0.62,
+    island_tint: 0.76,
 };
 
 /// Buttons sit as far in from the pill's end as from its top and bottom.
 const BUTTON_INSET: f32 = (CAPSULE.banner_h - CAPSULE.close) / 2.;
 
-/// The pill's surface: a black island fused with the notch, or a floating
-/// capsule below the menu bar. While recording it is keyed `recording`, so
-/// the HUD's window layout of that key covers the whole pill.
+/// The pill's surface: dark frosted glass, either an island fused with the
+/// notch or a floating capsule below the menu bar. While recording it is
+/// keyed `recording`, so the HUD's window layout of that key covers the
+/// whole pill.
 fn pill(dp: Paint, notch: Option<[f32; 2]>, live: bool, body: El) -> El {
-    let mut shell = row().justify_center().hit();
+    let mut shell = row()
+        .justify_center()
+        .hit()
+        .system_material(SystemMaterial::Glass)
+        .box_shadow(Shadow::core_animation(0., 1., 2., Color::BLACK.alpha(0.30)))
+        .box_shadow(Shadow::core_animation(
+            0.,
+            12.,
+            22.,
+            Color::BLACK.alpha(0.36),
+        ));
     if live {
         shell = shell.key("recording");
-    }
-    for shadow in &dp.k.elevation.overlay {
-        shell = shell.box_shadow(*shadow);
     }
     match notch {
         Some([w, h]) => shell
@@ -71,14 +85,15 @@ fn pill(dp: Paint, notch: Option<[f32; 2]>, live: bool, body: El) -> El {
             .pt(h)
             .corners([0., 0., CAPTURE.island_radius, CAPTURE.island_radius])
             .continuous_corners()
-            // The notch is black hardware; the island continues it.
-            .fill(Color::BLACK)
-            .border_sides([0., dp.hair, dp.hair, dp.hair], dp.k.light(0.10)),
+            // Deep enough to continue the black hardware notch, light enough
+            // that the flare below it reads as glass.
+            .fill(Color::BLACK.alpha(CAPTURE.island_tint))
+            .border_sides([0., dp.hair, dp.hair, dp.hair], dp.k.light(0.16)),
         None => shell
             .radius(CAPSULE.radius)
             .continuous_corners()
-            .fill(dp.k.c.bg_base)
-            .border_gradient(dp.hair, dp.k.light(0.12), dp.k.light(0.03)),
+            .fill(dp.k.c.bg_base.alpha(CAPTURE.glass_tint))
+            .border_gradient(dp.hair, dp.k.light(0.22), dp.k.light(0.06)),
     }
     .child(body)
 }

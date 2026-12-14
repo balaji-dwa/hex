@@ -43,9 +43,9 @@ fn slate_accent(p: Paint, dark: bool) -> Color {
 
 fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
     let border = if dark {
-        p.text().alpha(0.09)
+        p.text().alpha(0.14)
     } else {
-        p.k.c.border_base.alpha(0.42)
+        Color::WHITE.alpha(0.65)
     };
     let contact = Shadow::core_animation(
         0.0,
@@ -68,7 +68,7 @@ fn single_glass(p: Paint, dark: bool, key: &str, width: f32) -> El {
         .radius(PANEL_RADIUS)
         .continuous_corners()
         .system_material(SystemMaterial::Glass)
-        .fill(p.k.c.bg_base.alpha(if dark { 0.84 } else { 0.90 }))
+        .fill(p.k.c.bg_base.alpha(if dark { 0.58 } else { 0.66 }))
         .border(p.hair, border)
         .box_shadow(contact)
         .box_shadow(ambient)
