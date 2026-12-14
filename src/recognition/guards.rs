@@ -82,7 +82,7 @@ pub(super) struct Release {
     pub(super) capture: bool,
     /// Whether the active capture deferred its start tone until it becomes
     /// intentional (either because the microphone was released or because
-    /// bare-Option Hold mode shares short Option taps with Planner).
+    /// Slippy HUD shares the first key of a Hold shortcut).
     pub(super) deferred_tone: bool,
 }
 

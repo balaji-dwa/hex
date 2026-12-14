@@ -4,6 +4,7 @@ use rune_theme_opencode::icons;
 
 use super::{Paint, Planner, Slide, model};
 
+mod day;
 mod slides;
 
 pub(super) fn copy(key: &str, value: impl Into<String>, p: Paint) -> El {
@@ -406,21 +407,7 @@ pub(super) fn view(planner: &Planner, cx: &mut Cx<Planner>) -> El {
         planner.slide.title()
     };
 
-    let subtitle = if planner.slide == Slide::DayView {
-        match planner.option_mode {
-            super::OptionPeekMode::TapOrHold => {
-                "Check off steps here, tap or hold ⌥ Option, or use Today’s Steps in the menu bar."
-            }
-            super::OptionPeekMode::TapOnly => {
-                "Check off steps here, tap ⌥ Option to pin Today’s Steps, or hold it to glance."
-            }
-            super::OptionPeekMode::MenuBarOnly => {
-                "Check off steps here, or open Today’s Steps from Hex’s menu bar anytime."
-            }
-        }
-    } else {
-        planner.slide.subtitle()
-    };
+    let subtitle = planner.slide.subtitle();
 
     let body = match planner.slide {
         Slide::Progress => slides::weekly_review(planner, p),
@@ -431,7 +418,7 @@ pub(super) fn view(planner: &Planner, cx: &mut Cx<Planner>) -> El {
         Slide::Today => slides::today_slide(planner, p),
         Slide::Outcome => slides::outcome_slide(planner, p),
         Slide::Breakdown => slides::breakdown(planner, p),
-        Slide::DayView => slides::day_view(planner, p),
+        Slide::DayView => day::day_view(planner, p),
     };
 
     // Keep outer and card padding identical across every slide so the header never jumps.

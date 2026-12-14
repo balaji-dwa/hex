@@ -10,10 +10,6 @@ pub(crate) fn is_active() -> bool {
     slippy::active()
 }
 
-pub(crate) fn chord_active() -> bool {
-    is_active() && gesture(|machine| machine.chord_active())
-}
-
 pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
     let (disposition, action, rearm, cancel_dictation) = gesture(|machine| {
         if !is_active() {

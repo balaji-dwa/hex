@@ -71,17 +71,17 @@ fn planner_first_week_setup_then_daily_commit_shows_day_view_recap() {
     assert_eq!(rt.state.slide, Slide::Picture);
     enter(&mut rt);
     assert_eq!(rt.state.slide, Slide::Today);
-    fill(&mut rt, 1, "Ship checkable Option todos");
+    fill(&mut rt, 1, "Ship a daily checklist");
     enter(&mut rt);
     assert_eq!(rt.state.slide, Slide::Outcome);
-    fill(&mut rt, 2, "Checkable Option task cards");
+    fill(&mut rt, 2, "Checkable task cards");
     fill(&mut rt, 3, "Clicking a task checks it off and saves");
     enter(&mut rt);
     assert_eq!(rt.state.slide, Slide::Breakdown);
     fill(&mut rt, 9, "ab");
     tap(&mut rt, "add-step");
     assert!(rt.state.steps.is_empty());
-    fill(&mut rt, 9, "Make Option cards interactive");
+    fill(&mut rt, 9, "Make task cards interactive");
     tap(&mut rt, "add-step");
     assert_eq!(rt.state.steps.len(), 1);
     tap(&mut rt, "planner-next");
@@ -303,31 +303,7 @@ fn planner_yes_done_checks_all_yesterday_steps_and_edit_plan_rolls_back_on_cance
 }
 
 #[test]
-fn planner_detects_bare_option_dictation_hotkey_and_moves_focus_on_enter() {
-    let mut settings = crate::app_settings::AppSettings {
-        shortcut_mode: crate::dictation::ShortcutMode::Hold,
-        dictation_hotkey: crate::app_settings::HotkeyBinding {
-            modifiers: crate::app_settings::HotkeyModifiers {
-                option: Some(crate::app_settings::ModifierSide::Either),
-                ..Default::default()
-            },
-            key: None,
-        },
-        ..Default::default()
-    };
-    assert!(dictation_uses_bare_option(&settings));
-    assert_eq!(option_peek_mode(&settings), OptionPeekMode::TapOnly);
-
-    // Bare Option in Toggle mode reserves Option taps for Toggle dictation.
-    settings.shortcut_mode = crate::dictation::ShortcutMode::Toggle;
-    assert_eq!(option_peek_mode(&settings), OptionPeekMode::MenuBarOnly);
-
-    // Non-bare-Option shortcut (e.g. Option+Shift) supports both tap and hold peek.
-    settings.shortcut_mode = crate::dictation::ShortcutMode::Hold;
-    settings.dictation_hotkey.modifiers.shift = Some(crate::app_settings::ModifierSide::Either);
-    assert!(!dictation_uses_bare_option(&settings));
-    assert_eq!(option_peek_mode(&settings), OptionPeekMode::TapOrHold);
-
+fn planner_adapts_yesterday_hints_and_moves_focus_on_enter() {
     // Adaptive Yesterday footer hint reflects selection and blocker-note focus.
     let mut rt = runtime();
     rt.state = fixture(Slide::Yesterday);
@@ -617,8 +593,8 @@ fn fixture(slide: Slide) -> Planner {
     ledger.days.push(model::Day {
         date: 20_777,
         problem: "Make the daily planning overlay feel effortless".into(),
-        deliverable: "A clean morning planning flow with checkable Option tasks".into(),
-        criteria: "Every slide is scannable and Option clicks persist immediately".into(),
+        deliverable: "A clean morning planning flow with a daily checklist".into(),
+        criteria: "Every slide is scannable and checked steps save immediately".into(),
         committed: slide == Slide::DayView,
         breakdown_started: true,
         carry_over: if slide == Slide::Breakdown {
@@ -632,7 +608,7 @@ fn fixture(slide: Slide) -> Planner {
                 done: true,
             },
             model::Step {
-                text: "Make Option task cards checkable".into(),
+                text: "Make task cards checkable".into(),
                 done: false,
             },
             model::Step {

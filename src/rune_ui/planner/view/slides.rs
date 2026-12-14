@@ -299,7 +299,7 @@ pub(super) fn focus_slide(planner: &Planner, p: Paint) -> El {
             8,
             Some("What would make this a good week?"),
             Some("The clear outcome you’ll look back on seven days from now."),
-            "e.g. Use the planner every morning and check off steps with Option",
+            "e.g. Use the planner every morning and check off steps each afternoon",
             2,
             5,
             EnterAction::Advance,
@@ -530,7 +530,7 @@ pub(super) fn today_slide(planner: &Planner, p: Paint) -> El {
         1,
         None,
         Some("One clear sentence is plenty."),
-        "e.g. Ship the checkable Option todo list and verify dark and light mode",
+        "e.g. Ship the daily checklist and verify dark and light mode",
         2,
         6,
         EnterAction::Advance,
@@ -551,7 +551,7 @@ pub(super) fn outcome_slide(planner: &Planner, p: Paint) -> El {
             2,
             Some("What will you deliver?"),
             Some("The concrete output you want finished by the end of the day."),
-            "e.g. A merged PR and verified local macOS build with checkable Option tasks",
+            "e.g. A merged PR and verified local macOS build with a working checklist",
             2,
             5,
             EnterAction::FocusField("answer-3"),
@@ -562,7 +562,7 @@ pub(super) fn outcome_slide(planner: &Planner, p: Paint) -> El {
             3,
             Some("How will you know it’s done?"),
             Some("A crisp finish line so you don’t keep drifting or gold-plating."),
-            "e.g. Holding Option shows today’s steps, clicking checks them off, and all tests pass",
+            "e.g. ⌥⇧P opens today’s steps, clicking checks them off, and all tests pass",
             2,
             5,
             EnterAction::Advance,
@@ -763,94 +763,4 @@ pub(super) fn breakdown(planner: &Planner, p: Paint) -> El {
     }
 
     body.child(list)
-}
-
-pub(super) fn day_view(planner: &Planner, p: Paint) -> El {
-    let day = planner.ledger.day_ref(planner.date);
-    let steps = day.map(|d| d.steps.as_slice()).unwrap_or(&[]);
-    let total = steps.len();
-    let done = steps.iter().filter(|s| s.done).count();
-    let all_done = total > 0 && done == total;
-
-    let mut body = col().key("day-view").w_full().gap(16.);
-
-    body = body.child(
-        inset_card("day-commitment", p)
-            .child(
-                col()
-                    .w_full()
-                    .gap(3.)
-                    .child(section_label("Focus", p))
-                    .child(copy("day-focus", &planner.fields[1].text, p)),
-            )
-            .child(el().w_full().h(p.hair).fill(p.k.c.border_muted))
-            .child(
-                col()
-                    .w_full()
-                    .gap(3.)
-                    .child(section_label("Deliverable", p))
-                    .child(copy("day-deliverable", &planner.fields[2].text, p)),
-            )
-            .child(el().w_full().h(p.hair).fill(p.k.c.border_muted))
-            .child(
-                col()
-                    .w_full()
-                    .gap(3.)
-                    .child(section_label("Done when", p))
-                    .child(copy("day-criteria", &planner.fields[3].text, p)),
-            ),
-    );
-
-    let mut step_section = col().key("day-steps").w_full().gap(10.).child(
-        row()
-            .w_full()
-            .center_y()
-            .child(
-                text("Today’s steps")
-                    .font(p.k.ty.ui_medium)
-                    .color(p.text())
-                    .grow(1.),
-            )
-            .child(
-                text(if all_done {
-                    "All done".into()
-                } else {
-                    format!("{done} of {total} done")
-                })
-                .font(p.k.ty.small_medium.features("'tnum' 1"))
-                .color(if all_done { p.success() } else { p.muted() }),
-            ),
-    );
-
-    if total > 0 {
-        let ratio = (done as f32 / total as f32).clamp(0.0, 1.0);
-        step_section = step_section.child(
-            row()
-                .key("day-progress")
-                .w_full()
-                .h(4.)
-                .radius(999.)
-                .fill(p.k.c.layer_02)
-                .clip_soft(0.)
-                .child(el().h_full().w_frac(ratio).radius(999.).fill(if all_done {
-                    p.k.c.success.fg
-                } else {
-                    p.text()
-                })),
-        );
-    }
-
-    for (index, step) in steps.iter().enumerate() {
-        step_section = step_section.child(check_row(
-            format!("today-step-{index}"),
-            &step.text,
-            step.done,
-            p,
-            move |state, _| {
-                state.toggle_today_step(index);
-            },
-        ));
-    }
-
-    body.child(step_section)
 }

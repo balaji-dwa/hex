@@ -104,6 +104,7 @@ enum Target {
     Capture,
     CaptureReplay,
     PasteLast,
+    PlannerSteps,
     /// Labs › Model switch shortcut.
     ModelSwitch,
     /// Labs › Meeting shortcut.
@@ -120,6 +121,7 @@ impl Target {
             Self::Capture => "annotate",
             Self::CaptureReplay => "annotate-replay",
             Self::PasteLast => "paste-last",
+            Self::PlannerSteps => "planner-steps",
             Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
             Self::Screenshot => "screenshot",
@@ -163,9 +165,14 @@ fn carbon_chord(binding: RuntimeHotkey) -> Option<(u16, u32)> {
 
 /// The shortcuts to register while secure input is on, the first of any
 /// two on the same chord kept.
-fn chords(hotkeys: RuntimeHotkeys, screenshots: [Option<RuntimeHotkey>; 2]) -> Vec<Chord> {
+fn chords(
+    hotkeys: RuntimeHotkeys,
+    screenshots: [Option<RuntimeHotkey>; 2],
+    planner: bool,
+) -> Vec<Chord> {
     let [screenshot, screenshot_record] = screenshots;
     let candidates = [
+        (Target::PlannerSteps, planner.then(planner_binding)),
         (Target::Capture, hotkeys.capture),
         (Target::CaptureReplay, hotkeys.capture_replay),
         (Target::PasteLast, hotkeys.paste_last),
@@ -286,6 +293,9 @@ impl Held {
     /// The edges to send, `true` for down.
     fn pressed(&mut self, target: Target) -> &'static [bool] {
         if self.0.contains(&target) {
+            if target == Target::PlannerSteps {
+                return &[];
+            }
             &[false, true]
         } else {
             self.0.push(target);
@@ -383,7 +393,11 @@ fn poll() {
     let secure = enabled();
     let sink = sink();
     let wanted = if secure && sink.is_some() && !crate::app_settings::shortcuts_suspended() {
-        chords(crate::app_settings::runtime_hotkeys(), screenshot_hotkeys())
+        chords(
+            crate::app_settings::runtime_hotkeys(),
+            screenshot_hotkeys(),
+            crate::rune_ui::planner::macos::enabled_now(),
+        )
     } else {
         Vec::new()
     };
@@ -520,6 +534,11 @@ fn deliver(chord: Chord, down: bool) {
         physical_keys::snapshot(),
     );
     match chord.target {
+        Target::PlannerSteps
+            if down
+                && (current & FUNCTION_KEY_MASK != 0
+                    || crate::app_settings::shortcuts_suspended()
+                    || !crate::rune_ui::planner::macos::enabled_now()) => {}
         #[cfg(hex_capture)]
         Target::Screenshot | Target::ScreenshotRecord => {
             crate::screenshots::key(crate::screenshots::Key {
@@ -727,7 +746,7 @@ mod tests {
             ..RuntimeHotkeys::default()
         };
         let screenshot = HotkeyBinding::screenshot_default().runtime();
-        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None])
+        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None], false)
             .iter()
             .map(|chord| chord.target)
             .collect();
@@ -735,10 +754,30 @@ mod tests {
         assert!(targets.contains(&Target::PasteLast));
         assert!(targets.contains(&Target::Screenshot));
         assert!(
-            chords(RuntimeHotkeys::default(), [None, None])
+            chords(RuntimeHotkeys::default(), [None, None], false)
                 .iter()
                 .all(|chord| chord.target != Target::Capture)
         );
+    }
+
+    #[test]
+    fn planner_registers_only_while_enabled_and_ignores_repeat_presses() {
+        let registered = |enabled| {
+            chords(RuntimeHotkeys::default(), [None, None], enabled)
+                .into_iter()
+                .find(|c| c.target == Target::PlannerSteps)
+        };
+        assert!(registered(false).is_none());
+        let chord = registered(true).unwrap();
+        assert_eq!(
+            (chord.code, chord.modifiers),
+            (35, CARBON_OPTION | CARBON_SHIFT)
+        );
+        let mut held = Held::default();
+        assert_eq!(held.pressed(chord.target), &[true]);
+        assert!(held.pressed(chord.target).is_empty());
+        assert_eq!(held.released(chord.target), &[false]);
+        assert_eq!(held.pressed(chord.target), &[true]);
     }
 
     #[test]
@@ -748,7 +787,7 @@ mod tests {
             paste_last: Some(option_shift_s()),
             ..RuntimeHotkeys::default()
         };
-        let registered = chords(hotkeys, [None, None]);
+        let registered = chords(hotkeys, [None, None], false);
         assert_eq!(registered.len(), 1);
         assert_eq!(registered[0].target, Target::Capture);
     }

@@ -1,9 +1,7 @@
 //! Shortcut and control transitions for dictation. Capture boundaries belong to the audio owner.
 use super::*;
 
-/// Requested by the Option-key Planner overlay when a user clicks a step or
-/// Pin while an Option-triggered dictation is recording, so releasing Option
-/// never transcribes or pastes into the active app.
+/// Planner and the Slippy HUD can cancel a shortcut capture before release.
 static CANCEL_SHORTCUT_DICTATION: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn cancel_shortcut_dictation() {
@@ -38,30 +36,6 @@ pub(super) fn drain_planner_cancel(
         )?;
     }
     Ok(())
-}
-
-pub(super) fn observe_planner_option_tap(
-    detector: &mut crate::rune_ui::planner::peek::OptionTapDetector,
-    input_event: crate::suppression::InputEvent,
-    capture_at: CaptureInstant,
-) -> bool {
-    let enabled = crate::rune_ui::planner::macos::enabled_now()
-        && crate::rune_ui::planner::macos::option_tap_enabled_now();
-    let defer = crate::app_settings::double_tap_lock()
-        && crate::rune_ui::planner::macos::bare_option_tap_only_now();
-    enabled && detector.observe(input_event, capture_at, defer)
-}
-
-pub(super) fn poll_planner_option_tap(
-    detector: &mut crate::rune_ui::planner::peek::OptionTapDetector,
-    recording: bool,
-) {
-    if crate::rune_ui::planner::macos::enabled_now()
-        && crate::rune_ui::planner::macos::option_tap_enabled_now()
-        && detector.poll_deferred(CaptureInstant::now(), recording)
-    {
-        crate::rune_ui::planner::macos::on_option_tap();
-    }
 }
 
 /// Brings the HUD and the Caps Lock light up with the press, then starts the
@@ -106,7 +80,7 @@ pub(super) fn handle_hotkey_action(
             }
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
-            // the tone its cold press (or Planner bare-Option tap sharing)
+            // the tone its cold press (or the Slippy HUD chord)
             // deferred.
             release.begin_with_deferred_tone(defer_start_tone);
             // Labs › Return to app: this paste goes back to the app in front
@@ -126,8 +100,8 @@ pub(super) fn handle_hotkey_action(
             // retracts it. A released microphone confirms only once it
             // delivers audio, and its output opens only then: opening a slow
             // (Bluetooth) output while the microphone starts held back the
-            // microphone's first audio (#3127). Bare-Option Hold mode with
-            // Planner enabled also defers until the hold is intentional.
+            // microphone's first audio (#3127). Slippy HUD also defers the
+            // tone for a hold that could turn into its chord.
             if !release.deferred_tone {
                 feedback::play_provisional_start();
             }
@@ -203,13 +177,15 @@ pub(super) fn handle_hotkey_action(
             crate::meeting::toggle_from_shortcut();
             emit_engine_state(events, false, worker, device)
         }
-        HotkeyAction::PasteLast => {
-            // The paste chord's modifier press started a provisional capture.
+        HotkeyAction::PasteLast | HotkeyAction::PlannerSteps => {
+            // Either chord's modifier press may have started a provisional capture.
             release.deferred_tone = false;
             context.cancel();
             feedback::retract_start();
             dictation.cancel()?;
-            if let Err(error) = worker.paste_last() {
+            if action == HotkeyAction::PlannerSteps {
+                crate::rune_ui::planner::macos::toggle_peek();
+            } else if let Err(error) = worker.paste_last() {
                 feedback::play(Tone::Error);
                 events.dictation(DictationPhase::Failed(error.into()), "")?;
             }

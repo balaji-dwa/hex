@@ -34,6 +34,7 @@ fn test_tap_context(takes_escape: bool) -> (EventTapContext, mpsc::Receiver<Obse
         microphone_key: Mutex::new(crate::app_settings::MicrophoneKey::default()),
         shortcut_suppression: Mutex::new(ShortcutSuppression::default()),
         function_held: AtomicBool::new(false),
+        planner_key_held: AtomicBool::new(false),
     };
     (context, receiver)
 }
@@ -5535,20 +5536,11 @@ fn a_stuck_function_flag_still_reads_neutral() {
 }
 
 #[test]
-fn a_stuck_power_key_still_reads_neutral_and_allows_option_alone() {
+fn a_stuck_power_key_still_reads_neutral() {
     // macOS can leave Power / Touch ID (0x7F / 127) reading as held after a
-    // screen lock or sleep wake. It must not block neutral detection, Planner's
-    // Option-held preview, or stale-key recovery.
+    // screen lock or sleep wake. It must not block neutral detection or stale-key recovery.
     assert!(neutral_with(|| 0, |code| code == POWER_KEY_CODE));
     assert_eq!(held_key_with(|code| code == POWER_KEY_CODE), None);
-    assert!(option_alone_with(OPTION_KEY_MASK, |code| {
-        code == LEFT_OPTION_KEY_CODE || code == POWER_KEY_CODE
-    }));
-    // Real typing keys still fail option_alone_with even when Power is stuck.
-    const V_KEY: u16 = 9;
-    assert!(!option_alone_with(OPTION_KEY_MASK, |code| {
-        code == LEFT_OPTION_KEY_CODE || code == POWER_KEY_CODE || code == V_KEY
-    }));
 
     let now = capture_time();
     let mut hotkey = test_hotkey(false, now);
@@ -5939,4 +5931,74 @@ fn slippy_walk_keeps_clicks_drags_and_wheel_on_the_passive_tap() {
     assert_eq!(key & pointer, 0);
     assert_eq!(passive & pointer, pointer);
     assert_eq!(tap_masks(true).0 & CAPTURE_POINTER_MASK, 0);
+}
+
+#[test]
+fn planner_tap_swallows_both_edges_and_only_dispatches_the_first_down() {
+    use crate::app_settings::{LEFT_SHIFT_MASK, RIGHT_SHIFT_MASK};
+    use crate::rune_ui::planner::macos::set_enabled_for_test;
+
+    let (mut context, receiver) = test_tap_context(false);
+    let mut edge = |kind, flags, repeat: bool| {
+        // SAFETY: Only this callback sees the locally owned keyboard event.
+        unsafe {
+            let event = CGEventCreate(ptr::null_mut());
+            assert!(!event.is_null());
+            CGEventSetType(event, kind);
+            CGEventSetTimestamp(event, capture_time().as_nanos());
+            CGEventSetFlags(event, flags);
+            CGEventSetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE, 35);
+            CGEventSetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT, i64::from(repeat));
+            let result = event_callback(ptr::null_mut(), kind, event, (&raw mut context).cast());
+            CFRelease(event.cast_const());
+            result.is_null()
+        }
+    };
+    let chord = OPTION_KEY_MASK | SHIFT_KEY_MASK;
+    assert!(!edge(EVENT_KEY_DOWN, chord, false), "the lab is off");
+    assert!(!edge(EVENT_KEY_UP, 0, false));
+    set_enabled_for_test(true);
+    crate::app_settings::set_hotkey_capture_active(true);
+    assert!(!edge(EVENT_KEY_DOWN, chord, false));
+    assert!(!edge(EVENT_KEY_UP, 0, false));
+    crate::app_settings::set_hotkey_capture_active(false);
+    for flags in [
+        0,
+        OPTION_KEY_MASK,
+        SHIFT_KEY_MASK,
+        chord | COMMAND_KEY_MASK,
+        chord | CONTROL_KEY_MASK,
+        chord | FUNCTION_KEY_MASK,
+    ] {
+        assert!(!edge(EVENT_KEY_DOWN, flags, false));
+        assert!(!edge(EVENT_KEY_UP, 0, false));
+    }
+    receiver.try_iter().for_each(drop);
+    let mut machine = test_hotkey(false, capture_time());
+    for sides in [
+        LEFT_OPTION_MASK | LEFT_SHIFT_MASK,
+        RIGHT_OPTION_MASK | RIGHT_SHIFT_MASK,
+    ] {
+        assert!(!is_chord_evidence(
+            35,
+            chord | sides,
+            RuntimeHotkeys::default()
+        ));
+        assert!(edge(EVENT_KEY_DOWN, chord | sides, false));
+        assert!(edge(EVENT_KEY_DOWN, chord | sides, true));
+        assert!(edge(EVENT_KEY_DOWN, 0, true));
+        assert!(edge(EVENT_KEY_UP, 0, false));
+        let events = receiver.try_iter().collect::<Vec<_>>();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            machine.process(events[0].event, events[0].capture_at),
+            Some(HotkeyAction::PlannerSteps)
+        );
+        assert_eq!(machine.process(events[1].event, events[1].capture_at), None);
+    }
+    assert!(edge(EVENT_KEY_DOWN, chord, false));
+    set_enabled_for_test(false);
+    assert!(edge(EVENT_KEY_UP, 0, false), "finish the owned press");
+    assert!(!edge(EVENT_KEY_DOWN, chord, false));
+    assert!(!edge(EVENT_KEY_UP, 0, false));
 }

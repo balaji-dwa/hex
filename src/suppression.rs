@@ -490,29 +490,6 @@ pub(crate) fn alpha_shift_now() -> bool {
         != 0
 }
 
-const LEFT_OPTION_KEY_CODE: u16 = 58;
-const RIGHT_OPTION_KEY_CODE: u16 = 61;
-
-/// Whether only Option is held (no Shift, Command, Control, or non-Option key),
-/// so shortcuts like ⌥⇧V, ⌥⇧S, ⌥←, and Option-typed accents never trigger peek.
-fn option_alone_with(flags: u64, mut key_down: impl FnMut(u16) -> bool) -> bool {
-    (flags & NEUTRAL_BLOCKING_MODIFIERS) == crate::app_settings::OPTION_KEY_MASK
-        && held_key_with(|code| {
-            code != LEFT_OPTION_KEY_CODE && code != RIGHT_OPTION_KEY_CODE && key_down(code)
-        })
-        .is_none()
-}
-
-/// Read-only observation: true only while Option is held by itself.
-pub(crate) fn option_alone_held_now() -> bool {
-    if crate::rune_ui::labs::slippy::hud::chord_active() {
-        return false;
-    }
-    // SAFETY: a read-only CoreGraphics state query.
-    let flags = unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) };
-    option_alone_with(flags, input_is_held)
-}
-
 /// The modifier flags that keep a keyboard from reading neutral. Caps Lock's
 /// alpha shift is a toggle rather than a hold, and arrow-key metadata can
 /// leave SecondaryFn set after release, which `recover_stale_keys_with`
@@ -613,6 +590,7 @@ struct EventTapContext {
     shortcut_suppression: Mutex<ShortcutSuppression>,
     /// Whether the session tap's last flags change held Fn.
     function_held: AtomicBool,
+    planner_key_held: AtomicBool,
 }
 
 fn send_input(context: &EventTapContext, event: InputEvent, capture_at: CaptureInstant) -> bool {

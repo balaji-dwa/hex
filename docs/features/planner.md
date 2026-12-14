@@ -79,21 +79,9 @@ Keyboard navigation works without global interception:
 
 ```ts
 Today’s Steps floating overlay                         // planner.peek
-├── Entry modes (resolved from dictation_hotkey + shortcut_mode)
-│   ├── TapOrHold (dictation != bare Option)
-│   │   ├── Clean Option tap (< 280 ms) -> toggle pinned open/closed
-│   │   ├── Hold Option alone (>= 280 ms) -> temporary preview; release hides
-│   │   └── Menu bar › Today’s Steps -> toggle pinned open/closed
-│   ├── TapOnly (dictation == bare Option in Hold mode)
-│   │   ├── Clean Option tap (< 280 ms) -> toggle pinned open/closed
-│   │   │   └── double_tap_lock on -> defer 300 ms; 2nd press cancels (zero flash)
-│   │   ├── Hold Option alone (>= 280 ms) -> preview while held, beside the dictation
-│   │   │   ├── Clicking a step or Pin cancels that dictation (nothing pastes)
-│   │   │   └── Start tone waits until hold registers so Option taps stay silent
-│   │   └── Menu bar › Today’s Steps -> toggle pinned open/closed
-│   └── MenuBarOnly (dictation == bare Option in Toggle mode)
-│       ├── Option tap/hold -> reserved for Toggle dictation (no overlay action)
-│       └── Menu bar › Today’s Steps -> toggle pinned open/closed
+├── Toggle from any app
+│   ├── ⌥⇧P (Option + Shift + P) -> toggle once per press
+│   └── Menu bar › Today’s Steps -> same toggle
 ├── States (display under pointer, upper-right, non-activating panel)
 │   ├── Committed plan -> focus, progress bar, checkable steps (in-place order),
 │   │                     Open planner button; All done banner when complete
@@ -105,21 +93,16 @@ Today’s Steps floating overlay                         // planner.peek
 │   ├── Clicking a step toggles & saves immediately (and cancels any Option capture)
 │   │   └── When pinned -> selects row & requests keys for ↑↓ / Space / Enter / Esc
 │   ├── Losing overlay window focus -> clears selection & keyboard hint
-│   └── Intentional dictation (>= 300 ms or control/API) unpins; while Option
-│       is not held it hides, as do lock / sleep / opening Planner / disabling Lab
+│   └── Intentional dictation, lock, sleep, opening Planner or disabling the Lab closes the card
 ```
 
-In `TapOnly` mode (bare Option in Hold mode with Labs › Planner on), the
-dictation or second-dictation shortcut bound to bare Option defers its start
-tone until the 300 ms intentional-hold threshold so short Option taps that
-toggle Today's Steps stay silent without a 40 ms blip; non-Option shortcuts,
-raw dictation, Caps Lock, and Toggle mode keep their normal 40 ms provisional
-start tone. Short-tap provisional captures (< 280 ms) are cancelled rather than
-finished so stray background audio is never transcribed, and provisional
-presses never unpin an already-pinned Today's Steps card — so tapping Option
-while pinned closes it cleanly without flickering back open. Once dictation
-passes the 300 ms intentional-hold threshold (or starts via control/API),
-Today's Steps unpins, and stays up only while Option is still held.
+The macOS event tap takes both edges of the physical P key with either
+Option and either Shift, ignoring repeats and excluding Command, Control
+and Fn. Secure Input uses the same shortcut via Carbon. The shortcut is
+inactive while recording a new binding or while shortcuts are paused.
+A modifier press may have started a provisional dictation. The shortcut
+cancels it before toggling the card. Bare Option taps and holds keep the
+usual dictation behavior and tone timing.
 
 Drafts save after edits and immediately on navigation, step toggles, or
 dismissal, using Hex's crash-safe owner-only writer (0600 on macOS). A failed
@@ -132,12 +115,13 @@ Sources: [ledger and validation](../../src/rune_ui/planner/model.rs),
 [flow and saving](../../src/rune_ui/planner/mod.rs),
 [slide chrome and helpers](../../src/rune_ui/planner/view/mod.rs),
 [slide layouts](../../src/rune_ui/planner/view/slides.rs),
-[Today’s Steps overlay and gesture detectors](../../src/rune_ui/planner/peek.rs),
+[Today’s Steps overlay](../../src/rune_ui/planner/peek.rs),
 [native schedule and presentation](../../src/rune_ui/planner/macos.rs),
 [macOS runtime pump](../../src/macos_rune.rs),
 [menu-bar item](../../src/macos_rune/status_item.rs),
-[recognition tap & tone deferral](../../src/recognition.rs),
-[hotkey tone-deferral predicate](../../src/recognition/hotkeys.rs),
+[session tap](../../src/suppression/session.rs),
+[secure-input shortcuts](../../src/suppression/secure_input.rs),
+[shortcut actions](../../src/recognition/capture_actions.rs),
 [login item adapter](../../src/desktop/login_item.rs).
 
 Checks: [model tests](../../src/rune_ui/planner/model/tests.rs) cover input
@@ -146,32 +130,24 @@ triage seeding, step toggling, commit gates, private persistence,
 restart/bypass, and damaged files.
 [Planner UI tests](../../src/rune_ui/planner/tests.rs) drive both flows,
 yesterday check-in and carry-over triage, Yes/Not yet step sync, safe Edit plan
-rollback, `OptionPeekMode` resolution (`TapOrHold`, `TapOnly`, `MenuBarOnly`),
+rollback,
 adaptive Yesterday footer hints, multi-field Enter focus movement, editing
 arrows, pasted input, failed saves, manual reopen to DayView, two-stage Escape,
 header Y consistency and 1024×768 fit assertions, native Eastern date
 calculation, and offscreen renders of all nine slides in both appearances.
 [Peek tests](../../src/rune_ui/planner/peek.rs) cover visibility rules,
-checkable/pinnable/keyboard-controllable pinned steps, window-blur highlight
-clearing (`on_focus`), read-only drafts, empty/mode-adapted footer and button
-copy, `OptionTapDetector` (clean tap, hold, chords, keys, clicks, double-tap
-300 ms deferral), `HoldPreviewGate::tick` + `OptionTapDetector` consistency at
-100, 200, 279, 280, and 400 ms from both closed and pinned, real-sequence
-tap-to-close / hold / double-tap-lock behavior against `DictationHotkey`
-(`option_tap_closes_pinned_overlay_even_when_option_starts_provisional_dictation`),
-100-task scrolling, and light/dark renders of base, pinned, keyboard-selected,
-all-done, draft, and empty states.
-[Hotkey tests](../../src/recognition/hotkeys.rs) cover cancelling active
-capture on overlay click (`cancelling_active_capture_prevents_option_release_from_transcribing`)
-and narrowing start-tone deferral exclusively to bare-Option Hold dictation
-(`planner_only_defers_start_tone_for_bare_option_hold_dictation`).
+step checking, keyboard navigation, window-blur selection clearing,
+read-only drafts, footer hints, 100-task scrolling and light/dark renders.
+[Tap tests](../../src/suppression/tests.rs) exercise suppression, modifier
+sides, repeats, releases and Lab gating. [Hotkey tests](../../src/recognition/hotkeys.rs)
+cover provisional cancellation, bare Option dictation and start tones.
 `planner_is_searchable_and_its_toggle_reveals_its_pane_only_on_macos` in
 [pane tests](../../src/rune_ui/tests/panes.rs) exercises the Labs card list and
 sidebar visibility.
 
 Proof limits: these offscreen and unit checks do not prove real microphone
 transcription/paste into another app after clicking a step in Today’s Steps,
-real physical Option taps/double-taps, login after a real reboot, VoiceOver
+physical ⌥⇧P presses, login after a real reboot, VoiceOver
 behavior, multiple physical monitors, or ordering of real system dialogs.
 Native panels use floating levels rather than kiosk mode; OS shortcuts remain
 usable by design.

@@ -8,13 +8,12 @@ use std::time::{Duration, Instant};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use super::controls::Paint;
-use crate::app_settings::{AppSettings, HotkeyBinding};
 use model::{Day, Ledger, Step};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 mod model;
-pub(crate) mod peek;
+mod peek;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -64,49 +63,9 @@ impl Slide {
             }
             Self::Breakdown => "Keep today to 3–5 concrete steps so you stay calm and on track.",
             Self::DayView => {
-                "Check off steps here, tap or hold ⌥ Option, or use Today’s Steps in the menu bar."
+                "Check off steps here or open Today’s Steps with ⌥⇧P or from the menu bar."
             }
         }
-    }
-}
-
-/// How Option interacts with Today's Steps given the user's dictation shortcut and mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum OptionPeekMode {
-    /// Dictation doesn't use bare Option: tap Option to toggle pinned, hold Option to peek, or use menu bar.
-    #[default]
-    TapOrHold,
-    /// Dictation uses bare Option in Hold mode: tap Option to toggle pinned, or hold Option to see the list while dictating, or use menu bar.
-    TapOnly,
-    /// Dictation uses bare Option in Toggle mode: Option tap starts/stops dictation, so Today's Steps opens from the menu bar.
-    MenuBarOnly,
-}
-
-fn binding_is_bare_option(binding: &HotkeyBinding) -> bool {
-    let m = binding.modifiers;
-    binding.key.is_none()
-        && m.option.is_some()
-        && m.control.is_none()
-        && m.shift.is_none()
-        && m.command.is_none()
-        && !m.function
-}
-
-pub(super) fn dictation_uses_bare_option(settings: &AppSettings) -> bool {
-    binding_is_bare_option(&settings.dictation_hotkey)
-        || settings
-            .second_dictation_hotkey
-            .as_ref()
-            .is_some_and(binding_is_bare_option)
-}
-
-pub(super) fn option_peek_mode(settings: &AppSettings) -> OptionPeekMode {
-    if !dictation_uses_bare_option(settings) {
-        OptionPeekMode::TapOrHold
-    } else if settings.shortcut_mode == crate::dictation::ShortcutMode::Toggle {
-        OptionPeekMode::MenuBarOnly
-    } else {
-        OptionPeekMode::TapOnly
     }
 }
 
@@ -123,8 +82,6 @@ pub(crate) struct Planner {
     edit_backup: Option<Day>,
     /// Previous day's checkbox states before clicking "Yes, done", restored if switched to "Not yet".
     yesterday_steps_backup: Option<Vec<bool>>,
-    /// How Option interacts with Today's Steps under the current dictation shortcut and mode.
-    option_mode: OptionPeekMode,
     path: Option<PathBuf>,
     unreadable: bool,
     error: Option<String>,
@@ -147,7 +104,6 @@ impl Planner {
             reopened: false,
             edit_backup: None,
             yesterday_steps_backup: None,
-            option_mode: OptionPeekMode::TapOrHold,
             path,
             unreadable: false,
             error: None,
@@ -651,18 +607,8 @@ fn poll(planner: &mut Planner, _: f64, _: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn pane(ui: &super::Ui, p: Paint) -> rune::El {
-    let body = match option_peek_mode(&ui.settings) {
-        OptionPeekMode::TapOrHold => {
-            "Take a few minutes each morning at 6 AM Eastern to commit to today’s focus. Tap or hold ⌥ Option—or open Today’s Steps from Hex’s menu bar—to view and check off steps anytime. Your plans stay on this Mac."
-        }
-        OptionPeekMode::TapOnly => {
-            "Take a few minutes each morning at 6 AM Eastern to commit to today’s focus. Tap ⌥ Option to pin Today’s Steps and check off steps, or hold it to glance while you dictate. Today’s Steps is also in Hex’s menu bar. Your plans stay on this Mac."
-        }
-        OptionPeekMode::MenuBarOnly => {
-            "Take a few minutes each morning at 6 AM Eastern to commit to today’s focus. Open Today’s Steps from Hex’s menu bar anytime to view and check off steps (⌥ Option stays reserved for Toggle dictation). Your plans stay on this Mac."
-        }
-    };
+pub(super) fn pane(_ui: &super::Ui, p: Paint) -> rune::El {
+    let body = "Take a few minutes each morning at 6 AM Eastern to commit to today’s focus. Press ⌥⇧P or choose Today’s Steps from Hex’s menu bar to view and check off steps anytime. Your plans stay on this Mac.";
     super::controls::bare_page("planner-pane")
         .child(
             rune::text("One focus. Small steps. A clear finish.")

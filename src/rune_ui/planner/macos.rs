@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::MainThreadOnly;
@@ -17,7 +17,7 @@ use rune::{
 };
 
 use super::{
-    Ledger, OptionPeekMode, Planner, option_peek_mode,
+    Ledger, Planner,
     peek::{self, Peek},
 };
 use crate::app_settings::AppSettings;
@@ -28,31 +28,14 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static PEEK_PINNED: AtomicBool = AtomicBool::new(false);
 static INTENTIONAL_DICTATION: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(false);
-/// Encoded `OptionPeekMode`: 0 = TapOrHold, 1 = TapOnly, 2 = MenuBarOnly.
-static OPTION_MODE: AtomicU8 = AtomicU8::new(0);
-
-fn encode_option_mode(mode: OptionPeekMode) -> u8 {
-    match mode {
-        OptionPeekMode::TapOrHold => 0,
-        OptionPeekMode::TapOnly => 1,
-        OptionPeekMode::MenuBarOnly => 2,
-    }
-}
 
 pub(crate) fn enabled_now() -> bool {
     ENABLED.load(Ordering::Acquire)
 }
 
-/// True when a clean Option tap should toggle Today's Steps (any mode except bare-Option Toggle dictation).
-pub(crate) fn option_tap_enabled_now() -> bool {
-    OPTION_MODE.load(Ordering::Acquire) != encode_option_mode(OptionPeekMode::MenuBarOnly)
-}
-
-/// True when Planner is enabled and dictation uses bare Option in Hold mode, so short
-/// Option taps toggle Today's Steps silently while holds >= 300 ms dictate as usual.
-pub(crate) fn bare_option_tap_only_now() -> bool {
-    enabled_now()
-        && OPTION_MODE.load(Ordering::Acquire) == encode_option_mode(OptionPeekMode::TapOnly)
+#[cfg(test)]
+pub(crate) fn set_enabled_for_test(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Release);
 }
 
 pub(crate) fn peek_pinned_now() -> bool {
@@ -65,16 +48,17 @@ pub(crate) fn open() {
     crate::macos_rune::wake_pump();
 }
 
-/// Toggles the pinned Today's Steps overlay from the macOS menu bar without holding Option.
+/// The menu and global shortcut share the same toggle. The full Planner owns
+/// the screen until it is dismissed.
 pub(crate) fn toggle_peek() {
-    let next = !PEEK_PINNED.load(Ordering::Acquire);
-    PEEK_PINNED.store(next, Ordering::Release);
+    if !enabled_now() || VISIBLE.load(Ordering::Acquire) {
+        return;
+    }
+    PEEK_PINNED.fetch_xor(true, Ordering::AcqRel);
     crate::macos_rune::wake_pump();
 }
 
-/// Called only once a dictation capture becomes intentional (past the 300 ms
-/// hold threshold or started explicitly via control/API) so provisional Option
-/// taps can close a pinned overlay cleanly without flickering and reopening.
+/// Provisional shortcut presses leave the card alone.
 pub(crate) fn on_dictation_intentional() {
     INTENTIONAL_DICTATION.store(true, Ordering::Release);
     if PEEK_PINNED.swap(false, Ordering::AcqRel) {
@@ -82,22 +66,11 @@ pub(crate) fn on_dictation_intentional() {
     }
 }
 
-/// Clears the active intentional-dictation latch as soon as audio capture ends
-/// (even while transcription/rewriting finishes), so tapping Option right after
-/// dictating opens Today's Steps instead of being dropped.
+/// Allow the card to reopen while transcription finishes.
 pub(crate) fn on_dictation_capture_ended() {
     if INTENTIONAL_DICTATION.swap(false, Ordering::AcqRel) {
         crate::macos_rune::wake_pump();
     }
-}
-
-/// Called from the recognition event tap on the release of a clean single Option
-/// tap (< `OPTION_TAP_MAX`, no other modifier/key/click, and not locking dictation).
-pub(crate) fn on_option_tap() {
-    if VISIBLE.load(Ordering::Acquire) || !option_tap_enabled_now() {
-        return;
-    }
-    toggle_peek();
 }
 
 pub(super) fn visible(value: bool) {
@@ -107,8 +80,6 @@ pub(super) fn visible(value: bool) {
 pub(crate) struct Driver {
     panel: rune::OverlayHandle<Planner>,
     peek: rune::OverlayHandle<Peek>,
-    hold_preview: peek::HoldPreviewGate,
-    option_active: bool,
     dictating: bool,
     pinned: bool,
     last: Instant,
@@ -177,19 +148,14 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> Driver {
             crate::recognition::cancel_shortcut_dictation();
             open();
         }));
-        state.on_pin = Some(Arc::new(|value| {
-            if value {
-                crate::recognition::cancel_shortcut_dictation();
-            }
-            PEEK_PINNED.store(value, Ordering::Release);
+        state.on_close = Some(Arc::new(|| {
+            PEEK_PINNED.store(false, Ordering::Release);
             crate::macos_rune::wake_pump();
         }));
     });
     Driver {
         panel,
         peek,
-        hold_preview: peek::HoldPreviewGate::default(),
-        option_active: false,
         dictating: false,
         pinned: false,
         last: Instant::now() - Duration::from_secs(1),
@@ -207,32 +173,14 @@ impl Driver {
         let feature = crate::labs::Feature::Planner;
         let enabled = feature.shipped() && feature.on(settings) && feature.managed().is_none();
         ENABLED.store(enabled, Ordering::Release);
-        let option_mode = option_peek_mode(settings);
-        OPTION_MODE.store(encode_option_mode(option_mode), Ordering::Release);
-        let engine_busy = crate::transcription::engine::dictation_busy();
-        let mut pin_state = peek::PeekPinState {
-            pinned: PEEK_PINNED.load(Ordering::Acquire),
-            intentional_dictation: INTENTIONAL_DICTATION.load(Ordering::Acquire),
-        };
-        let dictating = enabled && pin_state.on_tick(engine_busy);
-        INTENTIONAL_DICTATION.store(pin_state.intentional_dictation, Ordering::Release);
+        let dictating = enabled
+            && INTENTIONAL_DICTATION.load(Ordering::Acquire)
+            && crate::transcription::engine::dictation_busy();
         if dictating {
             PEEK_PINNED.store(false, Ordering::Release);
         }
-        // Show Today's Steps while Option is held alone, also when bare Option
-        // dictates in Hold mode (the list stays up beside the recording, and a
-        // click on it cancels that dictation). Wait `OPTION_HOLD_DELAY`
-        // (== `OPTION_TAP_MAX`, 280 ms) so taps never cross the preview threshold.
-        let option_raw = enabled
-            && option_mode != OptionPeekMode::MenuBarOnly
-            && crate::suppression::option_alone_held_now();
-        let now_instant = Instant::now();
-        let prev_option = self.option_active;
-        self.option_active = self.hold_preview.tick(option_raw, now_instant);
-        let option = self.option_active;
         let pinned = enabled && !dictating && PEEK_PINNED.load(Ordering::Acquire);
-        let peek_trigger_changed =
-            option != prev_option || dictating != self.dictating || pinned != self.pinned;
+        let peek_trigger_changed = dictating != self.dictating || pinned != self.pinned;
         self.dictating = dictating;
         self.pinned = pinned;
         let manual = OPEN.swap(false, Ordering::AcqRel);
@@ -279,15 +227,10 @@ impl Driver {
                 self.panel.update(move |state, _| state.login_note = note);
             }
         }
-        // While Option is held or state changed, refresh promptly without waiting the 1s cadence.
-        if !manual
-            && !peek_trigger_changed
-            && !option_raw
-            && self.last.elapsed() < Duration::from_secs(1)
-        {
+        if !manual && !peek_trigger_changed && self.last.elapsed() < Duration::from_secs(1) {
             return;
         }
-        self.last = now_instant;
+        self.last = Instant::now();
         let now = crate::history::now_ms() / 1_000;
         let date = day_at(now);
         let away = crate::audio::system_idle::released();
@@ -315,7 +258,6 @@ impl Driver {
                 state.panel = panel;
                 state.login_note = note;
             }
-            state.option_mode = option_mode;
             if date != state.date {
                 state.save();
                 state.date = date;
@@ -336,11 +278,7 @@ impl Driver {
                 tx.focus("planner-content", false);
             }
             let pinned_now = PEEK_PINNED.load(Ordering::Acquire);
-            Peek::present(
-                &peek,
-                // Holding Option keeps the list up even while that hold dictates.
-                Peek::snapshot(state, option, away, dictating && !option, pinned_now),
-            );
+            Peek::present(&peek, Peek::snapshot(state, away, dictating, pinned_now));
         });
     }
 }
@@ -416,4 +354,29 @@ fn backdrops(shown: bool) {
             keep
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planner_menu_and_shortcut_toggle_only_outside_the_full_planner() {
+        toggle_peek();
+        assert!(!peek_pinned_now());
+        set_enabled_for_test(true);
+        visible(true);
+        toggle_peek();
+        assert!(!peek_pinned_now());
+        visible(false);
+        toggle_peek();
+        assert!(peek_pinned_now());
+        toggle_peek();
+        assert!(!peek_pinned_now());
+        toggle_peek();
+        on_dictation_intentional();
+        assert!(!peek_pinned_now());
+        on_dictation_capture_ended();
+        set_enabled_for_test(false);
+    }
 }
