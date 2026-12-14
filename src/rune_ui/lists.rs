@@ -46,14 +46,12 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
-    // Like a row icon, the mark's centre sits one point below the centre
-    // of the 20 pt title line.
-    const LEAD_MARK_H: f32 = STEP_BADGE + 2.0;
+    // Match the 20 pt first line, including on a two-line step.
     row()
         .key("mark")
         .w(METRICS.icon_lead)
         .min_w(METRICS.icon_lead)
-        .h(LEAD_MARK_H)
+        .h(STEP_BADGE)
         .self_start()
         .center_y()
         .child(mark)
@@ -78,6 +76,30 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
                 .key("label")
                 .font(p.k.ty.small_medium.lh(12.0))
                 .color(ink),
+        )
+}
+
+/// The Lab tag on a row a lab adds. Under Labs › New settings layout it is
+/// the Figma Badge: 16 pt tall, 4 pt in, layer-04 fill, base text, no border.
+pub(super) fn lab_tag(p: Paint) -> El {
+    if !p.rows_v2 {
+        return tone_tag(p, "lab", tr("Lab"), Tone::Accent);
+    }
+    let label = tr("Lab");
+    row()
+        .key("lab")
+        .role("status")
+        .label(label)
+        .h(16.0)
+        .px(4.0)
+        .center()
+        .radius(p.k.radius.sm)
+        .fill(p.k.c.layer_04)
+        .child(
+            text(label)
+                .key("label")
+                .font(p.k.ty.small_medium.lh(16.0))
+                .color(p.k.c.text_base),
         )
 }
 
@@ -186,7 +208,7 @@ pub(super) fn list_row(
                 .child(
                     text(title)
                         .key("title")
-                        .font(p.k.ty.ui_medium)
+                        .font(p.item_title(selected))
                         .color(p.text())
                         .grow(1.0)
                         .shrink()
@@ -218,12 +240,13 @@ pub(super) fn list_row(
         .role("listitem")
         .label(title)
         .description(meta)
+        .min_h(METRICS.item_h)
         .px(LIST_ROW_PX)
         .py(8.0)
         .radius(p.k.radius.md)
         .hover(c.hover);
     if selected {
-        item = item.fill(c.layer_02);
+        item = item.fill(p.selection());
     }
     source_item(select_at_once(item, selected, select), selected)
 }
