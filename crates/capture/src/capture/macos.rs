@@ -1,6 +1,9 @@
 //! macOS capture: NSWorkspace for the frontmost app, CoreGraphics modifier/pointer state and
 //! synthetic paste, and ScreenCaptureKit for displays, windows and the recording.
 
+#[path = "macos/visual.rs"]
+pub mod visual;
+
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr;

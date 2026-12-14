@@ -1,4 +1,5 @@
 pub(crate) mod capsule;
+mod capture_view;
 mod dictation_pill;
 pub(crate) mod hud;
 mod hud_gesture;

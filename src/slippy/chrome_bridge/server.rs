@@ -134,6 +134,68 @@ impl ChromeBridgeServer {
         self.request(BridgeRequest::InspectPoints { tab_id, points }, timeout)
     }
 
+    /// Never infer pin order from legacy elements. A legacy batch only establishes
+    /// page identity. Resolve individual points within the original deadline.
+    pub(super) fn inspect_at(
+        &self,
+        tab_id: Option<i32>,
+        points: Vec<InspectPoint>,
+        timeout: Duration,
+    ) -> Option<BridgeReply> {
+        let deadline = Instant::now().checked_add(timeout)?;
+        let ids: Vec<_> = points.iter().filter_map(|p| p.point_id).collect();
+        if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+            return None;
+        }
+        let mut reply = self.inspect_points(tab_id, points.clone(), timeout);
+        if reply.status != BridgeStatus::Verified || (tab_id.is_some() && reply.tab_id != tab_id) {
+            return None;
+        }
+        if ids.is_empty() {
+            return Some(reply);
+        }
+        if reply
+            .caps
+            .as_ref()
+            .is_some_and(|caps| caps.iter().any(|c| c == "hits"))
+        {
+            let hits = reply.hits.as_ref()?;
+            return (hits.len() == ids.len()
+                && ids.iter().all(|id| hits.iter().any(|h| h.point_id == *id)))
+            .then_some(reply);
+        }
+        let tab = reply.tab_id?;
+        let url = reply.url.as_deref()?;
+        let mut hits = Vec::new();
+        for point in points.iter().filter(|p| p.point_id.is_some()) {
+            let elements = if points.len() == 1 {
+                reply.elements.clone()?
+            } else {
+                let remaining = deadline.checked_duration_since(Instant::now())?;
+                let single = self.inspect_points(Some(tab), vec![point.clone()], remaining);
+                if single.status != BridgeStatus::Verified
+                    || single.tab_id != Some(tab)
+                    || single.url.as_deref() != Some(url)
+                    || single.site_rev != reply.site_rev
+                    || single.document_nonce != reply.document_nonce
+                    || single.viewport_seq != reply.viewport_seq
+                {
+                    return None;
+                }
+                single.elements?
+            };
+            if elements.len() > 1 {
+                return None;
+            }
+            hits.push(wire::InspectedHit {
+                point_id: point.point_id?,
+                hit: elements.into_iter().next(),
+            });
+        }
+        reply.hits = Some(hits);
+        Some(reply)
+    }
+
     fn request(&self, request: BridgeRequest, timeout: Duration) -> BridgeReply {
         let Ok(mut connection) = self.connection.try_lock() else {
             return unavailable("Chrome bridge is busy");

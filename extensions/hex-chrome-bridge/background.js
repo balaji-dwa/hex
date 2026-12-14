@@ -32,6 +32,8 @@ async function dispatch(port, request) {
   if (connection !== port) return unavailable('Native host disconnected');
   try {
     const result = await chrome.tabs.sendMessage(tab.id, request, { frameId: 0 });
+    if (request.op === 'inspect_points' && result?.status === 'verified' &&
+        result.url !== tab.url) return unavailable('Page changed during inspection');
     if (result) return { ...result, tab_id: tab.id };
   } catch {
     // Navigation can close the message port after an action takes effect.

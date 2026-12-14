@@ -1,0 +1,271 @@
+use super::{
+    FrameSource, Mode, ViewId,
+    encode::{self, Images, MAX_EDGE},
+    render::{Rect, RegionStamp, mask_secure_fields},
+};
+use crate::{
+    keyframes::{THUMB_PIXELS, luma_thumbnail, thumbnail_diff},
+    model::RgbaFrame,
+};
+use anyhow::{Context, Result, ensure};
+use std::collections::VecDeque;
+
+pub const SLOT_BYTES: usize = 17_000_000;
+pub const CACHE_BYTES: usize = 16 << 20;
+const HISTORY: usize = 600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Slot(u64);
+
+struct Raw {
+    slot: Slot,
+    view: ViewId,
+    frame: RgbaFrame,
+    marks: Vec<RegionStamp>,
+}
+
+pub struct PreparedFrame {
+    pub view: ViewId,
+    pub t_ms: u64,
+    pub images: Images,
+    pub marks: Vec<RegionStamp>,
+    pub size: [u32; 2],
+}
+
+impl Raw {
+    fn prepare(self) -> Result<PreparedFrame> {
+        Ok(PreparedFrame {
+            view: self.view,
+            t_ms: self.frame.t_ms,
+            size: [self.frame.width, self.frame.height],
+            images: encode::render(&self.frame, &self.marks)?,
+            marks: self.marks,
+        })
+    }
+}
+
+/// Owns all frame storage. Preparation is synchronous on the worker so
+/// borrowed encoder inputs count against the same slot ceiling.
+pub struct FrameRing {
+    capacity: usize,
+    next: u64,
+    raw: VecDeque<Raw>,
+    history: VecDeque<(Slot, Box<[f32; THUMB_PIXELS]>)>,
+    cache: VecDeque<(Slot, PreparedFrame)>,
+    cached_bytes: usize,
+}
+
+impl FrameRing {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            capacity: if mode == Mode::Hold { 6 } else { 8 },
+            next: 0,
+            raw: VecDeque::new(),
+            history: VecDeque::new(),
+            cache: VecDeque::new(),
+            cached_bytes: 0,
+        }
+    }
+
+    pub fn escalate(&mut self) {
+        self.capacity = 8;
+    }
+
+    /// Unknown history is a boundary. Never assume an expired frame is safe.
+    pub fn changed_since(&self, slot: Slot, threshold: f32) -> bool {
+        let Some(i) = self.history.iter().position(|(id, _)| *id == slot) else {
+            return true;
+        };
+        let reference = &self.history[i].1;
+        self.history
+            .iter()
+            .skip(i + 1)
+            .any(|(_, thumb)| thumbnail_diff(reference, thumb) >= threshold)
+    }
+
+    pub fn mark(&mut self, slot: Slot, stamp: RegionStamp) -> Result<()> {
+        let raw = self
+            .raw
+            .iter_mut()
+            .find(|r| r.slot == slot)
+            .context("frame already sealed")?;
+        raw.marks.push(stamp);
+        self.invalidate(slot);
+        Ok(())
+    }
+
+    fn invalidate(&mut self, slot: Slot) {
+        if let Some(i) = self.cache.iter().position(|(id, _)| *id == slot) {
+            self.cached_bytes -= self.cache.remove(i).unwrap().1.images.bytes();
+        }
+    }
+
+    /// Warm the bounded cache without closing the slot to later marks.
+    /// RgbaFrame clones share their backing allocation.
+    pub fn preencode(&mut self, slot: Slot) {
+        self.invalidate(slot);
+        let Some(raw) = self.raw.iter().find(|r| r.slot == slot) else {
+            return;
+        };
+        let Ok(prepared) = (Raw {
+            slot,
+            view: raw.view,
+            frame: raw.frame.clone(),
+            marks: raw.marks.clone(),
+        })
+        .prepare() else {
+            return;
+        };
+        let needed = prepared.images.bytes();
+        if needed <= CACHE_BYTES - self.cached_bytes {
+            self.cached_bytes += needed;
+            self.cache.push_back((slot, prepared));
+        }
+    }
+
+    /// Reserve before asking SCK for pixels. Never lose an existing mark to
+    /// make room for speculative sampling, even on encoder/cache failure.
+    fn reserve(&mut self) -> Result<()> {
+        if self.raw.len() < self.capacity {
+            return Ok(());
+        }
+        let index = (1..self.raw.len() - 1)
+            .find(|&i| self.raw[i].marks.is_empty())
+            .unwrap_or(1);
+        let raw = self.raw.remove(index).unwrap();
+        if self.cache.iter().any(|(slot, _)| *slot == raw.slot) {
+            return Ok(());
+        }
+        let pinned = !raw.marks.is_empty();
+        let slot = raw.slot;
+        let backup = pinned.then(|| Raw {
+            slot,
+            view: raw.view,
+            frame: raw.frame.clone(),
+            marks: raw.marks.clone(),
+        });
+        let prepared = raw.prepare();
+        let needed = prepared.as_ref().map_or(usize::MAX, |p| p.images.bytes());
+        while needed > CACHE_BYTES - self.cached_bytes {
+            let Some(i) = self.cache.iter().position(|(_, p)| p.marks.is_empty()) else {
+                break;
+            };
+            self.cached_bytes -= self.cache.remove(i).unwrap().1.images.bytes();
+        }
+        if let Ok(frame) = prepared
+            && needed <= CACHE_BYTES - self.cached_bytes
+        {
+            self.cached_bytes += needed;
+            self.cache.push_back((slot, frame));
+        } else if let Some(raw) = backup {
+            self.raw.insert(index, raw);
+            anyhow::bail!("marked frame cache full");
+        }
+        Ok(())
+    }
+
+    /// Masks and marks use the sampled source's native pixel coordinates.
+    pub fn sample(
+        &mut self,
+        source: &mut impl FrameSource,
+        view: ViewId,
+        t_ms: u64,
+        masks: &[Rect],
+    ) -> Result<Slot> {
+        self.reserve()?;
+        let mut frame = source.frame(t_ms).context("display unavailable")?;
+        ensure!(
+            frame.width.min(frame.height) > 0
+                && frame.width.max(frame.height) <= MAX_EDGE
+                && frame.rgba.len() <= SLOT_BYTES
+                && frame.rgba.len() == (frame.width * frame.height * 4) as usize,
+            "source exceeded frame limits"
+        );
+        mask_secure_fields(&mut frame, masks);
+        let slot = Slot(self.next);
+        self.next += 1;
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history
+            .push_back((slot, Box::new(luma_thumbnail(&frame))));
+        self.raw.push_back(Raw {
+            slot,
+            view,
+            frame,
+            marks: Vec::new(),
+        });
+        Ok(slot)
+    }
+
+    /// Consume exactly the requested slot, never a later substitute.
+    pub fn take(&mut self, slot: Slot) -> Result<PreparedFrame> {
+        if let Some(i) = self.cache.iter().position(|(id, _)| *id == slot) {
+            self.raw.retain(|r| r.slot != slot);
+            let frame = self.cache.remove(i).unwrap().1;
+            self.cached_bytes -= frame.images.bytes();
+            return Ok(frame);
+        }
+        let i = self
+            .raw
+            .iter()
+            .position(|r| r.slot == slot)
+            .context("frame expired")?;
+        self.raw.remove(i).unwrap().prepare()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Pin, render::Region};
+    use super::*;
+    struct Fake;
+    impl FrameSource for Fake {
+        fn frame(&mut self, t: u64) -> Option<RgbaFrame> {
+            Some(RgbaFrame::new(
+                t,
+                64,
+                36,
+                vec![if t == 2 { 255 } else { 0 }; 64 * 36 * 4],
+            ))
+        }
+    }
+    #[test]
+    fn bounded_history_retains_initial_latest_marks_and_intervening_change() {
+        let mut ring = FrameRing::new(Mode::Hold);
+        for t in 0..605 {
+            if t == 10 {
+                ring.escalate();
+            }
+            let slot = ring.sample(&mut Fake, ViewId(1), t, &[]).unwrap();
+            if (1..12).contains(&t) {
+                ring.mark(
+                    slot,
+                    RegionStamp {
+                        pin: Pin(t as u16),
+                        region: Region::Point([5, 5]),
+                    },
+                )
+                .unwrap();
+            }
+            assert!(ring.raw.len() <= if t < 10 { 6 } else { 8 });
+            if t == 1 {
+                assert!(!ring.changed_since(Slot(0), 0.08));
+            }
+            if t == 3 {
+                assert!(ring.changed_since(Slot(0), 0.08));
+            }
+        }
+        assert_eq!(ring.history.len(), 600);
+        assert!(ring.cached_bytes <= CACHE_BYTES);
+        assert_eq!(ring.raw.front().unwrap().slot, Slot(0));
+        assert_eq!(ring.raw.back().unwrap().slot, Slot(604));
+        let pinned = ring.take(Slot(1)).unwrap();
+        assert_eq!(pinned.images.crops[0].0, [Pin(1)]);
+        assert!(ring.take(Slot(1)).is_err());
+        for size in [(5120, 2880), (4096, 4096), (1440, 3200)] {
+            let (w, h) = encode::fit(size.0, size.1, MAX_EDGE, SLOT_BYTES);
+            assert!(w.max(h) <= 2560 && w * h * 4 <= 17_000_000);
+        }
+    }
+}

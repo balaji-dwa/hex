@@ -14,7 +14,7 @@ const CRM_INTERNAL_SUFFIX: &str = ".internal.theslipstreamadvisors.com";
 const LOCAL_DRAFT_PREFIX: &str = "/__site-preview/draft/";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadContextKey {
+pub(crate) struct ThreadContextKey {
     pub(super) site_key: String,
     pub(super) tokens: Vec<String>,
 }

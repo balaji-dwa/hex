@@ -336,6 +336,7 @@ impl Client {
             path,
             body.map(|bytes| ("application/json", bytes)),
             cancelled,
+            None,
         )
     }
 
@@ -347,6 +348,7 @@ impl Client {
         path: &str,
         body: Option<(&str, &[u8])>,
         cancelled: &AtomicBool,
+        dispatch_cancel: Option<&AtomicBool>,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
         let (agent, seconds) = if body.is_some() {
             (&self.posts, 45)
@@ -355,7 +357,7 @@ impl Client {
         };
         let agent = agent
             .get_or_init(|| oauth::agent_with_timeout(&self.origin, Duration::from_secs(seconds)));
-        self.send_authorized_on_agent(agent, member_sub, path, body, cancelled)
+        self.send_authorized_on_agent(agent, member_sub, path, body, cancelled, dispatch_cancel)
     }
 
     /// Open a long-lived authorized GET stream (SSE) without a global body timeout.
@@ -368,7 +370,7 @@ impl Client {
         let agent = self
             .streams
             .get_or_init(|| oauth::stream_agent(&self.origin));
-        self.send_authorized_on_agent(agent, member_sub, path, None, cancelled)
+        self.send_authorized_on_agent(agent, member_sub, path, None, cancelled, None)
     }
 
     fn send_authorized_on_agent(
@@ -378,6 +380,7 @@ impl Client {
         path: &str,
         body: Option<(&str, &[u8])>,
         cancelled: &AtomicBool,
+        dispatch_cancel: Option<&AtomicBool>,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
         let url = self
             .origin
@@ -386,7 +389,16 @@ impl Client {
         if !path.starts_with('/') || self.origin.origin() != url.origin() {
             return Err(AuthError::Configuration);
         }
-        check_cancelled(cancelled)?;
+        // A queued submission can be cancelled while credentials load.
+        // Once handed to HTTP, only account revocation discards a response.
+        let before_dispatch = || {
+            check_cancelled(cancelled)?;
+            if let Some(flag) = dispatch_cancel {
+                check_cancelled(flag)?;
+            }
+            Ok::<_, AuthError>(())
+        };
+        before_dispatch()?;
         let session = match self.load_member(member_sub) {
             Ok(session) => session,
             Err(_)
@@ -394,7 +406,7 @@ impl Client {
                     && self.load()?.is_none()
                     && cached_loopback_member(&self.origin).as_deref() == Some(member_sub) =>
             {
-                check_cancelled(cancelled)?;
+                before_dispatch()?;
                 let response = match body {
                     Some((content_type, body)) => agent
                         .post(url.as_str())
@@ -425,7 +437,7 @@ impl Client {
             session = self.refresh(&session, cancelled)?;
         }
         let send = |session: &StoredSession| {
-            check_cancelled(cancelled)?;
+            before_dispatch()?;
             let bearer = format!("Bearer {}", session.access_token);
             match body {
                 Some((content_type, body)) => agent

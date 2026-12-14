@@ -391,13 +391,13 @@ pub(super) struct SubmissionAck {
     pub prev_reply_ts: Option<String>,
 }
 
-pub(super) struct TelemetryTracker<'a> {
-    emitter: &'a Emitter,
+pub(super) struct TelemetryTracker {
+    emitter: Emitter,
     pending: PendingSubmissions,
 }
 
-impl<'a> TelemetryTracker<'a> {
-    pub(super) fn new(emitter: &'a Emitter) -> Self {
+impl TelemetryTracker {
+    pub(super) fn new(emitter: Emitter) -> Self {
         Self {
             emitter,
             pending: PendingSubmissions::default(),

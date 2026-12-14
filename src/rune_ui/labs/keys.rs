@@ -82,6 +82,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
         Feature::AnnotateLastSession => "lab-annotate-last-session",
         Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
+        Feature::SlippyVisualCapture => "lab-slippy-visual-capture",
         Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",
         Feature::YoloMode => "lab-yolo-mode",

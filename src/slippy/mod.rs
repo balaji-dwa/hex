@@ -3,6 +3,7 @@ mod cache;
 #[cfg(target_os = "macos")]
 mod chrome_bridge;
 mod client;
+pub(crate) mod evidence;
 pub(crate) mod headless;
 mod image;
 pub(crate) mod meetings;
@@ -11,12 +12,15 @@ mod stream;
 mod sync;
 mod telemetry;
 mod thread_match;
+pub(crate) mod visual_pack;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(target_os = "macos")]
-pub(crate) use chrome_bridge::{InspectPoint, inspect_points, run_native_host};
+pub(crate) use chrome_bridge::{
+    BridgeReply, InspectPoint, inspect_at, inspect_points, run_native_host,
+};
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use chrome_bridge::{start_shared, stop_shared};
 pub use client::{
@@ -26,6 +30,11 @@ pub(crate) use client::{Error, valid_ts};
 pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
     FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
+};
+pub(crate) use {
+    bundle::{VISUAL_PNG_NAMES, VISUAL_WEBP_NAMES},
+    client::{Attachment, idempotency_key},
+    sync::{AccountEpoch, SubmitDestination, SubmitPayload},
 };
 
 use std::path::PathBuf;
@@ -45,11 +54,12 @@ pub(crate) fn send_annotation_bundle(
 ) -> Result<Receiver<Result<Task, Error>>, Error> {
     handle()?.submit_payload(move || {
         let payload = bundle::read(&path)?;
-        Ok(sync::SubmitPayload {
+        Ok(SubmitPayload {
             origin: Origin::Annotate,
             text: payload.text,
             files: vec![payload.attachment],
-            thread_key: payload.thread_key,
+            destination: SubmitDestination::Recent(payload.thread_key),
+            idempotency_key: None,
             encode_ms: Some(payload.encode_ms),
         })
     })

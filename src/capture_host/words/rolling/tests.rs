@@ -328,3 +328,85 @@ fn stalled_asr_leaves_the_entire_wav_intact() {
     drop(wav);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn eight_second_window_ignores_quiet_before_five_seconds() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut rolling = immediate(calls.clone());
+    rolling.config = RollingConfig {
+        window_samples: 8 * SECOND,
+        quiet_search_samples: 3 * SECOND,
+        tail_policy: TailPolicy::PadToOneSecond,
+    };
+    let mut clip = vec![0.5; 8 * SECOND];
+    clip[4 * SECOND..5 * SECOND].fill(0.0);
+    clip[6 * SECOND..6 * SECOND + 1600].fill(0.1);
+    rolling.push(&clip);
+    assert_eq!(calls.lock().unwrap()[0].len(), 6 * SECOND + 800);
+}
+
+#[test]
+fn padded_tail_preserves_completed_words_and_only_counts_real_frames() {
+    for valid in [0, 1, 8_000, 15_999, 16_000] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let mut rolling = Rolling::new(
+            CancelToken::new(),
+            TranscriptionSelection::default(),
+            Box::new(move |samples, _| {
+                let mut recorded = recorded.lock().unwrap();
+                let piece = if recorded.is_empty() {
+                    heard(0)
+                } else {
+                    let mut tail = heard(1);
+                    tail.estimated = true;
+                    tail.words[0] = TimedWord {
+                        start_ms: 0,
+                        end_ms: 1000,
+                        text: "real".into(),
+                    };
+                    tail.words[1] = TimedWord {
+                        start_ms: (valid * 1000usize).div_ceil(SECOND) as i64,
+                        end_ms: 1000,
+                        text: "padding".into(),
+                    };
+                    tail.text = if valid == SECOND {
+                        "unmodified"
+                    } else {
+                        "real padding"
+                    }
+                    .into();
+                    tail
+                };
+                recorded.push(samples);
+                let (tx, rx) = mpsc::channel();
+                tx.send(Some(Ok(piece))).unwrap();
+                Ok(rx)
+            }),
+        );
+        rolling.config.tail_policy = TailPolicy::PadToOneSecond;
+        assert!(rolling.enqueue(vec![0.2; 5 * SECOND], 5 * SECOND));
+        rolling.push(&vec![0.25; valid]);
+        let result = rolling.finish(STOP_BUDGET).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1 + usize::from(valid != 0));
+        assert_eq!(result.words[0].text, "echo");
+        if valid == 0 {
+            assert_eq!(result.text, "echo");
+            continue;
+        }
+        assert_eq!(calls[1].len(), SECOND);
+        assert!(calls[1][..valid].iter().all(|&x| x > 0.0));
+        assert!(calls[1][valid..].iter().all(|&x| x == 0.0));
+        if valid == SECOND {
+            assert_eq!(result.text, "echo unmodified");
+        } else {
+            assert_eq!(result.text, "echo real");
+            assert_eq!(result.words.len(), 3);
+            assert_eq!(
+                result.words[2].t1,
+                5000 + valid as u64 * 1000 / SECOND as u64
+            );
+        }
+    }
+}

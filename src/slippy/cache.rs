@@ -7,11 +7,11 @@
 //! worker deletes the folder when it stops: sign-out, the lab off, or
 //! another account.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use super::client::{Detail, FILE_BYTES, Role, valid_file_id, valid_ts};
@@ -21,7 +21,33 @@ use super::sync::FileKey;
 pub(super) const CAP: u64 = 50 * 1024 * 1024;
 const KINDS: [&str; 4] = ["img", "thumb", "sent", "detail"];
 
+// Prepared visual uploads are reconciled by (task, message, index) in
+// memory. Even an evicted preview must stay off disk when downloaded again.
+#[derive(Default)]
+struct Volatile {
+    previews: VecDeque<Preview>,
+    files: HashSet<FileKey>,
+}
+
+struct Preview {
+    task: String,
+    message: String,
+    index: usize,
+    file: Option<String>,
+    bytes: Arc<[u8]>,
+}
+
+impl Volatile {
+    fn get(&self, ts: &str, id: &str) -> Option<Arc<[u8]>> {
+        self.previews
+            .iter()
+            .find(|p| p.task == ts && p.file.as_deref() == Some(id))
+            .map(|p| p.bytes.clone())
+    }
+}
+
 pub(super) struct DiskCache {
+    volatile: Mutex<Volatile>,
     dir: PathBuf,
     cap: u64,
 }
@@ -32,12 +58,23 @@ impl DiskCache {
     }
 
     pub(super) fn with_cap(dir: PathBuf, cap: u64) -> Self {
-        Self { dir, cap }
+        Self {
+            dir,
+            cap,
+            volatile: Mutex::default(),
+        }
     }
 
     /// The attachment's thumbnail, made again from its full bytes when only
     /// those are here.
     pub(super) fn thumb(&self, ts: &str, file_id: &str) -> Option<Arc<[u8]>> {
+        if let Some(full) = self.volatile.lock().unwrap().get(ts, file_id) {
+            return Some(
+                super::image::thumbnail(&full)
+                    .map(Arc::from)
+                    .unwrap_or(full),
+            );
+        }
         let thumb = self.path(ts, file_id, "thumb")?;
         if let Some(bytes) = read(&thumb) {
             return Some(bytes.into());
@@ -56,7 +93,8 @@ impl DiskCache {
 
     /// The attachment's full bytes, for the preview.
     pub(super) fn full(&self, ts: &str, file_id: &str) -> Option<Arc<[u8]>> {
-        read(&self.path(ts, file_id, "img")?).map(Arc::from)
+        let preview = self.volatile.lock().unwrap().get(ts, file_id);
+        preview.or_else(|| read(&self.path(ts, file_id, "img")?).map(Arc::from))
     }
 
     /// Keeps a downloaded attachment and returns its thumbnail: `full`
@@ -64,6 +102,15 @@ impl DiskCache {
     /// returns the thumbnail.
     pub(super) fn store(&self, ts: &str, file_id: &str, full: &[u8]) -> Arc<[u8]> {
         let thumb = super::image::thumbnail(full);
+        if self
+            .volatile
+            .lock()
+            .unwrap()
+            .files
+            .contains(&(ts.to_owned(), file_id.to_owned()))
+        {
+            return thumb.unwrap_or_else(|| full.to_vec()).into();
+        }
         if let (Some(img), Some(thumb_path)) = (
             self.path(ts, file_id, "img"),
             self.path(ts, file_id, "thumb"),
@@ -78,10 +125,26 @@ impl DiskCache {
         thumb.unwrap_or_else(|| full.to_vec()).into()
     }
 
+    pub(super) fn stage_visual(&self, task: &str, message: &str, index: usize, full: &[u8]) {
+        let mut state = self.volatile.lock().unwrap();
+        state.previews.push_back(Preview {
+            task: task.to_owned(),
+            message: message.to_owned(),
+            index,
+            file: None,
+            bytes: full.into(),
+        });
+        while state.previews.len() > 64
+            || state.previews.iter().map(|v| v.bytes.len()).sum::<usize>() > 8 << 20
+        {
+            state.previews.pop_front();
+        }
+    }
+
     /// Keeps the `index`th image Hex uploaded with task `ts` until its
     /// thread names the file's id ([`claim`](Self::claim)).
-    pub(super) fn stage(&self, ts: &str, index: usize, full: &[u8]) {
-        if let Some(path) = self.sent(ts, index)
+    pub(super) fn stage(&self, ts: &str, message_ts: &str, index: usize, full: &[u8]) {
+        if let Some(path) = self.sent(ts, message_ts, index)
             && self.ensure()
         {
             let _ = crate::durable::write_private_cached(&path, full);
@@ -91,8 +154,11 @@ impl DiskCache {
 
     /// Files a staged upload under the id its thread gave it. Whether one
     /// was waiting.
-    pub(super) fn claim(&self, ts: &str, index: usize, file_id: &str) -> bool {
-        match (self.sent(ts, index), self.path(ts, file_id, "img")) {
+    pub(super) fn claim(&self, ts: &str, message_ts: &str, index: usize, file_id: &str) -> bool {
+        match (
+            self.sent(ts, message_ts, index),
+            self.path(ts, file_id, "img"),
+        ) {
             (Some(from), Some(to)) => fs::rename(from, to).is_ok(),
             _ => false,
         }
@@ -107,6 +173,14 @@ impl DiskCache {
 
     /// Saves `detail` beside its attachments.
     pub(super) fn store_detail(&self, detail: &Detail) {
+        if detail
+            .messages
+            .iter()
+            .any(|m| super::visual_pack::is_context(&m.text))
+        {
+            self.claim_uploads(detail);
+            return;
+        }
         let Some(path) = self.detail_path(&detail.task.ts) else {
             return;
         };
@@ -119,18 +193,37 @@ impl DiskCache {
         }
     }
 
-    /// Claims any staged uploads belonging to `detail` and loads every
-    /// thumbnail already present on disk. Never touches the network.
+    /// A reply's image zero belongs to that message alone. The original
+    /// task message retains its legacy staging path across upgrades.
+    pub(super) fn claim_uploads(&self, detail: &Detail) {
+        for message in detail.messages.iter().filter(|msg| msg.role == Role::User) {
+            for (index, file) in message
+                .files
+                .iter()
+                .filter(|f| f.mime_type.starts_with("image/"))
+                .enumerate()
+            {
+                let mut state = self.volatile.lock().unwrap();
+                if let Some(preview) = state.previews.iter_mut().find(|p| {
+                    p.task == detail.task.ts && p.message == message.ts && p.index == index
+                }) {
+                    preview.file = Some(file.id.clone());
+                } else if !super::visual_pack::is_context(&message.text) {
+                    drop(state);
+                    self.claim(&detail.task.ts, &message.ts, index, &file.id);
+                    continue;
+                }
+                state
+                    .files
+                    .insert((detail.task.ts.clone(), file.id.clone()));
+            }
+        }
+    }
+
+    /// Loads thumbnails already present on disk. Never touches the network.
     pub(super) fn local_thumbs(&self, detail: &Detail) -> Vec<(FileKey, Arc<[u8]>)> {
+        self.claim_uploads(detail);
         let is_image = |file: &&super::AttachmentMeta| file.mime_type.starts_with("image/");
-        let sent: Vec<&str> = detail
-            .messages
-            .iter()
-            .find(|message| message.role == Role::User)
-            .into_iter()
-            .flat_map(|message| message.files.iter().filter(is_image))
-            .map(|file| file.id.as_str())
-            .collect();
         let mut found = Vec::new();
         for file in detail
             .messages
@@ -138,9 +231,6 @@ impl DiskCache {
             .flat_map(|message| &message.files)
             .filter(is_image)
         {
-            if let Some(index) = sent.iter().position(|id| *id == file.id) {
-                self.claim(&detail.task.ts, index, &file.id);
-            }
             if let Some(thumb) = self.thumb(&detail.task.ts, &file.id) {
                 found.push(((detail.task.ts.clone(), file.id.clone()), thumb));
             }
@@ -156,8 +246,14 @@ impl DiskCache {
             .flat_map(|message| &message.files)
             .filter(|file| file.mime_type.starts_with("image/"))
             .all(|file| {
-                self.path(&detail.task.ts, &file.id, "thumb")
-                    .is_some_and(|path| path.is_file())
+                self.volatile
+                    .lock()
+                    .unwrap()
+                    .get(&detail.task.ts, &file.id)
+                    .is_some()
+                    || self
+                        .path(&detail.task.ts, &file.id, "thumb")
+                        .is_some_and(|path| path.is_file())
                     || self
                         .path(&detail.task.ts, &file.id, "img")
                         .is_some_and(|path| path.is_file())
@@ -165,6 +261,7 @@ impl DiskCache {
     }
 
     pub(super) fn clear(&self) {
+        *self.volatile.lock().unwrap() = Volatile::default();
         let _ = fs::remove_dir_all(&self.dir);
     }
 
@@ -179,11 +276,16 @@ impl DiskCache {
         })
     }
 
-    fn sent(&self, ts: &str, index: usize) -> Option<PathBuf> {
-        valid_ts(ts).then(|| {
-            self.dir
-                .join(format!("{}-{index}.sent", ts.replace('.', "_")))
-        })
+    fn sent(&self, ts: &str, message_ts: &str, index: usize) -> Option<PathBuf> {
+        if !valid_ts(ts) || !valid_ts(message_ts) {
+            return None;
+        }
+        let mut stem = ts.replace('.', "_");
+        if message_ts != ts {
+            stem.push('-');
+            stem.push_str(&message_ts.replace('.', "_"));
+        }
+        Some(self.dir.join(format!("{stem}-{index}.sent")))
     }
 
     fn ensure(&self) -> bool {

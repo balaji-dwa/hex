@@ -8,6 +8,18 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use crate::audio::CaptureInstant;
 use crate::dictation::CHUNK_GAP_TOLERANCE;
 
+/// A sink may only be closed by the caller that opened it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureLease(u64);
+
+impl CaptureLease {
+    pub(super) fn fresh() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Audio for the `capture` experiment's sink, on the dictation timeline.
 #[derive(Debug)]
 pub enum CaptureAudio {
@@ -36,6 +48,9 @@ pub struct CaptureSinkClosed {
 /// The capture sink inside the owner. It never blocks the timeline: a full
 /// sink drops audio and records the span as a gap to send once it has room.
 pub struct CaptureSink {
+    pub lease: CaptureLease,
+    #[cfg(target_os = "macos")]
+    pub(crate) mask: Option<crate::dictation::audio::visual::Mask>,
     sender: SyncSender<CaptureAudio>,
     /// The capture's start: only audio before it is trimmed.
     since: CaptureInstant,
@@ -46,11 +61,22 @@ pub struct CaptureSink {
 impl CaptureSink {
     pub fn new(sender: SyncSender<CaptureAudio>, since: CaptureInstant) -> Self {
         Self {
+            lease: CaptureLease::fresh(),
+            #[cfg(target_os = "macos")]
+            mask: None,
             sender,
             since,
             accounted_through: since,
             pending_gap: None,
         }
+    }
+
+    /// Advance the live lower bound once at the history handoff. Later
+    /// overlapping live timestamps are jitter, not duplicate audio.
+    #[cfg(target_os = "macos")]
+    pub fn offer_history(&mut self, samples: &[f32], rate: u32, through: CaptureInstant) {
+        self.offer(samples, rate, through);
+        self.since = self.accounted_through;
     }
 
     /// Offers one microphone chunk; false once the receiver is gone.
@@ -188,19 +214,27 @@ impl super::AudioTimeline for ListenerTimeline {
         &self,
         sink: SyncSender<CaptureAudio>,
         since: CaptureInstant,
-    ) -> color_eyre::Result<()> {
+    ) -> color_eyre::Result<CaptureLease> {
         let mut state = self.state();
-        state.sink = Some(CaptureSink::new(sink, since));
+        color_eyre::eyre::ensure!(state.sink.is_none(), "capture sink already in use");
+        let sink = CaptureSink::new(sink, since);
+        let lease = sink.lease;
+        state.sink = Some(sink);
         state.offset = None;
-        Ok(())
+        Ok(lease)
     }
 
     /// The listener feeds chunks on the thread that closes the sink, so the
     /// audio delivered so far is all there is: no wait.
     fn close_sink(
         &self,
+        lease: CaptureLease,
         _through: CaptureInstant,
     ) -> color_eyre::Result<Option<CaptureSinkClosed>> {
-        Ok(self.state().sink.take().map(CaptureSink::close))
+        Ok(self
+            .state()
+            .sink
+            .take_if(|sink| sink.lease == lease)
+            .map(CaptureSink::close))
     }
 }

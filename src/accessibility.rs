@@ -8,6 +8,8 @@ use crate::dictation::caret_text::{Keep, bounded_units};
 mod live;
 pub(crate) mod probe;
 pub(crate) mod tree;
+#[cfg(hex_capture)]
+pub(crate) mod visual;
 pub(crate) mod watch;
 
 type CfTypeRef = *const c_void;
@@ -19,6 +21,7 @@ const MESSAGING_TIMEOUT_SECS: f32 = 0.25;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
     fn AXUIElementCopyAttributeValue(
         element: AxUiElementRef,
@@ -566,27 +569,32 @@ fn copy_elements(element: &CfObject, name: &CStr) -> Vec<CfObject> {
 /// [`copy_elements`], so a window with a huge child array cannot cost more
 /// than the caller's node budget.
 fn copy_elements_up_to(element: &CfObject, name: &CStr, limit: usize) -> Vec<CfObject> {
-    let Some(array) = copy_attribute(element, name) else {
-        return Vec::new();
-    };
+    element_items(element, name, limit)
+        .map(|items| items.flatten().collect())
+        .unwrap_or_default()
+}
+
+// Keep an unreadable array distinct from an empty one, and preserve failed
+// entries so privacy-sensitive callers can reject the entire traversal.
+fn element_items(
+    element: &CfObject,
+    name: &CStr,
+    limit: usize,
+) -> Option<impl Iterator<Item = Option<CfObject>> + use<>> {
+    let array = copy_attribute(element, name)?;
     if unsafe { CFGetTypeID(array.0) } != unsafe { CFArrayGetTypeID() } {
-        return Vec::new();
+        return None;
     }
     let limit = isize::try_from(limit).unwrap_or(isize::MAX);
     let count = unsafe { CFArrayGetCount(array.0) }.min(limit);
-    (0..count)
-        .filter_map(|index| {
-            // SAFETY: Get rule: the array owns the item, so it is retained
-            // before the array goes.
-            let item = unsafe { CFArrayGetValueAtIndex(array.0, index) };
-            if item.is_null() {
-                return None;
-            }
-            let item = CfObject(unsafe { CFRetain(item) });
-            (unsafe { AXUIElementSetMessagingTimeout(item.0, MESSAGING_TIMEOUT_SECS) } == 0)
-                .then_some(item)
-        })
-        .collect()
+    Some((0..count).map(move |index| {
+        // SAFETY: The array owns the item until we retain it.
+        let item = unsafe { CFArrayGetValueAtIndex(array.0, index) };
+        if item.is_null() || unsafe { CFGetTypeID(item) != AXUIElementGetTypeID() } {
+            return None;
+        }
+        bounded_element(unsafe { CFRetain(item) })
+    }))
 }
 
 /// The character just before the insertion point of the application's

@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 
 mod active;
 mod media;
+mod polling;
+mod submission;
+use polling::{current, enqueue, run};
+pub(super) use polling::{remember, upsert};
+pub(crate) use submission::{SubmitDestination, SubmitPayload};
 
 use active::{has_active_tasks, selected_has_active_tasks};
 use media::{next_prewarm, preview, prewarm_one, thumbs};
@@ -49,29 +54,6 @@ pub(crate) type FileKey = (String, String);
 /// Attachments' thumbnails: the bytes, or `None` when the fetch failed for
 /// good (not found, not an image, too large). Absent while it loads.
 pub(crate) type Images = HashMap<FileKey, Option<Arc<[u8]>>>;
-pub(super) struct SubmitPayload {
-    pub origin: Origin,
-    pub text: String,
-    pub files: Vec<Attachment>,
-    pub thread_key: Option<ThreadContextKey>,
-    pub encode_ms: Option<f64>,
-}
-
-impl SubmitPayload {
-    fn plain(origin: Origin, text: String, files: Vec<Attachment>, encode_ms: Option<f64>) -> Self {
-        Self {
-            origin,
-            text,
-            files,
-            thread_key: None,
-            encode_ms,
-        }
-    }
-}
-
-type Payload = Box<dyn FnOnce() -> Result<SubmitPayload, Error> + Send>;
-type Answer = Sender<Result<Task, Error>>;
-
 #[derive(Default)]
 struct Service {
     worker: Option<Worker>,
@@ -90,11 +72,25 @@ pub(super) struct Worker {
 pub(crate) struct Handle {
     pub(super) shared: Arc<Shared>,
     commands: Sender<Command>,
+    writes: submission::Queue,
 }
 
 pub(super) type ChangeListener = Box<dyn Fn() -> bool + Send>;
 
+/// Each replacement worker gets a fresh identity, even for the same member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AccountEpoch(pub(crate) u64);
+
+impl Handle {
+    pub(crate) fn visual_epoch(&self) -> Option<AccountEpoch> {
+        (self.shared.tasks_mode && !self.shared.cancelled.load(Ordering::Acquire))
+            .then_some(self.shared.epoch)
+    }
+}
+
 pub(super) struct Shared {
+    epoch: AccountEpoch,
+    telemetry: Mutex<TelemetryTracker>,
     pub(super) auth: Arc<AuthClient>,
     pub(super) member: String,
     pub(super) tasks_mode: bool,
@@ -111,6 +107,8 @@ pub(super) struct Shared {
 #[derive(Default)]
 pub(super) struct State {
     version: u64,
+    /// The first locally acknowledged write can precede the initial GET.
+    first_write_seq: Option<u64>,
     pub(super) tasks: HashMap<String, Task>,
     unread: HashSet<String>,
     pub(super) selection: Option<String>,
@@ -175,8 +173,9 @@ enum Command {
     Refresh,
     Select,
     Preview,
-    Submit(Payload, Instant, Answer),
-    Reply(String, String, Instant, Answer),
+    AfterWrite {
+        refresh_detail: bool,
+    },
     #[cfg(test)]
     Barrier(Sender<()>),
 }
@@ -362,61 +361,6 @@ impl Handle {
                 .and_then(|(key, bytes)| Some((key.clone(), bytes.clone()?))),
             live_stream: state.live_stream.clone(),
         }
-    }
-
-    pub(crate) fn dictation(&self, text: String) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.submit(move || Ok((Origin::Dictation, text, Vec::new())))
-    }
-
-    pub(crate) fn image(
-        &self,
-        origin: Origin,
-        bytes: Vec<u8>,
-        words: String,
-    ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.submit_payload(move || {
-            let (kind, fallback) = if origin == Origin::Screenshot {
-                (super::image::Kind::Screenshot, "Screenshot")
-            } else {
-                (super::image::Kind::Annotation, "Annotation")
-            };
-            let text = if words.trim().is_empty() {
-                fallback.into()
-            } else {
-                words
-            };
-            let (file, ms) = super::image::attachment_timed(kind, &bytes)?;
-            Ok(SubmitPayload::plain(origin, text, vec![file], Some(ms)))
-        })
-    }
-
-    pub(super) fn submit(
-        &self,
-        prepare: impl FnOnce() -> Result<(Origin, String, Vec<Attachment>), Error> + Send + 'static,
-    ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.submit_payload(move || {
-            let (origin, text, files) = prepare()?;
-            Ok(SubmitPayload::plain(origin, text, files, None))
-        })
-    }
-
-    pub(super) fn submit_payload(
-        &self,
-        prepare: impl FnOnce() -> Result<SubmitPayload, Error> + Send + 'static,
-    ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        let (sender, receiver) = mpsc::channel();
-        self.send(Command::Submit(Box::new(prepare), Instant::now(), sender))?;
-        Ok(receiver)
-    }
-
-    pub(crate) fn reply(
-        &self,
-        ts: String,
-        text: String,
-    ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        let (sender, receiver) = mpsc::channel();
-        self.send(Command::Reply(ts, text, Instant::now(), sender))?;
-        Ok(receiver)
     }
 
     /// Selects thread `ts`, showing its cached detail and thumbnails at once
@@ -611,8 +555,12 @@ impl Worker {
         let origin = auth.origin().to_owned();
         let cache = DiskCache::new(auth.cache_dir(member));
         let auth = Arc::new(auth);
+        use std::sync::atomic::AtomicU64;
+        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
         let shared = Arc::new(Shared {
+            epoch: AccountEpoch(NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)),
             auth: Arc::clone(&auth),
+            telemetry: Mutex::new(TelemetryTracker::new(telemetry)),
             member: member.to_owned(),
             tasks_mode,
             cancelled: AtomicBool::new(false),
@@ -625,6 +573,8 @@ impl Worker {
             cache,
         });
         let (commands, receiver) = mpsc::channel();
+        let (writes, writer) = submission::start(shared.clone(), commands.clone())?;
+        let shutdown = writes.clone();
         let stream_commands = commands.clone();
         let worker_member = member.to_owned();
         let worker_shared = shared.clone();
@@ -632,6 +582,7 @@ impl Worker {
             .name("hex-slippy".into())
             .spawn(move || {
                 let client = Client {
+                    dispatch_cancel: None,
                     auth: &auth,
                     member: &worker_member,
                     cancel: &worker_shared.cancelled,
@@ -645,8 +596,9 @@ impl Worker {
                     &cursor_path,
                     receiver,
                     &stream_commands,
-                    &telemetry,
                 );
+                shutdown.close();
+                let _ = writer.join();
                 // Signed out, the lab off, or another account: nothing of
                 // this member's stays behind. Quitting Hex keeps both.
                 let _ = std::fs::remove_file(cursor_path);
@@ -656,458 +608,18 @@ impl Worker {
             member: member.into(),
             origin,
             tasks_mode,
-            handle: Handle { shared, commands },
+            handle: Handle {
+                shared,
+                commands,
+                writes,
+            },
             thread,
         })
     }
 }
 
-fn last_reply_ts(state: &State, ts: &str) -> Option<String> {
-    state.replies.get(ts).cloned().or_else(|| {
-        state
-            .details
-            .get(ts)
-            .and_then(|d| last_assistant_ts(&d.messages))
-    })
-}
-
 fn should_stop(shared: &Shared) -> bool {
     shared.cancelled.load(Ordering::Acquire) || shared.reauth.load(Ordering::Acquire)
-}
-
-fn drain_on_exit(shared: &Shared, pending: &mut VecDeque<Command>, commands: &Receiver<Command>) {
-    let error = if shared.reauth.load(Ordering::Acquire) {
-        Error::Auth(AuthError::Refresh)
-    } else {
-        Error::Unavailable
-    };
-    while let Ok(command) = commands.try_recv() {
-        pending.push_back(command);
-    }
-    for command in pending.drain(..) {
-        match command {
-            Command::Submit(_, _, answer) | Command::Reply(_, _, _, answer) => {
-                let _ = answer.send(Err(error));
-            }
-            _ => {}
-        }
-    }
-}
-
-fn run(
-    shared: &Arc<Shared>,
-    auth: &Arc<AuthClient>,
-    client: &Client,
-    path: &Path,
-    commands: Receiver<Command>,
-    stream_commands: &Sender<Command>,
-    tel: &Emitter,
-) {
-    // Ask now, not at the first send: a two-second answer would otherwise
-    // post before the permission prompt was answered.
-    super::notify::authorize();
-    tracing::info!(
-        target: "hex::slippy",
-        origin = client.auth.origin(),
-        "Slippy worker started"
-    );
-    let mut prewarmed: HashSet<(String, u64)> = HashSet::new();
-    let mut pending: VecDeque<Command> = VecDeque::new();
-    let mut watcher = StreamWatcher::default();
-    let mut state = SyncState {
-        path,
-        cursor: Cursor::load(path),
-        tel: TelemetryTracker::new(tel),
-    };
-    poll(shared, client, &mut state);
-    let mut reason = "stop";
-    while !should_stop(shared) {
-        sync_stream(shared, &mut watcher, auth, client.member, stream_commands);
-        while let Ok(command) = commands.try_recv() {
-            enqueue(&mut pending, command);
-        }
-        let command = match pending.pop_front() {
-            Some(command) => command,
-            None => {
-                if let Some((ts, seq)) = next_prewarm(shared, &prewarmed) {
-                    prewarmed.insert((ts.clone(), seq));
-                    prewarm_one(shared, client, &ts, &commands, &mut pending);
-                    continue;
-                }
-                match commands.recv_timeout(shared.interval()) {
-                    Ok(Command::Stop) => {
-                        reason = "stop";
-                        break;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        reason = "disconnected";
-                        break;
-                    }
-                    Ok(command) => {
-                        enqueue(&mut pending, command);
-                        while let Ok(more) = commands.try_recv() {
-                            enqueue(&mut pending, more);
-                        }
-                        match pending.pop_front() {
-                            Some(next) => next,
-                            None => continue,
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => Command::Poll,
-                }
-            }
-        };
-        if should_stop(shared) {
-            pending.push_front(command);
-            break;
-        }
-        match command {
-            Command::Stop => {
-                reason = "stop";
-                break;
-            }
-            Command::Poll | Command::Refresh => {
-                poll(shared, client, &mut state);
-                let force =
-                    matches!(command, Command::Refresh) || selected_has_active_tasks(shared);
-                detail(shared, client, force);
-            }
-            Command::ViewerClosed => {}
-            #[cfg(test)]
-            Command::Barrier(done) => {
-                let _ = done.send(());
-            }
-            Command::Select => detail(shared, client, false),
-            Command::Preview => preview(shared, client),
-            Command::Submit(prepare, enqueued_at, answer) => {
-                let started = Instant::now();
-                let mut sent = Vec::new();
-                let mut origin_kind = None;
-                let mut encode_ms_val = None;
-                let mut continued_thread = false;
-                let mut prev_reply_ts = None;
-                let mut payload_bytes = 0;
-                let result = prepare().and_then(|payload| {
-                    let SubmitPayload {
-                        origin,
-                        text,
-                        files,
-                        thread_key,
-                        encode_ms,
-                    } = payload;
-                    origin_kind = Some(origin);
-                    encode_ms_val = encode_ms;
-                    if shared.cancelled.load(Ordering::Acquire) {
-                        return Err(Error::Unavailable);
-                    }
-                    let matched = thread_key.as_ref().and_then(|key| {
-                        let mut state = shared.state.lock().unwrap();
-                        let tasks = state.tasks.clone();
-                        let ts = state
-                            .recent_threads
-                            .match_thread(key, &tasks, Instant::now())?;
-                        Some((ts.clone(), last_reply_ts(&state, &ts)))
-                    });
-                    let task = if let Some((ts, prev)) = matched {
-                        prev_reply_ts = prev;
-                        match client.reply(&ts, &text, &files) {
-                            Ok(replied) => {
-                                continued_thread = true;
-                                payload_bytes = replied.payload_bytes;
-                                replied.task
-                            }
-                            Err(Error::Rejected(404 | 409)) => {
-                                shared.state.lock().unwrap().recent_threads.remove(&ts);
-                                prev_reply_ts = None;
-                                let created = client.create(origin, &text, &files)?;
-                                payload_bytes = created.payload_bytes;
-                                created.task
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    } else {
-                        let created = client.create(origin, &text, &files)?;
-                        payload_bytes = created.payload_bytes;
-                        let task = created.task;
-                        let optimistic_ts = if client.tasks_mode {
-                            let now_micros = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_micros();
-                            format!("{}.{:06}", now_micros / 1_000_000, now_micros % 1_000_000)
-                        } else {
-                            task.ts.clone()
-                        };
-                        shared.update(|s| {
-                            seed_sent_message(
-                                &mut s.details,
-                                &mut s.detail,
-                                s.selection.as_deref(),
-                                &task,
-                                optimistic_ts,
-                                text.clone(),
-                                !files.is_empty(),
-                            );
-                        });
-                        task
-                    };
-                    if let Some(key) = thread_key.as_ref() {
-                        shared.state.lock().unwrap().recent_threads.record(
-                            key,
-                            task.ts.clone(),
-                            Instant::now(),
-                        );
-                    }
-                    sent = files
-                        .into_iter()
-                        .filter(|f| f.mime_type.starts_with("image/"))
-                        .map(|f| f.raw)
-                        .collect();
-                    Ok(task)
-                });
-                let ms = started.elapsed().as_millis() as u64;
-                match &result {
-                    Ok(task) => {
-                        if let Some(o) = origin_kind {
-                            state.tel.record_ack(
-                                client.member,
-                                SubmissionAck {
-                                    flow: submit_flow(o),
-                                    origin: Some(TelemetryOrigin::from(o)),
-                                    ts: task.ts.clone(),
-                                    encode_ms: encode_ms_val,
-                                    enqueued_at,
-                                    started,
-                                    payload_bytes,
-                                    prev_reply_ts,
-                                },
-                            );
-                        }
-                        let bytes: usize = sent.iter().map(Vec::len).sum();
-                        tracing::info!(
-                            target: "hex::slippy", origin = ?origin_kind, ts = %task.ts,
-                            continued = continued_thread, images = sent.len(), bytes, ms,
-                            "Slippy task submitted"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "hex::slippy", origin = ?origin_kind,
-                            backend = client.auth.origin(), error = ?error, ms,
-                            "Slippy task submit failed"
-                        );
-                    }
-                }
-                let ts = result.as_ref().ok().map(|task| task.ts.clone());
-                finish(shared, result, answer);
-                // What this Mac sent never downloads again.
-                if let Some(ts) = ts {
-                    for (index, bytes) in sent.iter().enumerate() {
-                        shared.cache.stage(&ts, index, bytes);
-                    }
-                }
-                if !should_stop(shared) {
-                    poll(shared, client, &mut state);
-                    if continued_thread {
-                        detail(shared, client, false);
-                    }
-                }
-            }
-            Command::Reply(ts, text, enqueued_at, answer) => {
-                let started = Instant::now();
-                let prev = last_reply_ts(&shared.state.lock().unwrap(), &ts).or_else(|| {
-                    shared
-                        .cache
-                        .detail(&ts)
-                        .and_then(|d| last_assistant_ts(&d.messages))
-                });
-                let replied = client.reply(&ts, &text, &[]);
-                if let Ok(r) = &replied {
-                    shared.update(|s| {
-                        seed_sent_message(
-                            &mut s.details,
-                            &mut s.detail,
-                            s.selection.as_deref(),
-                            &r.task,
-                            r.message_ts.clone(),
-                            text.clone(),
-                            false,
-                        );
-                    });
-                    state.tel.record_ack(
-                        client.member,
-                        SubmissionAck {
-                            flow: Flow::Followup,
-                            origin: Some(TelemetryOrigin::from(r.task.origin)),
-                            ts: r.task.ts.clone(),
-                            encode_ms: None,
-                            enqueued_at,
-                            started,
-                            payload_bytes: r.payload_bytes,
-                            prev_reply_ts: prev,
-                        },
-                    );
-                }
-                let result = replied.map(|reply| reply.task);
-                let ms = started.elapsed().as_millis() as u64;
-                match &result {
-                    Ok(_) => {
-                        tracing::info!(target: "hex::slippy", ts = %ts, ms, "Slippy reply sent")
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: "hex::slippy", ts = %ts, error = ?error, ms, "Slippy reply failed")
-                    }
-                }
-                finish(shared, result, answer);
-                if !should_stop(shared) {
-                    poll(shared, client, &mut state);
-                    detail(shared, client, false);
-                }
-            }
-        }
-    }
-    watcher.stop();
-    if shared.reauth.load(Ordering::Acquire) {
-        reason = "needs_reauth";
-    } else if shared.cancelled.load(Ordering::Acquire) {
-        reason = "cancelled";
-    }
-    drain_on_exit(shared, &mut pending, &commands);
-    tracing::info!(target: "hex::slippy", reason, "Slippy worker stopped");
-}
-
-fn sync_stream(
-    shared: &Arc<Shared>,
-    watcher: &mut StreamWatcher,
-    auth: &Arc<AuthClient>,
-    member: &str,
-    commands: &Sender<Command>,
-) {
-    let (target, had_stream) = {
-        let s = shared.state.lock().unwrap();
-        let t = s
-            .selection
-            .as_ref()
-            .filter(|ts| s.tasks.get(*ts).is_some_and(|t| t.status.active()))
-            .cloned();
-        (t, s.live_stream.is_some())
-    };
-    if target.is_none() && had_stream {
-        shared.update(|s| {
-            s.live_stream = None;
-        });
-    }
-    let s_stop = Arc::clone(shared);
-    let s_cb = Arc::clone(shared);
-    let tx = commands.clone();
-    watcher.sync(
-        target.as_deref(),
-        auth,
-        member,
-        shared.tasks_mode,
-        move || should_stop(&s_stop),
-        move |update| match update {
-            StreamUpdate::Live(live) => s_cb.update(|s| {
-                if let Some(task) = s.tasks.get_mut(&live.ts)
-                    && task.active_tasks != live.active_tasks
-                {
-                    task.active_tasks = live.active_tasks.clone();
-                }
-                if let Some(entry) = s.details.get_mut(&live.ts)
-                    && (entry.active_tasks != live.active_tasks
-                        || entry.task.active_tasks != live.active_tasks)
-                {
-                    entry.task.active_tasks = live.active_tasks.clone();
-                    entry.active_tasks = live.active_tasks.clone();
-                    if s.selection.as_deref() == Some(live.ts.as_str()) {
-                        s.detail = Some(Ok(entry.clone()));
-                    }
-                }
-                s.live_stream = Some(live);
-            }),
-            StreamUpdate::Done {
-                ts,
-                status,
-                message,
-                active_tasks,
-            } => {
-                s_cb.update(|s| {
-                    if s.live_stream.as_ref().is_some_and(|l| l.ts == ts) {
-                        s.live_stream = None;
-                    }
-                    apply_stream_done(
-                        &mut s.tasks,
-                        &mut s.details,
-                        &mut s.detail,
-                        s.selection.as_deref(),
-                        &ts,
-                        status,
-                        message,
-                        active_tasks,
-                    );
-                });
-                let _ = tx.send(Command::Refresh);
-            }
-        },
-    );
-}
-
-/// Keeps user actions (`Select`, `Preview`, `Submit`, `Reply`) ahead of
-/// background `Poll`s and collapses redundant queued `Poll`/`Select` commands.
-fn enqueue(pending: &mut VecDeque<Command>, command: Command) {
-    match command {
-        Command::Stop => pending.push_front(Command::Stop),
-        Command::Submit(..) | Command::Reply(..) => {
-            let pos = pending
-                .iter()
-                .position(|queued| {
-                    !matches!(
-                        queued,
-                        Command::Stop | Command::Submit(..) | Command::Reply(..)
-                    )
-                })
-                .unwrap_or(pending.len());
-            pending.insert(pos, command);
-        }
-        Command::Poll => {
-            if !pending
-                .iter()
-                .any(|queued| matches!(queued, Command::Poll | Command::Refresh))
-            {
-                pending.push_back(Command::Poll);
-            }
-        }
-        Command::Select => {
-            if pending
-                .iter()
-                .any(|queued| matches!(queued, Command::Select))
-            {
-                return;
-            }
-            let pos = pending
-                .iter()
-                .position(|queued| matches!(queued, Command::Poll))
-                .unwrap_or(pending.len());
-            pending.insert(pos, Command::Select);
-        }
-        Command::Preview => {
-            let pos = pending
-                .iter()
-                .position(|queued| matches!(queued, Command::Poll))
-                .unwrap_or(pending.len());
-            pending.insert(pos, Command::Preview);
-        }
-        other => pending.push_back(other),
-    }
-}
-
-fn finish(shared: &Shared, result: Result<Task, Error>, answer: Answer) {
-    match &result {
-        Ok(task) => shared.update(|state| upsert(state, task.clone())),
-        Err(error) => report(shared, *error),
-    }
-    let _ = answer.send(result);
-    shared.wake_views();
 }
 
 pub(super) fn report(shared: &Shared, error: Error) {
@@ -1130,377 +642,6 @@ pub(super) fn report(shared: &Shared, error: Error) {
             "Slippy sync error"
         );
     }
-}
-
-/// Shows the selected thread: its kept detail while that is as new as the
-/// list's task (unless `force`), else a fresh one. A transient failure
-/// keeps the kept detail on screen.
-fn detail(shared: &Shared, client: &Client, force: bool) {
-    if !shared.viewed() {
-        return;
-    }
-    let (ts, kept) = {
-        let state = shared.state.lock().unwrap();
-        let Some(ts) = state.selection.clone() else {
-            return;
-        };
-        let kept = (!force).then(|| current(&state, &ts)).flatten();
-        (ts, kept)
-    };
-    let loaded = match kept {
-        Some(detail) => {
-            let shown = matches!(
-                &shared.state.lock().unwrap().detail,
-                Some(Ok(shown)) if *shown == detail
-            );
-            if !shown {
-                shared.update(|state| {
-                    if state.selection.as_deref() == Some(&ts) {
-                        state.detail = Some(Ok(detail.clone()));
-                    }
-                });
-            }
-            Some(detail)
-        }
-        None => {
-            let started = Instant::now();
-            let result = client.detail(&ts);
-            tracing::info!(
-                target: "hex::slippy",
-                ts = %ts,
-                ok = result.is_ok(),
-                ms = started.elapsed().as_millis() as u64,
-                "Slippy detail fetched"
-            );
-            if result == Err(Error::Auth(AuthError::Refresh)) {
-                report(shared, Error::Auth(AuthError::Refresh));
-            }
-            let loaded = result.as_ref().ok().cloned();
-            if let Some(detail) = &loaded {
-                shared.cache.store_detail(detail);
-            }
-            shared.update(|state| {
-                if let Ok(detail) = &result {
-                    remember(state, detail.clone());
-                    if let Some(task) = state.tasks.get_mut(&detail.task.ts)
-                        && detail.task.seq >= task.seq
-                    {
-                        task.active_tasks = if !detail.active_tasks.is_empty() {
-                            detail.active_tasks.clone()
-                        } else {
-                            detail.task.active_tasks.clone()
-                        };
-                    }
-                }
-                if state.selection.as_deref() != Some(&ts) {
-                    return;
-                }
-                let keep = matches!(result, Err(error) if error != Error::Rejected(404))
-                    && matches!(&state.detail, Some(Ok(shown)) if shown.task.ts == ts);
-                if !keep {
-                    state.detail = Some(result);
-                }
-            });
-            loaded
-        }
-    };
-    if let Some(detail) = loaded {
-        thumbs(shared, client, &detail);
-    }
-}
-
-/// The kept detail of `ts`, if no older than the list's task.
-fn current(state: &State, ts: &str) -> Option<Detail> {
-    let detail = state.details.get(ts)?;
-    state
-        .tasks
-        .get(ts)
-        .is_none_or(|task| detail.task.seq >= task.seq)
-        .then(|| detail.clone())
-}
-
-/// Keeps `detail` unless an equally new one is kept, letting the
-/// least recently updated thread go past [`MAX_DETAILS`].
-pub(super) fn remember(state: &mut State, detail: Detail) {
-    if state
-        .details
-        .get(&detail.task.ts)
-        .is_some_and(|kept| kept.task.seq > detail.task.seq)
-    {
-        return;
-    }
-    state.details.insert(detail.task.ts.clone(), detail);
-    while state.details.len() > MAX_DETAILS {
-        let oldest = state
-            .details
-            .values()
-            .filter(|kept| state.selection.as_deref() != Some(&kept.task.ts))
-            .min_by_key(|kept| (kept.task.updated_at, kept.task.seq))
-            .map(|kept| kept.task.ts.clone());
-        match oldest {
-            Some(ts) => state.details.remove(&ts),
-            None => break,
-        };
-    }
-}
-
-pub(super) fn upsert(state: &mut State, task: Task) {
-    if state
-        .tasks
-        .get(&task.ts)
-        .is_none_or(|previous| task.seq >= previous.seq)
-    {
-        state.tasks.insert(task.ts.clone(), task);
-    }
-}
-
-enum Cursor {
-    Unseeded,
-    Saved(Progress),
-    Steady(Progress),
-}
-
-impl Cursor {
-    fn load(path: &Path) -> Self {
-        match std::fs::read_to_string(path)
-            .ok()
-            .and_then(|value| value.trim().parse().ok())
-        {
-            Some(seq) => Self::Saved(Progress::new(seq)),
-            None => Self::Unseeded,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Progress {
-    seq: u64,
-    /// The finished task whose detail lagged the list, and how many polls.
-    lagging: Option<(u64, u8)>,
-}
-
-impl Progress {
-    fn new(seq: u64) -> Self {
-        Self { seq, lagging: None }
-    }
-
-    /// Whether to wait another poll for `seq`'s detail to catch up.
-    fn wait_for(&mut self, seq: u64) -> bool {
-        let tries = match self.lagging {
-            Some((lagging, tries)) if lagging == seq => tries.saturating_add(1),
-            _ => 1,
-        };
-        self.lagging = Some((seq, tries));
-        tries <= LAG_RETRIES
-    }
-
-    fn save(&mut self, path: &Path, seq: u64) -> Result<(), Error> {
-        crate::durable::write_private_cached(path, seq.to_string().as_bytes())
-            .map_err(|_| Error::Unavailable)?;
-        self.seq = seq;
-        Ok(())
-    }
-}
-
-struct SyncState<'a> {
-    path: &'a Path,
-    cursor: Cursor,
-    tel: TelemetryTracker<'a>,
-}
-
-fn poll(shared: &Shared, client: &Client, state: &mut SyncState<'_>) {
-    if shared.cancelled.load(Ordering::Acquire) || shared.state.lock().unwrap().needs_reauth {
-        return;
-    }
-    if let Err(error) = sync(shared, client, state) {
-        report(shared, error);
-    }
-}
-
-fn sync(shared: &Shared, client: &Client, state: &mut SyncState<'_>) -> Result<(), Error> {
-    let SyncState { path, cursor, tel } = state;
-    let progress = match cursor {
-        Cursor::Unseeded => {
-            let full = client.list(0, LIMIT)?;
-            let mut progress = Progress::new(full.cursor);
-            progress.save(path, full.cursor)?;
-            load_history(shared, full.tasks);
-            progress
-        }
-        Cursor::Saved(progress) => {
-            let full = client.list(0, LIMIT)?;
-            if progress.seq == full.cursor {
-                load_history(shared, full.tasks);
-            } else if progress.seq == 0 {
-                delta(shared, client, path, progress, Some(full), tel)?;
-            } else {
-                delta(shared, client, path, progress, None, tel)?;
-                // Leave changes deferred by delta out of the initial history.
-                let seen = progress.seq;
-                load_history(
-                    shared,
-                    full.tasks.into_iter().filter(|task| task.seq <= seen),
-                );
-            }
-            *progress
-        }
-        Cursor::Steady(progress) => return delta(shared, client, path, progress, None, tel),
-    };
-    *cursor = Cursor::Steady(progress);
-    Ok(())
-}
-
-fn load_history(shared: &Shared, tasks: impl IntoIterator<Item = Task>) {
-    shared.update(|state| {
-        for task in tasks {
-            upsert(state, task);
-        }
-        state.error = None;
-    });
-}
-
-fn delta(
-    shared: &Shared,
-    client: &Client,
-    path: &Path,
-    progress: &mut Progress,
-    mut snapshot: Option<Listed>,
-    tracker: &mut TelemetryTracker<'_>,
-) -> Result<(), Error> {
-    loop {
-        let mut since = progress.seq;
-        let mut page = match snapshot.take() {
-            Some(page) => page,
-            None => client.list(since, LIMIT)?,
-        };
-        if since == 0 && page.tasks.len() == usize::from(LIMIT) {
-            // Since zero serves a capped snapshot. Sequence 1 can only be
-            // the first queued task, so start the paginated scan after it.
-            since = 1;
-            let first_task = page.tasks.into_iter().find(|task| task.seq == since);
-            page = client.list(since, LIMIT)?;
-            if let Some(task) = first_task {
-                shared.update(|state| upsert(state, task));
-            }
-        }
-        let more = since > 0 && page.tasks.len() == usize::from(LIMIT) && page.cursor > since;
-        page.tasks.sort_by_key(|task| task.seq);
-        for task in page.tasks {
-            let finished = task.seq > since && !task.status.active();
-            if finished && settle(shared, client, progress, &task, tracker)? == Settled::Lagging {
-                // Neither the task nor the cursor moves: the next poll
-                // sees the same change again.
-                return Ok(());
-            }
-            let seq = task.seq;
-            shared.update(|state| upsert(state, task));
-            if finished {
-                progress.save(path, seq)?;
-            }
-        }
-        if page.cursor > progress.seq {
-            progress.save(path, page.cursor)?;
-        }
-        shared.update(|state| state.error = None);
-        if !more {
-            return Ok(());
-        }
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-enum Settled {
-    Handled,
-    Lagging,
-}
-
-/// Notifies for a finished (or waiting) `task` the list returned with a
-/// newer `seq`: when its status changed, or when Slippy answered again. A
-/// change to the title alone (the server naming the thread) notifies
-/// nothing.
-fn settle(
-    shared: &Shared,
-    client: &Client,
-    progress: &mut Progress,
-    task: &Task,
-    tracker: &mut TelemetryTracker<'_>,
-) -> Result<Settled, Error> {
-    let previous = shared.state.lock().unwrap().tasks.get(&task.ts).cloned();
-    if previous
-        .as_ref()
-        .is_some_and(|previous| previous.seq >= task.seq)
-    {
-        return Ok(Settled::Handled);
-    }
-    let detail = match client.detail(&task.ts) {
-        Ok(detail) => detail,
-        Err(Error::Rejected(404)) => return Ok(Settled::Handled),
-        Err(error) => return Err(error),
-    };
-    if shared.cancelled.load(Ordering::Acquire) {
-        return Err(Error::Unavailable);
-    }
-    if detail.task.seq < task.seq && progress.wait_for(task.seq) {
-        return Ok(Settled::Lagging);
-    }
-    if detail.task.seq > task.seq && detail.task.status != task.status {
-        // Already moved on: that change's own seq notifies.
-        return Ok(Settled::Handled);
-    }
-    let reply = detail
-        .messages
-        .iter()
-        .rev()
-        .find(|message| message.role == Role::Assistant);
-    let status_changed = previous
-        .as_ref()
-        .is_none_or(|previous| previous.status != task.status);
-    shared.cache.store_detail(&detail);
-    let local_thumbs = shared.cache.local_thumbs(&detail);
-    let mut notify = status_changed;
-    shared.update(|state| {
-        remember(state, detail.clone());
-        for (key, thumb) in local_thumbs {
-            state.thumbs.insert(key, Some(thumb));
-        }
-        if let Some(reply) = reply {
-            let answered = match state.replies.get(&task.ts) {
-                Some(seen) => *seen != reply.ts,
-                // Not checked since this sign-in: skip a title-only rename on an
-                // already-loaded task; otherwise treat an unseen reply as new.
-                None => previous
-                    .as_ref()
-                    .is_none_or(|previous| previous.title == task.title),
-            };
-            notify |= answered;
-            state.replies.insert(task.ts.clone(), reply.ts.clone());
-        }
-        if !notify {
-            return;
-        }
-        if state.selection.as_deref() != Some(&task.ts) || !shared.viewed() {
-            state.unread.insert(task.ts.clone());
-        }
-    });
-    let failed = task.status == Status::Failed;
-    let r = reply.map(|m| m.ts.as_str());
-    tracker.on_settle(client.member, &task.ts, r, failed);
-    if notify {
-        let body = reply
-            .map(|message| message.text.chars().take(180).collect::<String>())
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| crate::desktop::i18n::tr(task.status.label()).into());
-        tracing::info!(
-            target: "hex::slippy",
-            ts = %task.ts,
-            seq = task.seq,
-            status = task.status.label(),
-            "posting Slippy notification"
-        );
-        super::notify::post(&task.ts, task.seq, "Slippy", &body);
-    }
-    progress.lagging = None;
-    Ok(Settled::Handled)
 }
 
 #[cfg(test)]
@@ -1547,40 +688,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn enqueue_prioritizes_submit_and_reply_ahead_of_poll_and_refresh() {
-        let (tx1, _rx1) = mpsc::channel();
-        let (tx2, _rx2) = mpsc::channel();
+    fn enqueue_prioritizes_selection_ahead_of_background_polls() {
         let mut pending = VecDeque::new();
         enqueue(&mut pending, Command::Poll);
         enqueue(&mut pending, Command::Refresh);
         enqueue(&mut pending, Command::Select);
-        enqueue(
-            &mut pending,
-            Command::Submit(Box::new(|| Err(Error::Text)), Instant::now(), tx1),
-        );
-        enqueue(
-            &mut pending,
-            Command::Reply("ts".into(), "hi".into(), Instant::now(), tx2),
-        );
         enqueue(&mut pending, Command::Stop);
-        let kinds: Vec<&str> = pending
-            .iter()
-            .map(|cmd| match cmd {
-                Command::Stop => "stop",
-                Command::Submit(..) => "submit",
-                Command::Reply(..) => "reply",
-                Command::Select => "select",
-                Command::Refresh => "refresh",
-                Command::Poll => "poll",
-                Command::Preview => "preview",
-                Command::ViewerClosed => "closed",
-                Command::Barrier(..) => "barrier",
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            ["stop", "submit", "reply", "select", "poll", "refresh"]
-        );
+        assert!(matches!(
+            pending.make_contiguous(),
+            [
+                Command::Stop,
+                Command::Select,
+                Command::Poll,
+                Command::Refresh
+            ]
+        ));
     }
 
     #[test]

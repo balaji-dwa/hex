@@ -684,7 +684,8 @@ fn worker_emits_screenshot_and_annotation_bundle_encode_ms() {
                 origin: Origin::Annotate,
                 text: payload.text,
                 files: vec![payload.attachment],
-                thread_key: payload.thread_key,
+                destination: crate::slippy::SubmitDestination::Recent(payload.thread_key),
+                idempotency_key: None,
                 encode_ms: Some(payload.encode_ms),
             })
         })

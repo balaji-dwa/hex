@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -14,136 +14,41 @@ use rune::{
     OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, TextEdit, Tx, Waker,
 };
 
-use super::hud_gesture::{HudGestureMachine, HudMode};
+use super::hud_gesture::{HudAction, HudGestureMachine, HudMode, InkState, InputPhase, SettledJob};
 pub(crate) use super::hud_gesture::{TapDisposition, TapEvent};
 use super::hud_insets::{self, ScreenInsets};
 use super::hud_view;
+use crate::audio::CaptureInstant;
 use crate::rune_ui::Ui;
 use crate::slippy::{self, ActiveTaskStatusItem, Detail, Error, FileKey, Snapshot, Task};
 
 pub(super) const COMPOSER: &str = "slippy-hud-composer";
 pub(super) const BG_ACTIVITY_ROTATE_INTERVAL: Duration = Duration::from_millis(3500);
 static OVERLAY: OnceLock<OverlayHandle<SlippyHud>> = OnceLock::new();
-static GESTURE: Mutex<HudGestureMachine> = Mutex::new(HudGestureMachine::new());
+static GESTURE: LazyLock<Mutex<HudGestureMachine>> =
+    LazyLock::new(|| Mutex::new(HudGestureMachine::new()));
 
 thread_local! {
-    static DEADLINE: RefCell<Option<(Instant, Retained<NSTimer>)>> = const { RefCell::new(None) };
+    static DEADLINE: RefCell<Option<(CaptureInstant, Retained<NSTimer>)>> = const { RefCell::new(None) };
 }
 
 fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
-    f(&mut GESTURE.lock().unwrap())
+    let mut machine = GESTURE.lock().unwrap();
+    machine.buttons = input::buttons();
+    let result = f(&mut machine);
+    input::arm(&machine);
+    result
 }
 
-pub(crate) fn is_active() -> bool {
-    slippy::active()
-}
-
-pub(crate) fn chord_active() -> bool {
-    is_active() && gesture(|machine| machine.chord_active())
-}
-
-pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
-    let (disposition, present, rearm, cancel_dictation) = gesture(|machine| {
-        if !is_active() {
-            return (TapDisposition::Pass, false, false, false);
-        }
-        let was_chord = machine.chord_active();
-        let deadline = machine.deadline();
-        let (disposition, action) = machine.event(event);
-        let now_chord = machine.chord_active();
-        (
-            disposition,
-            action.is_some(),
-            deadline != machine.deadline(),
-            !was_chord && now_chord,
-        )
-    });
-    if cancel_dictation {
-        crate::recognition::cancel_shortcut_dictation();
-    }
-    if present {
-        present_gesture();
-    }
-    if rearm {
-        crate::macos_rune::wake_pump();
-    }
-    disposition
-}
-
-pub(crate) fn interrupt() {
-    if gesture(|machine| machine.interrupt().is_some()) {
-        present_gesture();
-    }
-    crate::macos_rune::wake_pump();
-}
-
-/// Discard everything tied to the previous account or lab session.
-pub(crate) fn revoke() {
-    gesture(|machine| *machine = HudGestureMachine::default());
-    hud_insets::set_watching(false);
-    if let Some(overlay) = OVERLAY.get() {
-        overlay.hide();
-        overlay.update_if(|hud, tx| {
-            let changed = hud.mode != HudMode::Hidden;
-            hud.present(HudMode::Hidden, tx);
-            *hud = SlippyHud {
-                waker: hud.waker.take(),
-                ..SlippyHud::default()
-            };
-            changed
-        });
-        crate::macos_rune::wake_pump();
-    }
-}
-
-fn present_gesture() {
-    if let Some(overlay) = OVERLAY.get() {
-        overlay.update_if(|hud, tx| {
-            if !is_active() {
-                return false;
-            }
-            hud.present(gesture(|machine| machine.mode()), tx)
-        });
-    }
-}
-
-/// Runs on the main thread, including while the overlay has no native window.
-pub(crate) fn tick() {
-    let now = Instant::now();
-    let (present, deadline) = if is_active() {
-        gesture(|machine| (machine.tick(now).is_some(), machine.deadline()))
-    } else {
-        (false, None)
-    };
-    if present {
-        present_gesture();
-    }
-    DEADLINE.with_borrow_mut(|timer| {
-        if timer.as_ref().map(|(at, _)| *at) == deadline {
-            return;
-        }
-        if let Some((_, old)) = timer.take() {
-            old.invalidate();
-        }
-        if let Some(at) = deadline {
-            let callback = RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
-                DEADLINE.with_borrow_mut(|timer| *timer = None);
-                tick();
-            });
-            // SAFETY: the block and timer only run on this main thread.
-            let next = unsafe {
-                let next = NSTimer::timerWithTimeInterval_repeats_block(
-                    at.saturating_duration_since(Instant::now()).as_secs_f64(),
-                    false,
-                    &callback,
-                );
-                NSRunLoop::mainRunLoop().addTimer_forMode(&next, NSRunLoopCommonModes);
-                next
-            };
-            *timer = Some((at, next));
-        }
-    });
-}
+#[path = "hud_input.rs"]
+mod input;
+pub(crate) use input::{
+    chord_active, interrupt, is_active, observe_pointer, observing_pointer, revoke, shortcut_flags,
+    tap_event, tick,
+};
+#[path = "hud_capture.rs"]
+mod capture;
+pub(super) use capture::{Capture, Control, Mark, Shape};
 
 pub(super) fn install(app: &mut rune::App<Ui>) {
     let overlay = app.overlay(
@@ -186,6 +91,7 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
 type Target = Option<String>;
 
 struct Submission {
+    visual: bool,
     target: Target,
     text: String,
     response: Receiver<Result<Task, Error>>,
@@ -194,6 +100,7 @@ struct Submission {
 #[derive(Default)]
 pub(in crate::rune_ui) struct SlippyHud {
     pub(super) mode: HudMode,
+    pub(super) capture: Capture,
     pub(super) single_conversation: bool,
     pub(super) snapshot: Snapshot,
     pub(super) new_request: bool,
@@ -285,7 +192,25 @@ impl SlippyHud {
                 tx.blur();
                 if let Some(overlay) = overlay {
                     overlay.hide();
+                    overlay.set_display(DisplayTarget::UnderPointer);
                 }
+            }
+            HudMode::Capture => {
+                self.had_keys = false;
+                self.blur_draft();
+                tx.blur();
+                if let Some(overlay) = overlay {
+                    overlay.release_keys();
+                    if let Some(display) = self.capture.display {
+                        self.display_id = Some(display.id);
+                        overlay.set_display(DisplayTarget::Native(rune::NativeDisplayId::MacOS(
+                            display.id,
+                        )));
+                    }
+                    self.sync_insets(false);
+                    overlay.show();
+                }
+                tx.wake_after(Duration::ZERO);
             }
             HudMode::Peeking => {
                 self.sync_insets(was_hidden);
@@ -320,11 +245,15 @@ impl SlippyHud {
     }
 
     fn refresh(&mut self, tx: &mut Tx) -> bool {
-        if self.fixture || !is_active() || (self.mode == HudMode::Hidden && self.pending.is_none())
-        {
+        if self.fixture || !is_active() {
             return false;
         }
-        let mut changed = self.sync_single_conversation();
+        let capture_changed = self.poll_capture(tx);
+        if self.mode == HudMode::Capture || (self.mode == HudMode::Hidden && self.pending.is_none())
+        {
+            return capture_changed;
+        }
+        let mut changed = self.sync_single_conversation() | capture_changed;
         if self.mode != HudMode::Hidden {
             changed |= self.sync_insets(false);
         }
@@ -338,6 +267,9 @@ impl SlippyHud {
             let was_editing = self.mode == HudMode::Interactive && target.as_ref() == self.target();
             match result {
                 Ok(task) => {
+                    if pending.visual {
+                        self.remove_context();
+                    }
                     self.drafts.remove(&target);
                     if target.is_none() && self.new_request {
                         self.select(task.ts, tx);
@@ -587,13 +519,20 @@ impl SlippyHud {
         let text = self.draft().unwrap().text.trim().to_owned();
         self.keep_new_draft();
         self.error = None;
-        match slippy::handle().and_then(|handle| match &target {
-            Some(ts) => handle.reply(ts.clone(), text.clone()),
-            None => handle.dictation(text.clone()),
-        }) {
+        let visual = self.capture.staged.is_some();
+        let response = if visual {
+            self.capture.submit_note(&text)
+        } else {
+            slippy::handle().and_then(|handle| match &target {
+                Some(ts) => handle.reply(ts.clone(), text.clone()),
+                None => handle.dictation(text.clone()),
+            })
+        };
+        match response {
             Ok(response) => {
                 self.drafts.remove(&target);
                 self.pending = Some(Submission {
+                    visual,
                     target,
                     text,
                     response,
@@ -614,10 +553,15 @@ impl SlippyHud {
     }
 
     pub(super) fn close(&mut self, tx: &mut Tx) {
-        if !self.fixture {
-            gesture(HudGestureMachine::hide);
-        }
-        self.present(HudMode::Hidden, tx);
+        let mode = if self.fixture {
+            HudMode::Hidden
+        } else {
+            gesture(|m| {
+                m.hide();
+                m.mode()
+            })
+        };
+        self.present(mode, tx);
     }
 
     pub(super) fn toggle_new(&mut self, tx: &mut Tx) {
@@ -762,6 +706,60 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
         fixture: true,
         ..SlippyHud::default()
     }
+}
+
+pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
+    let mut hud = fixture(false);
+    hud.single_conversation = true;
+    hud.capture.enabled = true;
+    if scene == "mac-slippy-chat-show" {
+        return hud;
+    }
+    hud.mode = HudMode::Capture;
+    let c = &mut hud.capture;
+    c.elapsed = Duration::from_secs(12);
+    c.level = 0.86;
+    c.phase = match scene {
+        "mac-slippy-hold" => InputPhase::Hold,
+        "mac-slippy-ribbon" => InputPhase::Walk(InkState::Off),
+        "mac-slippy-inking" => InputPhase::Walk(InkState::Down),
+        "mac-slippy-undo" => {
+            c.job = SettledJob::Grace;
+            c.remaining = Duration::from_millis(2050);
+            return hud;
+        }
+        _ => unreachable!(),
+    };
+    c.view = 1;
+    let mark = |pin, shape, generation| Mark {
+        pin: scrawl_capture::visual::Pin(pin),
+        shape,
+        at: CaptureInstant::ZERO,
+        generation,
+    };
+    c.marks.push(mark(
+        1,
+        Shape::Box([114., 156.], [356., 244.]),
+        u64::from(c.phase == InputPhase::Hold),
+    ));
+    if c.phase == InputPhase::Hold {
+        c.marks
+            .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
+        c.marks
+            .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
+    } else if c.phase == InputPhase::Walk(InkState::Down) {
+        let path = (0..88)
+            .map(|i| {
+                let angle = i as f32 * 0.08;
+                [
+                    438. + 116. * angle.cos() + i as f32 * 0.22,
+                    342. + 54. * angle.sin() - i as f32 * 0.18,
+                ]
+            })
+            .collect();
+        c.active = Some(mark(2, Shape::Ink(path), 1));
+    }
+    hud
 }
 
 #[cfg(test)]

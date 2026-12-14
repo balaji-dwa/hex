@@ -86,6 +86,8 @@ pub(super) struct Capabilities {
     /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
     /// dictation capture without switching A2DP into hands-free call audio.
     pub(super) airpods_direct_capture: bool,
+    /// The Fn event tap and ScreenCaptureKit support visual Slippy requests.
+    pub(super) slippy_visual_capture: bool,
     /// Hex links its own `hex` onto PATH: General's Control with an agent
     /// installs the link and its sheet has a Command-line tool row (macOS).
     pub(super) cli_link: bool,
@@ -114,6 +116,7 @@ impl Capabilities {
         meeting_speaker_names: false,
         meeting_import: false,
         airpods_direct_capture: true,
+        slippy_visual_capture: false,
         cli_link: false,
     };
 
@@ -139,6 +142,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: true,
         airpods_direct_capture: false,
+        slippy_visual_capture: true,
         cli_link: true,
     };
 
@@ -164,6 +168,7 @@ impl Capabilities {
         meeting_speaker_names: true,
         meeting_import: false,
         airpods_direct_capture: false,
+        slippy_visual_capture: false,
         cli_link: false,
     };
 
@@ -1045,6 +1050,10 @@ const DIFFERENCES: &[(&str, Difference)] = &[
         ),
     ),
     (
+        "slippy_visual_capture",
+        Difference::OsPattern("Slippy uses the macOS Fn event tap and ScreenCaptureKit"),
+    ),
+    (
         "cli_link",
         Difference::OsPattern(
             "hex stays inside Hex.app on macOS; the Linux and Windows installers put it on PATH",
@@ -1055,7 +1064,7 @@ const DIFFERENCES: &[(&str, Difference)] = &[
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 21] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 22] {
         let Self {
             os: _,
             meetings,
@@ -1078,6 +1087,7 @@ impl Capabilities {
             meeting_speaker_names,
             meeting_import,
             airpods_direct_capture,
+            slippy_visual_capture,
             cli_link,
         } = self;
         [
@@ -1101,6 +1111,7 @@ impl Capabilities {
             ("meeting_speaker_names", meeting_speaker_names),
             ("meeting_import", meeting_import),
             ("airpods_direct_capture", airpods_direct_capture),
+            ("slippy_visual_capture", slippy_visual_capture),
             ("cli_link", cli_link),
         ]
     }

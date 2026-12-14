@@ -9,8 +9,7 @@ mod server;
 mod wire;
 
 use server::ChromeBridgeServer;
-pub(crate) use wire::InspectPoint;
-use wire::{BridgeReply, BridgeStatus};
+pub(crate) use wire::{BridgeReply, InspectPoint};
 
 use color_eyre::Result;
 use std::fs::{self, File, Metadata};
@@ -65,10 +64,17 @@ pub(crate) fn stop_shared() {
 }
 
 pub(crate) fn inspect_points(points: Vec<InspectPoint>, timeout: Duration) -> Option<BridgeReply> {
+    inspect_at(None, points, timeout)
+}
+
+pub(crate) fn inspect_at(
+    tab_id: Option<i32>,
+    points: Vec<InspectPoint>,
+    timeout: Duration,
+) -> Option<BridgeReply> {
     let slot = SHARED_SERVER.try_lock().ok()?;
     let server = slot.as_ref()?;
-    let reply = server.inspect_points(None, points, timeout);
-    (reply.status == BridgeStatus::Verified).then_some(reply)
+    server.inspect_at(tab_id, points, timeout)
 }
 
 fn socket_path(socket_override: Option<&Path>) -> Result<PathBuf> {

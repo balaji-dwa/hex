@@ -1,9 +1,11 @@
-//! Option+Fn gestures. The caller supplies the clock and applies native actions.
-
-use std::time::{Duration, Instant};
+//! Option+Fn gestures. Only the adapter schedules timers and opens sensors.
+use crate::audio::CaptureInstant;
+use crate::capture_host::drawing::DRAW_HOLD;
+use std::time::Duration;
 
 pub(super) const HOLD_THRESHOLD: Duration = Duration::from_millis(280);
 pub(super) const GLOBE_KEY_CODE: u16 = 179;
+const ESC: u16 = 53;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum HudMode {
@@ -11,33 +13,86 @@ pub(crate) enum HudMode {
     Hidden,
     Peeking,
     Interactive,
+    Capture,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HudVisibility {
+    #[default]
+    Hidden,
+    Peeking,
+    Interactive,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum InkState {
+    #[default]
+    Off,
+    Arming(CaptureInstant),
+    Down,
+    UntilShiftUp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum InputPhase {
+    #[default]
+    Idle,
+    Pending(CaptureInstant),
+    Hold,
+    Unlocking,
+    Walk(InkState),
+}
+
+impl InputPhase {
+    pub fn shield(self) -> bool {
+        // Walk draws from passive movement. The first Shift-click must
+        // reach the underlying app even before the HUD redraws.
+        matches!(self, Self::Hold | Self::Unlocking)
+    }
+    pub fn live(self) -> bool {
+        matches!(self, Self::Hold | Self::Unlocking | Self::Walk(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SettledJob {
+    #[default]
+    None,
+    Sealing,
+    Grace,
+    Paused,
+    Ready,
+    InFlight,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HudAction {
+pub(super) enum HudAction {
     ShowPeek,
     ShowInteractive,
     Hide,
+    Begin(InputPhase),
+    Change(InputPhase, CaptureInstant),
+    Stop { at: CaptureInstant, cancel: bool },
+    Revoke,
 }
 
 pub(crate) enum TapEvent {
     Flags {
-        at: Instant,
+        at: CaptureInstant,
         option_down: bool,
         fn_down: bool,
+        shift_down: bool,
         other_mods: bool,
     },
-    #[allow(
-        dead_code,
-        reason = "only the key code and option state affect an Option+Fn gesture"
-    )]
     Key {
-        at: Instant,
+        at: CaptureInstant,
         code: u16,
         down: bool,
         repeat: bool,
         option_down: bool,
         fn_down: bool,
+        shift_down: bool,
         other_mods: bool,
     },
 }
@@ -48,165 +103,360 @@ pub(crate) enum TapDisposition {
     Swallow,
 }
 
-#[derive(Default)]
-enum Gesture {
-    #[default]
-    Idle,
-    Pending(Instant),
-    Holding,
-    UntilRelease,
+/// AppKit retains the window that took each down through its up. Never
+/// replay or filter either half. A press serial catches a complete click
+/// between two timer ticks, even if the button is already up again.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ButtonLedger {
+    pub held: u64,
+    pub owned: u64,
+    pub serial: u64,
 }
 
+impl ButtonLedger {
+    pub fn button(&mut self, button: u32, down: bool, shield: bool) {
+        let Some(bit) = 1u64.checked_shl(button) else {
+            return;
+        };
+        if down {
+            self.serial = self.serial.wrapping_add(1);
+            if self.held & bit == 0 && shield {
+                self.owned |= bit;
+            }
+            self.held |= bit;
+        } else {
+            self.held &= !bit;
+            self.owned &= !bit;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct HudGestureMachine {
-    mode: HudMode,
-    gesture: Gesture,
+    visibility: HudVisibility,
+    pub(super) phase: InputPhase,
+    pub(super) job: SettledJob,
+    pub(super) buttons: ButtonLedger,
+    armed_serial: u64,
+    pub(super) capture_enabled: bool,
     option_down: bool,
     fn_down: bool,
-}
-
-impl Default for HudGestureMachine {
-    fn default() -> Self {
-        Self::new()
-    }
+    shift_down: bool,
+    until_release: bool,
+    owned_chord: bool,
+    escape_down: bool,
 }
 
 impl HudGestureMachine {
-    pub(super) const fn new() -> Self {
-        Self {
-            mode: HudMode::Hidden,
-            gesture: Gesture::Idle,
-            option_down: false,
-            fn_down: false,
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn configure(&mut self, enabled: bool) -> bool {
+        if self.capture_enabled == enabled {
+            return false;
         }
+        self.capture_enabled = enabled;
+        let revoke = self.phase.live()
+            || self.job != SettledJob::None
+            || self.visibility == HudVisibility::Peeking;
+        self.cancel_pending();
+        self.owned_chord = false;
+        self.job = SettledJob::None;
+        revoke
     }
 
     pub(super) fn mode(&self) -> HudMode {
-        self.mode
+        match self.visibility {
+            HudVisibility::Interactive => HudMode::Interactive,
+            HudVisibility::Peeking => HudMode::Peeking,
+            HudVisibility::Hidden
+                if self.phase.live()
+                    || !matches!(self.job, SettledJob::None | SettledJob::Ready) =>
+            {
+                HudMode::Capture
+            }
+            HudVisibility::Hidden => HudMode::Hidden,
+        }
     }
 
     pub(super) fn chord_active(&self) -> bool {
         (self.option_down && self.fn_down)
-            || matches!(self.gesture, Gesture::Pending(_) | Gesture::Holding)
+            || self.owned_chord
+            || matches!(self.phase, InputPhase::Pending(_) | InputPhase::Hold)
+            || self.visibility == HudVisibility::Peeking
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        match self.gesture {
-            Gesture::Pending(at) if self.mode == HudMode::Hidden => Some(at + HOLD_THRESHOLD),
+    pub(super) fn mask_chord(&self) -> bool {
+        self.owned_chord
+    }
+
+    pub(super) fn deadline(&self) -> Option<CaptureInstant> {
+        match self.phase {
+            InputPhase::Pending(at) if self.visibility == HudVisibility::Hidden => {
+                Some(at + HOLD_THRESHOLD)
+            }
+            InputPhase::Walk(InkState::Arming(at)) => Some(at + DRAW_HOLD),
             _ => None,
         }
     }
 
-    pub(super) fn tick(&mut self, now: Instant) -> Option<HudAction> {
+    pub(super) fn clean_arm(&self) -> bool {
+        self.buttons.held == 0 && self.armed_serial == self.buttons.serial
+    }
+
+    pub(super) fn tick(&mut self, now: CaptureInstant) -> Option<HudAction> {
+        if self.phase == InputPhase::Unlocking
+            && !self.option_down
+            && !self.fn_down
+            && self.buttons.owned == 0
+        {
+            return self.change(InputPhase::Walk(self.resting_pen()), now);
+        }
         if self.deadline().is_none_or(|deadline| now < deadline) {
             return None;
         }
-        self.gesture = Gesture::Holding;
-        self.mode = HudMode::Peeking;
-        Some(HudAction::ShowPeek)
+        if !self.capture_enabled {
+            self.phase = InputPhase::Idle;
+            self.visibility = HudVisibility::Peeking;
+            return Some(HudAction::ShowPeek);
+        }
+        if matches!(self.phase, InputPhase::Walk(_)) {
+            let ink = if self.clean_arm() {
+                InkState::Down
+            } else {
+                InkState::UntilShiftUp
+            };
+            return self.change(InputPhase::Walk(ink), now);
+        }
+        if !self.clean_arm() || !matches!(self.job, SettledJob::None | SettledJob::Grace) {
+            self.cancel_pending();
+            if self.job == SettledJob::Ready {
+                self.promote();
+                return Some(HudAction::ShowInteractive);
+            }
+            return None;
+        }
+        self.job = SettledJob::None;
+        self.phase = InputPhase::Hold;
+        Some(HudAction::Begin(self.phase))
+    }
+
+    fn resting_pen(&self) -> InkState {
+        if self.shift_down {
+            InkState::UntilShiftUp
+        } else {
+            InkState::Off
+        }
+    }
+
+    pub(super) fn walkthrough(&mut self) -> Option<HudAction> {
+        if !self.capture_enabled
+            || self.visibility != HudVisibility::Interactive
+            || !matches!(self.job, SettledJob::None | SettledJob::Grace)
+        {
+            return None;
+        }
+        self.hide();
+        self.job = SettledJob::None;
+        self.phase = InputPhase::Walk(self.resting_pen());
+        Some(HudAction::Begin(self.phase))
+    }
+
+    fn change(&mut self, phase: InputPhase, at: CaptureInstant) -> Option<HudAction> {
+        if self.phase == phase {
+            return None;
+        }
+        self.phase = phase;
+        Some(HudAction::Change(phase, at))
+    }
+
+    pub(super) fn stop(&mut self, at: CaptureInstant, cancel: bool) -> Option<HudAction> {
+        if !self.phase.live() || (!cancel && self.phase == InputPhase::Unlocking) {
+            return None;
+        }
+        self.settle(SettledJob::Sealing);
+        Some(HudAction::Stop { at, cancel })
+    }
+
+    pub(super) fn settle(&mut self, job: SettledJob) {
+        if self.phase.live() {
+            self.phase = InputPhase::Idle;
+            self.until_release = self.option_down || self.fn_down;
+        }
+        self.job = job;
+    }
+
+    pub(super) fn disarm_ink(&mut self, at: CaptureInstant) -> Option<HudAction> {
+        if matches!(
+            self.phase,
+            InputPhase::Walk(InkState::Arming(_) | InkState::Down)
+        ) {
+            self.change(InputPhase::Walk(InkState::UntilShiftUp), at)
+        } else {
+            None
+        }
     }
 
     pub(super) fn event(&mut self, event: TapEvent) -> (TapDisposition, Option<HudAction>) {
         match event {
             TapEvent::Key {
-                code: GLOBE_KEY_CODE,
+                at,
+                code,
+                down,
+                repeat,
                 option_down,
-                ..
+                fn_down,
+                shift_down,
+                other_mods,
             } => {
-                if self.option_down || option_down {
-                    (TapDisposition::Swallow, None)
-                } else {
-                    (TapDisposition::Pass, None)
+                if code == ESC && self.escape_down {
+                    self.escape_down = down;
+                    return (TapDisposition::Swallow, None);
                 }
+                if self.phase.live() {
+                    let ink = self.phase == InputPhase::Walk(InkState::Down);
+                    if code == ESC && down && !repeat && (ink || self.phase == InputPhase::Hold) {
+                        self.escape_down = true;
+                        let action = if ink {
+                            self.disarm_ink(at)
+                        } else {
+                            self.stop(at, true)
+                        };
+                        return (TapDisposition::Swallow, action);
+                    }
+                    if (down || option_down || fn_down || other_mods || !shift_down)
+                        && let Some(action) = self.disarm_ink(at)
+                    {
+                        return (TapDisposition::Pass, Some(action));
+                    }
+                }
+                if code == GLOBE_KEY_CODE {
+                    return (
+                        if self.option_down || option_down {
+                            TapDisposition::Swallow
+                        } else {
+                            TapDisposition::Pass
+                        },
+                        None,
+                    );
+                }
+                // SecondaryFn can be stale on arrow keys. Only flags arm the chord.
+                (
+                    TapDisposition::Pass,
+                    if self.phase.live() {
+                        None
+                    } else {
+                        self.cancel_pending()
+                    },
+                )
             }
-            // Key events can carry stale SecondaryFn metadata (e.g. Option+Arrow).
-            // Only flags events arm the chord, and every non-Globe key cancels it.
-            TapEvent::Key { .. } => (TapDisposition::Pass, self.cancel()),
             TapEvent::Flags {
                 at,
                 option_down,
                 fn_down,
+                shift_down,
                 other_mods,
             } => {
                 let was_chord = self.option_down && self.fn_down;
+                let rising = !self.shift_down && shift_down;
+                self.shift_down = shift_down;
                 self.option_down = option_down;
                 self.fn_down = fn_down;
-                let now_chord = option_down && fn_down;
-                let action = if other_mods {
-                    self.cancel()
-                } else if !option_down && !fn_down {
-                    let action = if was_chord { self.release() } else { None };
-                    self.gesture = Gesture::Idle;
-                    action
-                } else if !was_chord && now_chord {
-                    self.press(at)
-                } else if was_chord && !now_chord {
-                    self.release()
-                } else {
-                    None
+                let chord = option_down && fn_down;
+                let neutral = !option_down && !fn_down;
+                if neutral {
+                    self.owned_chord = false;
+                    self.until_release = false;
+                } else if chord && self.capture_enabled {
+                    self.owned_chord = true;
+                }
+                let action = match self.phase {
+                    InputPhase::Hold if !chord => self.stop(at, false),
+                    InputPhase::Hold if rising => self.change(InputPhase::Unlocking, at),
+                    InputPhase::Hold => None,
+                    InputPhase::Unlocking => self.tick(at),
+                    InputPhase::Walk(ink) => {
+                        let next = if !shift_down {
+                            InkState::Off
+                        } else if !neutral || other_mods || (rising && self.buttons.held != 0) {
+                            InkState::UntilShiftUp
+                        } else if rising {
+                            self.armed_serial = self.buttons.serial;
+                            InkState::Arming(at)
+                        } else {
+                            ink
+                        };
+                        self.change(InputPhase::Walk(next), at)
+                    }
+                    _ if shift_down || other_mods => self.cancel_pending(),
+                    _ if was_chord && !chord => {
+                        self.until_release = !neutral;
+                        let pending = std::mem::take(&mut self.phase);
+                        if self.visibility == HudVisibility::Peeking {
+                            self.visibility = HudVisibility::Hidden;
+                            Some(HudAction::Hide)
+                        } else if let InputPhase::Pending(start) = pending {
+                            if self.visibility == HudVisibility::Interactive {
+                                self.visibility = HudVisibility::Hidden;
+                                Some(HudAction::Hide)
+                            } else if self.capture_enabled
+                                && (at >= start + HOLD_THRESHOLD || !self.clean_arm())
+                            {
+                                // No presented indicator: a delayed timer cannot send.
+                                None
+                            } else {
+                                self.visibility = HudVisibility::Interactive;
+                                Some(HudAction::ShowInteractive)
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ if !was_chord && chord && !self.until_release => {
+                        self.armed_serial = self.buttons.serial;
+                        self.phase = InputPhase::Pending(at);
+                        None
+                    }
+                    _ => None,
                 };
                 (TapDisposition::Pass, action)
             }
         }
     }
 
-    fn press(&mut self, at: Instant) -> Option<HudAction> {
-        if !matches!(self.gesture, Gesture::UntilRelease) {
-            self.gesture = Gesture::Pending(at);
-        }
-        None
-    }
-
-    fn release(&mut self) -> Option<HudAction> {
-        let next_idle = if self.option_down || self.fn_down {
-            Gesture::UntilRelease
-        } else {
-            Gesture::Idle
-        };
-        match std::mem::replace(&mut self.gesture, next_idle) {
-            Gesture::Pending(_) => {
-                if self.mode == HudMode::Interactive {
-                    self.mode = HudMode::Hidden;
-                    Some(HudAction::Hide)
-                } else {
-                    self.mode = HudMode::Interactive;
-                    Some(HudAction::ShowInteractive)
-                }
-            }
-            Gesture::Holding => {
-                self.mode = HudMode::Hidden;
-                Some(HudAction::Hide)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn interrupt(&mut self) -> Option<HudAction> {
         self.option_down = false;
         self.fn_down = false;
-        self.cancel()
+        self.shift_down = false;
+        self.escape_down = false;
+        self.owned_chord = false;
+        self.buttons = ButtonLedger::default();
+        if self.phase.live() {
+            self.settle(SettledJob::None);
+            return Some(HudAction::Revoke);
+        }
+        self.cancel_pending()
     }
 
-    fn cancel(&mut self) -> Option<HudAction> {
-        self.gesture = if self.option_down || self.fn_down {
-            Gesture::UntilRelease
-        } else {
-            Gesture::Idle
-        };
-        if self.mode == HudMode::Peeking {
-            self.mode = HudMode::Hidden;
+    fn cancel_pending(&mut self) -> Option<HudAction> {
+        self.phase = InputPhase::Idle;
+        self.until_release = self.option_down || self.fn_down;
+        if self.visibility == HudVisibility::Peeking {
+            self.visibility = HudVisibility::Hidden;
             return Some(HudAction::Hide);
         }
         None
     }
 
     pub(super) fn promote(&mut self) {
-        self.cancel();
-        self.mode = HudMode::Interactive;
+        self.cancel_pending();
+        self.visibility = HudVisibility::Interactive;
     }
 
     pub(super) fn hide(&mut self) {
-        self.cancel();
-        self.mode = HudMode::Hidden;
+        self.cancel_pending();
+        self.visibility = HudVisibility::Hidden;
     }
 }
 
@@ -214,18 +464,19 @@ impl HudGestureMachine {
 mod tests {
     use super::*;
 
-    fn flags(at: Instant, option_down: bool, fn_down: bool) -> TapEvent {
+    fn flags(at: CaptureInstant, option_down: bool, fn_down: bool) -> TapEvent {
         TapEvent::Flags {
             at,
             option_down,
             fn_down,
+            shift_down: false,
             other_mods: false,
         }
     }
 
     fn tap_chord(
         machine: &mut HudGestureMachine,
-        at: Instant,
+        at: CaptureInstant,
         fn_first: bool,
     ) -> Option<HudAction> {
         if fn_first {
@@ -253,7 +504,7 @@ mod tests {
 
     #[test]
     fn hold_option_fn_peeks_until_either_key_is_released() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         assert_eq!(machine.event(flags(at, true, false)).1, None);
         assert_eq!(machine.deadline(), None);
@@ -265,7 +516,7 @@ mod tests {
         assert!(machine.chord_active());
         assert_eq!(machine.deadline(), Some(chord_at + HOLD_THRESHOLD));
         assert_eq!(
-            machine.tick(chord_at + HOLD_THRESHOLD - Duration::from_millis(1)),
+            machine.tick(chord_at + (HOLD_THRESHOLD - Duration::from_millis(1))),
             None
         );
         assert_eq!(
@@ -290,7 +541,7 @@ mod tests {
 
     #[test]
     fn single_option_fn_tap_toggles_interactive_in_either_press_order() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         assert_eq!(
             tap_chord(&mut machine, at, false),
@@ -306,7 +557,7 @@ mod tests {
 
     #[test]
     fn bare_fn_or_bare_option_never_opens_hud() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         assert_eq!(machine.event(flags(at, false, true)).1, None);
         assert_eq!(machine.tick(at + Duration::from_secs(1)), None);
@@ -334,7 +585,7 @@ mod tests {
 
     #[test]
     fn arrows_and_other_keys_pass_and_cancel_pending_chord() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         machine.event(flags(at, true, true));
         assert_eq!(
@@ -345,6 +596,7 @@ mod tests {
                 repeat: false,
                 option_down: true,
                 fn_down: true,
+                shift_down: false,
                 other_mods: false,
             }),
             (TapDisposition::Pass, None),
@@ -367,7 +619,7 @@ mod tests {
 
     #[test]
     fn other_modifier_cancels_chord_until_release() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         machine.event(flags(at, true, true));
         assert_eq!(
@@ -375,6 +627,7 @@ mod tests {
                 at: at + Duration::from_millis(40),
                 option_down: true,
                 fn_down: true,
+                shift_down: false,
                 other_mods: true,
             }),
             (TapDisposition::Pass, None),
@@ -392,7 +645,7 @@ mod tests {
 
     #[test]
     fn globe_key_is_swallowed_only_while_option_is_held() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         assert_eq!(
             machine.event(TapEvent::Key {
@@ -402,6 +655,7 @@ mod tests {
                 repeat: false,
                 option_down: false,
                 fn_down: true,
+                shift_down: false,
                 other_mods: false,
             }),
             (TapDisposition::Pass, None),
@@ -416,6 +670,7 @@ mod tests {
                     repeat,
                     option_down: true,
                     fn_down: true,
+                    shift_down: false,
                     other_mods: false,
                 }),
                 (TapDisposition::Swallow, None),
@@ -426,7 +681,7 @@ mod tests {
 
     #[test]
     fn interrupt_hides_peek_and_recovers_for_next_tap() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         machine.event(flags(at, true, true));
         machine.tick(at + HOLD_THRESHOLD);
@@ -440,7 +695,7 @@ mod tests {
 
     #[test]
     fn relaxed_taps_and_release_before_tick_never_drop_in_either_order() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
 
         // Option first, then Fn, held 220 ms (< 280 ms HOLD_THRESHOLD): opens Interactive.
@@ -505,7 +760,7 @@ mod tests {
 
     #[test]
     fn promoting_a_peek_consumes_the_hold_release() {
-        let at = Instant::now();
+        let at = CaptureInstant::now();
         let mut machine = HudGestureMachine::default();
         machine.event(flags(at, true, true));
         machine.tick(at + HOLD_THRESHOLD);
@@ -523,5 +778,298 @@ mod tests {
             None
         );
         assert_eq!(machine.mode(), HudMode::Interactive);
+    }
+
+    #[test]
+    fn default_gesture_matches_combined_modifier_traces() {
+        let at = CaptureInstant::now();
+        for mask in 0..8 {
+            let (shift, ctrl, cmd) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            for hold in [false, true] {
+                for fn_first in [false, true] {
+                    let trace = |shift_down, other_mods| {
+                        let mut machine = HudGestureMachine::new();
+                        let mut actions = vec![
+                            machine.event(flags(at, !fn_first, fn_first)),
+                            machine.event(flags(at, true, true)),
+                        ];
+                        if hold {
+                            actions.push((TapDisposition::Pass, machine.tick(at + HOLD_THRESHOLD)));
+                        }
+                        for event in [
+                            TapEvent::Key {
+                                at,
+                                code: GLOBE_KEY_CODE,
+                                down: true,
+                                repeat: false,
+                                option_down: true,
+                                fn_down: true,
+                                shift_down,
+                                other_mods,
+                            },
+                            TapEvent::Flags {
+                                at,
+                                option_down: true,
+                                fn_down: true,
+                                shift_down,
+                                other_mods,
+                            },
+                            flags(at, fn_first, !fn_first),
+                            flags(at, false, false),
+                        ] {
+                            actions.push(machine.event(event));
+                        }
+                        (
+                            actions,
+                            machine.mode(),
+                            machine.deadline(),
+                            machine.chord_active(),
+                        )
+                    };
+                    assert_eq!(
+                        trace(shift, ctrl || cmd),
+                        trace(false, shift || ctrl || cmd)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use InkState::*;
+    use InputPhase::*;
+    use TapDisposition::*;
+    fn t(ms: u64) -> CaptureInstant {
+        CaptureInstant::ZERO + Duration::from_millis(ms)
+    }
+    fn flags(ms: u64, option_down: bool, fn_down: bool, shift_down: bool) -> TapEvent {
+        TapEvent::Flags {
+            at: t(ms),
+            option_down,
+            fn_down,
+            shift_down,
+            other_mods: false,
+        }
+    }
+    fn key(code: u16) -> TapEvent {
+        TapEvent::Key {
+            at: t(320),
+            code,
+            down: true,
+            repeat: false,
+            option_down: false,
+            fn_down: false,
+            shift_down: true,
+            other_mods: false,
+        }
+    }
+    fn pending(first: bool) -> HudGestureMachine {
+        let mut m = HudGestureMachine {
+            capture_enabled: true,
+            ..Default::default()
+        };
+        m.event(flags(0, first, !first, false));
+        assert_eq!(m.event(flags(0, true, true, false)), (Pass, None));
+        m
+    }
+    fn holding() -> HudGestureMachine {
+        let mut m = pending(true);
+        assert_eq!(m.tick(t(280)), Some(HudAction::Begin(Hold)));
+        m
+    }
+    fn walking() -> HudGestureMachine {
+        let mut m = pending(true);
+        m.event(flags(10, false, false, false));
+        assert_eq!(m.walkthrough(), Some(HudAction::Begin(Walk(Off))));
+        m
+    }
+
+    #[test]
+    fn both_orders_at_the_threshold_and_late_timers() {
+        for first in [true, false] {
+            for ms in [279, 280, 281] {
+                let mut m = pending(first);
+                let early = ms < 280;
+                assert_eq!(m.tick(t(ms)), (!early).then_some(HudAction::Begin(Hold)));
+                let release = || flags(ms, !first, first, false);
+                assert_eq!(
+                    m.event(release()).1,
+                    Some(if early {
+                        HudAction::ShowInteractive
+                    } else {
+                        HudAction::Stop {
+                            at: t(ms),
+                            cancel: false,
+                        }
+                    })
+                );
+                assert!(m.mask_chord());
+                m.event(flags(300, false, false, false));
+                assert!(!m.mask_chord());
+                let mut late = pending(first);
+                assert_eq!(
+                    late.event(release()).1,
+                    early.then_some(HudAction::ShowInteractive)
+                );
+                assert_eq!(late.tick(t(999)), None);
+                assert!(!late.phase.live());
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_and_escape_never_turn_into_a_hold_send() {
+        for click in [true, false] {
+            let mut m = holding();
+            let action = if click {
+                m.stop(t(320), true)
+            } else {
+                let (d, a) = m.event(key(ESC));
+                assert_eq!(d, Swallow);
+                a
+            };
+            assert_eq!(
+                action,
+                Some(HudAction::Stop {
+                    at: t(320),
+                    cancel: true
+                })
+            );
+            assert_eq!(m.event(flags(340, false, false, false)), (Pass, None));
+            assert_eq!(m.job, SettledJob::Sealing);
+        }
+    }
+
+    #[test]
+    fn escalation_drains_only_owned_buttons_and_needs_a_fresh_shift() {
+        let mut m = holding();
+        m.buttons.button(0, true, true);
+        m.buttons.button(1, true, true);
+        m.event(flags(300, true, true, true));
+        assert_eq!(m.phase, Unlocking);
+        assert_eq!(m.event(flags(320, true, false, true)).1, None);
+        m.buttons.button(1, false, false);
+        assert_eq!(m.event(flags(340, false, false, true)).1, None);
+        assert_eq!(m.phase, Unlocking);
+        m.buttons.button(0, false, false);
+        m.tick(t(900));
+        assert_eq!(m.phase, Walk(UntilShiftUp));
+        m.event(flags(920, false, false, false));
+        m.event(flags(930, false, false, true));
+        m.tick(t(1179));
+        assert!(!m.phase.shield());
+        m.tick(t(1180));
+        assert_eq!(m.phase, Walk(Down));
+        assert_eq!(m.job, SettledJob::None);
+    }
+
+    #[test]
+    fn escape_lifts_only_live_ink_and_return_never_sends() {
+        let mut m = walking();
+        for code in [ESC, 36, 0] {
+            assert_eq!(m.event(key(code)), (Pass, None));
+        }
+        m.event(flags(50, false, false, true));
+        m.tick(t(300));
+        assert_eq!(m.event(key(ESC)).0, Swallow);
+        assert_eq!(m.phase, Walk(UntilShiftUp));
+        m.event(flags(350, false, false, false));
+        m.event(flags(360, true, false, false));
+        assert!(!m.mask_chord());
+        assert!(!m.chord_active());
+        assert_eq!(m.phase, Walk(Off));
+        assert_eq!(
+            m.stop(t(420), false),
+            Some(HudAction::Stop {
+                at: t(420),
+                cancel: false
+            })
+        );
+    }
+
+    #[test]
+    fn shift_letter_click_or_another_modifier_disarm_even_if_released_before_tick() {
+        for which in 0..3 {
+            let mut m = walking();
+            m.event(flags(100, false, false, true));
+            match which {
+                0 => assert_eq!(m.event(key(0)).0, Pass),
+                1 => {
+                    m.buttons.button(0, true, false);
+                    m.buttons.button(0, false, false);
+                }
+                _ => {
+                    m.event(flags(110, true, false, true));
+                    m.event(flags(120, false, false, true));
+                }
+            }
+            m.tick(t(600));
+            assert_eq!(m.phase, Walk(UntilShiftUp));
+        }
+    }
+
+    #[test]
+    fn shift_letter_and_shift_click_lift_active_ink_until_shift_up() {
+        for click in [false, true] {
+            let mut m = walking();
+            m.event(flags(50, false, false, true));
+            m.tick(t(300));
+            assert_eq!(m.phase, Walk(Down));
+            assert!(!m.phase.shield());
+            let action = if click {
+                m.buttons.button(0, true, false);
+                m.disarm_ink(t(320))
+            } else {
+                let (disposition, action) = m.event(key(0));
+                assert_eq!(disposition, Pass);
+                action
+            };
+            assert_eq!(action, Some(HudAction::Change(Walk(UntilShiftUp), t(320))));
+            m.tick(t(600));
+            assert_eq!(m.phase, Walk(UntilShiftUp));
+            m.event(flags(620, false, false, false));
+            assert_eq!(m.phase, Walk(Off));
+        }
+    }
+
+    #[test]
+    fn an_app_owned_drag_stays_with_the_app_and_aborts_the_arm() {
+        let mut m = pending(true);
+        m.buttons.button(0, true, false);
+        assert_eq!(m.tick(t(280)), None);
+        m.buttons.button(1, true, true);
+        m.buttons.button(0, false, true);
+        assert_eq!(m.buttons.owned, 2);
+        m.buttons.button(1, false, false);
+        assert_eq!(m.buttons.owned, 0);
+        assert_eq!(m.mode(), HudMode::Hidden);
+    }
+
+    #[test]
+    fn lab_revocation_and_stopped_jobs_never_admit_another_live_take() {
+        for mut machine in [holding(), walking()] {
+            assert!(machine.configure(false));
+            assert_eq!(machine.phase, Idle);
+            assert_eq!(machine.job, SettledJob::None);
+            assert_eq!(machine.mode(), HudMode::Hidden);
+            assert_eq!(machine.event(flags(600, false, false, false)).1, None);
+        }
+        for job in [
+            SettledJob::Paused,
+            SettledJob::InFlight,
+            SettledJob::Sealing,
+            SettledJob::Failed,
+            SettledJob::Ready,
+        ] {
+            let mut machine = pending(true);
+            machine.job = job;
+            machine.tick(t(280));
+            assert_eq!(machine.job, job);
+            assert!(!machine.phase.live());
+            assert_eq!(machine.walkthrough(), None);
+        }
     }
 }

@@ -10,8 +10,8 @@ mod sheet_layout;
 use sheet_layout::plan_contact_sheet_rows;
 
 type Color = [u8; 4];
-const RED: Color = [255, 59, 48, 255];
-const WHITE: Color = [255, 255, 255, 255];
+pub(crate) const RED: Color = [255, 59, 48, 255];
+pub(crate) const WHITE: Color = [255, 255, 255, 255];
 
 pub fn encode_png(frame: &RgbaFrame) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
@@ -276,7 +276,13 @@ fn circle(frame: &mut RgbaFrame, center: [f32; 2], radius: f32, color: Color) {
     );
 }
 
-fn ring(frame: &mut RgbaFrame, center: [f32; 2], radius: f32, thickness: f32, color: Color) {
+pub(crate) fn ring(
+    frame: &mut RgbaFrame,
+    center: [f32; 2],
+    radius: f32,
+    thickness: f32,
+    color: Color,
+) {
     let [x, y] = center;
     let extent = radius + thickness * 0.5 + 1.0;
     for py in
@@ -682,7 +688,7 @@ pub fn stamp_stroke_pins(frame: &mut RgbaFrame, strokes: &[Stroke], crop: Option
     }
 }
 
-fn draw_pin(frame: &mut RgbaFrame, point: [f32; 2], number: u32, scale: f32) {
+pub(crate) fn draw_pin(frame: &mut RgbaFrame, point: [f32; 2], number: u32, scale: f32) {
     let label = number.to_string();
     let radius = 13.0 * scale;
     circle(frame, point, radius + 2.5 * scale, WHITE);
@@ -781,7 +787,7 @@ fn draw_touch_trail(frame: &mut RgbaFrame, points: &[[f32; 2]], k: f32) {
 
 /// A round-capped polyline of half-width `radius`, blended once per pixel so a translucent line
 /// doesn't darken where its segments meet.
-fn polyline(frame: &mut RgbaFrame, points: &[[f32; 2]], radius: f32, color: Color) {
+pub(crate) fn polyline(frame: &mut RgbaFrame, points: &[[f32; 2]], radius: f32, color: Color) {
     if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
         return;
     }
@@ -1035,7 +1041,7 @@ pub fn render_zoom_sheet(frames: &[RgbaFrame]) -> RgbaFrame {
     sheet
 }
 
-fn sample_bilinear(
+pub(crate) fn sample_bilinear(
     src: &RgbaFrame,
     row0: usize,
     row1: usize,

@@ -778,6 +778,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             if Feature::AnnotateReplay.on_this_os() {
                 rows.push(row(Feature::AnnotateReplay, Some(Pane::Annotate.icon())));
             }
+            #[cfg(hex_capture)]
+            if caps.slippy_visual_capture {
+                rows.push(row(Feature::SlippyVisualCapture, Some(&CAMERA)));
+            }
             // Hex's session tap hands a finished capsule the capture shortcut.
             #[cfg(hex_capture)]
             if ui.platform.scrawl.is_some() {
