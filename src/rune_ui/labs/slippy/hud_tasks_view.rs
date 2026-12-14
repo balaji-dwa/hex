@@ -1,12 +1,12 @@
 use rune::{
     Color, El, Key, KeyEvent, ScrollSpec, Shadow, SystemMaterial, TextEdit, Transition, Tx, col,
-    el, row, text, text_input,
+    el, icon, row, text, text_input,
 };
 use rune_kit::ScrollBar;
 use rune_theme_opencode::icons::{ARROW_UP, CLOSE_SMALL};
 
 use super::capture_view;
-use super::hud::{COMPOSER, SCROLL_MAX_H, SlippyHud, movable, place_panel, resize_handles};
+use super::hud::{COMPOSER, SCROLL_MAX_H, SlippyHud, grip, place_panel, resize_handles};
 use super::hud_gesture::HudMode;
 use super::hud_view::{HudState, action_icon, age_for, divider};
 use crate::desktop::i18n::tr;
@@ -24,6 +24,20 @@ const CLOSE_INSET: f32 = 8.0;
 const CLOSE_REST_OPACITY: f32 = 0.02;
 /// How far a take sent from the chat rises into the thread.
 const FLOAT_RISE: f32 = 22.0;
+const GRIP_ICON: f32 = 16.0;
+/// Two columns of three dots: the chat's move handle.
+static GRIP: rune::Icon = rune::Icon {
+    name: "hex-slippy-grip",
+    view: 16.0,
+    body: concat!(
+        r#"<circle cx="5.75" cy="3.75" r="1.15" fill="currentColor"/>"#,
+        r#"<circle cx="10.25" cy="3.75" r="1.15" fill="currentColor"/>"#,
+        r#"<circle cx="5.75" cy="8" r="1.15" fill="currentColor"/>"#,
+        r#"<circle cx="10.25" cy="8" r="1.15" fill="currentColor"/>"#,
+        r#"<circle cx="5.75" cy="12.25" r="1.15" fill="currentColor"/>"#,
+        r#"<circle cx="10.25" cy="12.25" r="1.15" fill="currentColor"/>"#,
+    ),
+};
 
 fn slate() -> Color {
     rune::color::hex("#4E6A83").unwrap_or(Color::BLACK)
@@ -296,8 +310,7 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
         .child(messages)
         .scroll_bar(p.k);
 
-    let card = single_glass(p, dark, "slippy-hud-thread", hud.panel_width());
-    movable(hud, card, state)
+    single_glass(p, dark, "slippy-hud-thread", hud.panel_width())
         .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
         .child(viewport)
         .child(divider(p, dark))
@@ -309,7 +322,44 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
             !sending && phase.is_none(),
         ))
         .children(resize_handles(state))
+        .child(drag_handle(hud, p, dark, state))
         .child(hover_close(hud, p, dark, state))
+}
+
+fn chip_border(p: Paint, dark: bool) -> Color {
+    if dark {
+        p.text().alpha(0.10)
+    } else {
+        p.k.c.border_base.alpha(0.55)
+    }
+}
+
+/// The grip mirrors the ✕ in the top-left inset and is the only surface
+/// that moves the chat. Its dots stay faintly visible at rest and take the
+/// ✕'s chip while the pointer is over the card or the panel is moving. It
+/// sits above the resize corner, which keeps the outermost points.
+/// Double-clicking it puts the panel back in its centred spot.
+fn drag_handle<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
+    let dragging = hud.dragging_panel();
+    let (fill, border, dots) = if dragging {
+        (p.k.c.bg_base.alpha(0.82), chip_border(p, dark), p.text())
+    } else if hud.chat_hovered {
+        (p.k.c.bg_base.alpha(0.82), chip_border(p, dark), p.muted())
+    } else {
+        (Color::TRANSPARENT, Color::TRANSPARENT, p.faint())
+    };
+    let chip = row()
+        .key("drag-handle")
+        .pin(Some(CLOSE_INSET), Some(CLOSE_INSET), None, None)
+        .size(CAPSULE.close, CAPSULE.close)
+        .center()
+        .radius(CAPSULE.close / 2.0)
+        .fill(fill)
+        .border(p.hair, border)
+        .role("button")
+        .label(tr("Move"))
+        .child(icon(&GRIP, GRIP_ICON).color(dots).a11y_hidden());
+    grip(hud, chip, state)
 }
 
 /// The chat's ✕ floats in the top-right inset and shows only while the
@@ -317,11 +367,6 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
 /// elements from input and the accessibility tree, so at rest it stays at an
 /// invisible `CLOSE_REST_OPACITY` to remain reachable by Tab and VoiceOver.
 fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
-    let border = if dark {
-        p.text().alpha(0.10)
-    } else {
-        p.k.c.border_base.alpha(0.55)
-    };
     row()
         .key("close-chip")
         .pin(None, Some(CLOSE_INSET), Some(CLOSE_INSET), None)
@@ -329,7 +374,7 @@ fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudStat
         .center()
         .radius(CAPSULE.close / 2.0)
         .fill(p.k.c.bg_base.alpha(0.82))
-        .border(p.hair, border)
+        .border(p.hair, chip_border(p, dark))
         .opacity(if hud.chat_hovered || hud.close_focused {
             1.0
         } else {
