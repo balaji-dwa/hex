@@ -246,8 +246,8 @@ impl AudioCollector {
         }
         self.masked = self.pcm.len();
         if self.first_voice_sample.is_none() {
-            let mut blocks = self.pcm[self.scanned..].chunks_exact(BLOCK);
-            if let Some(index) = blocks.position(speech) {
+            let mut blocks = self.pcm[self.scanned..].as_chunks::<BLOCK>().0.iter();
+            if let Some(index) = blocks.position(|block| speech(block)) {
                 self.first_voice_sample = Some(self.base + self.scanned + index * BLOCK);
             }
             self.scanned = self.pcm.len() / BLOCK * BLOCK;

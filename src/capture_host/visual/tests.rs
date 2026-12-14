@@ -686,7 +686,9 @@ fn stills_recover_without_ax_and_leave_pixels_outside_the_window_visible() {
     assert!(
         image
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| pixel[0] > 220)
             .count()
             > image.rgba.len() / 8
