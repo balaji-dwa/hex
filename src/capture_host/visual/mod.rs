@@ -11,7 +11,8 @@ mod views;
 use crate::audio::CaptureInstant;
 pub(crate) use crate::slippy::AccountEpoch;
 use crate::slippy::{self, Attachment, SubmitDestination, Task};
-use scrawl_capture::visual::{Mode, motion::Event};
+use scrawl_capture::visual::{Mode, Pin, motion::Event};
+use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -80,17 +81,15 @@ pub(crate) struct VisualHudSnapshot {
 }
 
 pub(crate) enum VisualOutcome {
-    Sent(Task),
+    Sent,
     SilentBoxesToComposer {
         text_context: String,
         attachments: Vec<Attachment>,
-        preview_png: Option<Vec<u8>>,
     },
     DroppedEmpty,
     PausedForReview {
         can_send: bool,
         speech: String,
-        marks: usize,
     },
     Cancelled,
     // A capability for the retained pack. Bytes never escape the expiry timer.
@@ -108,19 +107,23 @@ pub(crate) enum StartError {
     Busy,
 }
 
-enum Shape {
+// Frames can be encoded before the last HUD mark. Reserve the entire
+// deliberate range so implicit targets never require relabeling pixels.
+pub(crate) const MAX_MARKS: usize = 128;
+
+pub(crate) enum Shape {
     Box([f32; 2], [f32; 2]),
     Point([f32; 2]),
     Ink(Vec<[f32; 2]>),
 }
 enum Input {
     Observe(TimedInput),
-    Mark(CaptureInstant, CaptureInstant, Shape),
+    Mark(Pin, CaptureInstant, CaptureInstant, Shape),
     Escalate(CaptureInstant),
 }
 
 #[derive(Default)]
-struct InputQueue(Mutex<std::collections::VecDeque<Input>>);
+struct InputQueue(Mutex<VecDeque<Input>>);
 impl InputQueue {
     fn push(&self, input: Input) -> bool {
         let mut queue = self.0.lock().unwrap();
@@ -136,9 +139,25 @@ impl InputQueue {
         queue.push_back(input);
         true
     }
-    fn drain(&self) -> std::collections::VecDeque<Input> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+    fn drain(&self, through: CaptureInstant) -> VecDeque<Input> {
+        drain_through(&self.0, through, |input| match input {
+            Input::Observe(sample) => sample.at,
+            Input::Mark(_, _, end, _) | Input::Escalate(end) => *end,
+        })
     }
+}
+
+pub(crate) fn drain_through<T>(
+    queue: &Mutex<VecDeque<T>>,
+    through: CaptureInstant,
+    timestamp: impl Fn(&T) -> CaptureInstant,
+) -> VecDeque<T> {
+    let mut queue = queue.lock().unwrap();
+    let (ready, future) = std::mem::take(&mut *queue)
+        .into_iter()
+        .partition(|event| timestamp(event) <= through);
+    *queue = future;
+    ready
 }
 
 #[derive(Clone)]
@@ -233,31 +252,16 @@ impl VisualHandle {
         self.enqueue(Input::Observe(input))
     }
 
-    pub fn commit_box(
+    pub fn commit_mark(
         &self,
+        pin: Pin,
         start: CaptureInstant,
         end: CaptureInstant,
-        from: [f32; 2],
-        to: [f32; 2],
+        shape: Shape,
     ) -> bool {
-        self.mark(start, end, Shape::Box(from, to))
-    }
-
-    pub fn commit_point(&self, at: CaptureInstant, point: [f32; 2]) -> bool {
-        self.mark(at, at, Shape::Point(point))
-    }
-
-    pub fn commit_ink(
-        &self,
-        start: CaptureInstant,
-        end: CaptureInstant,
-        points: Vec<[f32; 2]>,
-    ) -> bool {
-        !points.is_empty() && points.len() <= 8192 && self.mark(start, end, Shape::Ink(points))
-    }
-
-    fn mark(&self, start: CaptureInstant, end: CaptureInstant, shape: Shape) -> bool {
-        self.enqueue(Input::Mark(start, end, shape))
+        (1..=MAX_MARKS).contains(&usize::from(pin.0))
+            && !matches!(&shape, Shape::Ink(points) if points.is_empty() || points.len() > 8192)
+            && self.enqueue(Input::Mark(pin, start, end, shape))
     }
 
     pub fn escalate(&self, at: CaptureInstant) -> bool {

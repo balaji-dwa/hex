@@ -1,5 +1,5 @@
 use super::super::hud_gesture::ButtonLedger;
-use crate::capture_host::visual::TimedInput;
+use crate::capture_host::visual::{self, TimedInput};
 use scrawl_capture::visual::motion::Event;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -184,8 +184,8 @@ pub(super) fn listen(phase: Option<InputPhase>) {
     }
 }
 
-pub(super) fn samples() -> VecDeque<TimedInput> {
-    std::mem::take(&mut *SAMPLES.lock().unwrap())
+pub(super) fn samples(through: CaptureInstant) -> VecDeque<TimedInput> {
+    visual::drain_through(&SAMPLES, through, |sample| sample.at)
 }
 
 pub(crate) fn observing_pointer(button: bool) -> bool {
@@ -214,6 +214,11 @@ pub(crate) fn observe_pointer(
         PRESSES.store(ledger.serial, Release);
         if !down {
             return;
+        }
+        if LIVE.load(Acquire)
+            && let Some(action) = gesture(|m| m.disarm_ink(at))
+        {
+            present_gesture(action);
         }
     }
     if LIVE.load(Acquire)

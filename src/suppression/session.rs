@@ -162,8 +162,6 @@ pub(super) unsafe extern "C" fn event_callback(
             event
         };
     }
-    // Passive only. Never add a modifying mouse tap for Slippy (#1215).
-    tap::slippy_pointer(event_type, event);
     // Labs › Middle mouse dictation: the gesture only watches the middle
     // button, whose press, drag, and release still reach the app below. A
     // middle button bound as a shortcut is that shortcut's alone.
@@ -208,6 +206,8 @@ pub(super) unsafe extern "C" fn event_callback(
     {
         return ptr::null_mut();
     }
+    // Swallowed keys (including Escape lifting ink) never reach the app.
+    tap::slippy_pointer(event_type, event);
     #[cfg(hex_capture)]
     let screenshot_swallows = match screenshot_tap(event_type, event) {
         crate::screenshots::Take::No => false,

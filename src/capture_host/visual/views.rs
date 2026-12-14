@@ -2,6 +2,7 @@ use super::{
     probe::{self, Job, Ready, Scene},
     *,
 };
+use crate::accessibility::visual::SecureMask;
 use crate::slippy::{
     evidence::Page,
     visual_pack::{Detail, Phrase, View},
@@ -156,21 +157,19 @@ impl ViewTracker {
         })
     }
 
-    pub fn accept(&mut self, ready: Ready, at: u64) -> bool {
-        let Some(v) = self.records.last_mut() else {
-            return false;
-        };
+    pub fn accept(&mut self, ready: Ready, at: u64) -> Option<(Job, SecureMask)> {
+        let v = self.records.last_mut()?;
         if ready.job.scene_gen != self.generation
             || ready.job.view != v.id
             || self.private
             || v.scene.as_ref() != Some(&ready.job.scene)
         {
-            return false;
+            return None;
         }
         if ready.changed {
             let scene = v.scene.clone();
             self.boundary(at, scene);
-            return false;
+            return None;
         }
         if ready.page.is_some() {
             v.page = ready.page;
@@ -179,9 +178,9 @@ impl ViewTracker {
             if let Some(detail) = self.registry.details.get_mut(&pin) {
                 detail.element = ready.element;
             }
-            return false;
+            return None;
         }
-        true
+        Some((ready.job, ready.secure?))
     }
 
     pub fn sample(&mut self, source: &mut impl FrameSource, t: u64, secure: &[[f64; 4]]) -> bool {
@@ -206,7 +205,7 @@ impl ViewTracker {
         true
     }
 
-    pub fn mark(&mut self, start: u64, end: u64, shape: Shape) -> Option<Job> {
+    pub fn mark(&mut self, pin: Pin, start: u64, end: u64, shape: Shape) -> Option<Job> {
         let (anchor, region) = match shape {
             Shape::Box(a, b) => {
                 let [x, y] = self.geometry.pixel(a);
@@ -240,11 +239,21 @@ impl ViewTracker {
             }
         };
         self.trace.clear();
-        let job = self.register(start, end, anchor, region, Rank::Mark);
+        let job = self.register(start, end, anchor, region, Rank::Mark, pin);
         if job.is_none() {
             self.registry.missed += 1;
         }
         job
+    }
+
+    fn implicit_pin(&self) -> Pin {
+        let count = self
+            .registry
+            .candidates
+            .iter()
+            .filter(|c| c.rank != Rank::Mark)
+            .count();
+        Pin((MAX_MARKS + count + 1) as u16)
     }
 
     fn register(
@@ -254,13 +263,14 @@ impl ViewTracker {
         anchor: [f32; 2],
         region: Region,
         rank: Rank,
+        pin: Pin,
     ) -> Option<Job> {
-        if start > end || self.registry.candidates.len() >= 128 {
+        if start > end
+            || self.registry.candidates.len() >= MAX_MARKS
+            || self.registry.details.contains_key(&pin)
+        {
             return None;
         }
-        let pin = Pin((self.registry.candidates.len() + self.registry.missed + 1)
-            .try_into()
-            .ok()?);
         let job = self.job(anchor, Some(pin), rank == Rank::Motion)?;
         let v = self.records.last_mut()?;
         let (slot, t) = v.slot?;
@@ -309,11 +319,18 @@ impl ViewTracker {
                 point,
                 Region::Point(self.geometry.pixel(point)),
                 Rank::Click,
+                self.implicit_pin(),
             ),
             Event::Scroll | Event::Typing => {
-                if self.records.last()?.slot.is_some() {
-                    let scene = self.records.last()?.scene.clone();
+                let current = self.records.last_mut()?;
+                if current.slot.is_some() {
+                    let scene = current.scene.clone();
                     self.boundary(t, scene);
+                } else {
+                    // Invalidate an outstanding first probe without adding
+                    // an empty timeline entry for every scroll event.
+                    self.generation += 1;
+                    current.page = None;
                 }
                 None
             }
@@ -341,7 +358,14 @@ impl ViewTracker {
                     motion::Kind::Loop => Region::Loop(p),
                 };
                 self.trace.clear();
-                self.register(g.start, g.end, g.anchor, region, Rank::Motion)
+                self.register(
+                    g.start,
+                    g.end,
+                    g.anchor,
+                    region,
+                    Rank::Motion,
+                    self.implicit_pin(),
+                )
             }
             _ => None,
         }

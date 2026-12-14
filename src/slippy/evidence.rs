@@ -177,11 +177,9 @@ mod tests {
 
     #[test]
     fn route_hints_are_scoped_to_verified_hosts_and_paths() {
+        let deal = Url::parse("https://atlas.example.test/deals/D17").unwrap();
+        assert_eq!(route(&deal, "crm:atlas").as_deref(), Some("deal:D17"));
         for (raw, expected) in [
-            (
-                "https://atlas.internal.theslipstreamadvisors.com/deals/D17",
-                "deal:D17",
-            ),
             (
                 "http://localhost:8787/__site-preview/draft/atlas/contacts/C4",
                 "contact:C4",
@@ -205,7 +203,7 @@ mod tests {
         ] {
             let page = Page::verified(raw, Some(7)).unwrap();
             assert_eq!(page.entity.as_deref(), Some(expected));
-            if expected.starts_with("deal") || expected.starts_with("contact") {
+            if expected.starts_with("contact") {
                 assert_eq!(page.site, "crm:atlas");
             }
         }

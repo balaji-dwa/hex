@@ -5,19 +5,25 @@
 
   let receipt;
   let viewportSeq = 0;
-  let lastUrl = location.href;
+  let lastUrl;
   function changed() {
     viewportSeq = (viewportSeq + 1) >>> 0;
     lastUrl = location.href;
   }
-  for (const event of ['scroll', 'resize', 'popstate', 'hashchange', 'pageshow']) {
-    window.addEventListener(event, changed, { capture: true, passive: true });
-  }
-  window.visualViewport?.addEventListener('resize', changed);
-  window.visualViewport?.addEventListener('scroll', changed);
-  // The page's history methods run in a different JS world.
-  window.navigation?.addEventListener('currententrychange', changed);
 
+  function trackViewport() {
+    if (lastUrl !== undefined) {
+      if (lastUrl !== location.href) changed();
+      return;
+    }
+    lastUrl = location.href;
+    for (const event of ['scroll', 'resize', 'popstate', 'hashchange', 'pageshow']) {
+      window.addEventListener(event, changed, { capture: true, passive: true });
+    }
+    window.visualViewport?.addEventListener('resize', changed);
+    window.visualViewport?.addEventListener('scroll', changed);
+    window.navigation?.addEventListener('currententrychange', changed);
+  }
 
   function randomToken() {
     return crypto.getRandomValues(new Uint32Array(4)).join('-');
@@ -247,7 +253,7 @@
     const rawRev = document.documentElement?.dataset?.siteRev;
     const parsedRev = rawRev && /^\d+$/.test(rawRev) ? Number(rawRev) : undefined;
     const siteRev = parsedRev && parsedRev > 0 && parsedRev <= 0xffffffff ? parsedRev : undefined;
-    if (lastUrl !== location.href) changed();
+    trackViewport();
     const points = Array.isArray(message.points) ? message.points : [];
     const hits = [];
     const vv = window.visualViewport;

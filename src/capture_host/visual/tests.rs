@@ -35,7 +35,6 @@ fn off_before_any_sensor_or_account_lookup() {
     let mut settings = crate::app_settings::AppSettings::default();
     let feature = Feature::SlippyVisualCapture;
     assert!(!feature.on(&settings));
-    assert!(!crate::labs::slippy_visual_capture(&settings));
     assert_eq!(feature.settings_key(), "labs.slippy_visual_capture");
     crate::labs::apply(&settings.labs);
     assert!(matches!(begin(spec()), Err(StartError::LabOff)));
@@ -200,7 +199,12 @@ fn fixture(voice: bool, boxes: usize) -> (Session<Frames>, Fake) {
         let x = -330. + 180. * i as f32;
         let at = 200 + i as u64 * 400;
         session.input(
-            Input::Mark(t(at - 50), t(at), Shape::Box([x, 30.], [x + 32., 60.])),
+            Input::Mark(
+                Pin(i as u16 + 1),
+                t(at - 50),
+                t(at),
+                Shape::Box([x, 30.], [x + 32., 60.]),
+            ),
             t(1000),
             &mut |_| {},
         );
@@ -222,7 +226,7 @@ fn voiced_boxes_submit_one_ordered_ctx_pack_without_disk() {
     let (session, mut rt) = fixture(true, 2);
     assert!(matches!(
         finish(session, &mut rt, 1000, false),
-        VisualOutcome::Sent(_)
+        VisualOutcome::Sent
     ));
     let [pack] = rt.sent.as_slice() else {
         panic!("expected one submission")
@@ -291,18 +295,14 @@ fn escalation_preserves_audio_and_identity_until_explicit_send() {
     assert!(rt.sent.is_empty());
     assert!(matches!(
         finish(session, &mut rt, 1000, false),
-        VisualOutcome::Sent(_)
+        VisualOutcome::Sent
     ));
     assert!(rt.sent[0].text.contains("Walk"));
 }
 
 #[test]
 fn stop_and_deliberate_marks_survive_motion_saturation() {
-    let handle = VisualHandle {
-        shared: Arc::new(Shared::new(&spec())),
-        inputs: Arc::default(),
-        epoch: AccountEpoch(3),
-    };
+    let handle = VisualHandle::fixture();
     let movement = TimedInput {
         at: t(200),
         point: [10., 25.],
@@ -312,7 +312,7 @@ fn stop_and_deliberate_marks_survive_motion_saturation() {
         assert!(handle.observe(movement));
     }
     assert!(!handle.observe(movement));
-    assert!(handle.commit_point(t(300), [-240., 40.]));
+    assert!(handle.commit_mark(Pin(1), t(300), t(300), Shape::Point([-240., 40.])));
     handle.stop_and_send(t(540));
     handle.stop_and_send(t(610));
     handle.cancel(t(630), None);
@@ -378,7 +378,7 @@ fn retry_reuses_identical_pack_and_expires_with_account_or_timer() {
         }
         let outcome = finish(session, &mut rt, 1000, false);
         if choice == 0 {
-            assert!(matches!(outcome, VisualOutcome::Sent(_)));
+            assert!(matches!(outcome, VisualOutcome::Sent));
             let [a, b] = rt.sent.as_slice() else { panic!() };
             assert_eq!(a.idempotency_key, b.idempotency_key);
             assert_eq!(a.text, b.text);
@@ -436,7 +436,7 @@ fn telemetry_has_no_words_urls_selectors_labels_or_paths() {
         .finish();
     let (mut session, mut rt) = fixture(true, 1);
     session.audio.transcript.as_mut().unwrap().text =
-        "confidential https://example.org #selector /private/path".into();
+        "confidential https://example.org #selector /fixtures/path".into();
     tracing::subscriber::with_default(subscriber, || {
         finish(session, &mut rt, 1000, false);
     });
@@ -447,8 +447,104 @@ fn telemetry_has_no_words_urls_selectors_labels_or_paths() {
         "example.org",
         "#selector",
         "Example",
-        "/private/path",
+        "/fixtures/path",
     ] {
         assert!(!text.contains(forbidden));
+    }
+}
+
+#[test]
+fn draining_keeps_future_motion_marks_and_escalation_even_out_of_order() {
+    let queue = InputQueue::default();
+    let sample = |ms| TimedInput {
+        at: t(ms),
+        event: Event::Move,
+        point: [0., 0.],
+    };
+    queue.push(Input::Observe(sample(60)));
+    queue.push(Input::Mark(Pin(1), t(10), t(50), Shape::Point([0., 0.])));
+    queue.push(Input::Escalate(t(70)));
+    queue.push(Input::Observe(sample(40)));
+    assert!(matches!(queue.drain(t(40)).as_slices(), ([Input::Observe(s)], []) if s.at == t(40)));
+    assert!(matches!(queue.drain(t(50)).front(), Some(Input::Mark(..))));
+    assert_eq!(queue.drain(t(70)).len(), 2);
+    assert!(queue.drain(t(80)).is_empty());
+}
+
+#[test]
+fn silent_hold_review_never_dispatches_without_a_composer_note() {
+    for (ms, cancel) in [(1000, false), (30_000, false), (6000, true)] {
+        let (mut session, mut rt) = fixture(false, 1);
+        if ms == 1000 {
+            session.input(
+                Input::Mark(Pin(2), t(400), t(500), Shape::Point([200., 40.])),
+                t(ms),
+                &mut |_| {},
+            );
+        }
+        if cancel {
+            rt.actions.push_back(Action::Undo);
+        }
+        rt.actions.push_back(Action::Send);
+        assert!(matches!(
+            finish(session, &mut rt, ms, cancel),
+            VisualOutcome::SilentBoxesToComposer { .. }
+        ));
+        assert!(rt.seen.contains(&Status::Paused));
+        assert!(rt.sent.is_empty());
+    }
+}
+
+impl VisualHandle {
+    pub(crate) fn fixture() -> Self {
+        Self {
+            shared: Arc::new(Shared::new(&spec())),
+            inputs: Arc::default(),
+            epoch: AccountEpoch(3),
+        }
+    }
+
+    pub(crate) fn fixture_submission(&self, start: CaptureInstant) -> SubmitPayload {
+        let (mut session, mut rt) = fixture(true, 0);
+        // Translate the HUD event clock to the fixture's one-second audio clip.
+        let end = start + Duration::from_secs(1);
+        session.spec.t0 = start;
+        for input in self.inputs.drain(end) {
+            session.input(input, end, &mut |_| {});
+        }
+        session.spec.t0 = t(0);
+        assert!(matches!(
+            finish(session, &mut rt, 1000, false),
+            VisualOutcome::Sent
+        ));
+        rt.sent.pop().unwrap()
+    }
+}
+
+#[test]
+fn scroll_and_typing_invalidate_pending_scans_before_and_after_the_first_frame() {
+    use crate::accessibility::visual::SecureMask;
+    let (mut session, _) = fixture(false, 0);
+    let views = &mut session.views;
+    let point = [-240., 60.];
+    for (ms, event) in [(100, Event::Scroll), (120, Event::Typing)] {
+        let pending = probe::Ready {
+            job: views.job(point, None, false).unwrap(),
+            at: std::time::Instant::now(),
+            finished: t(ms),
+            secure: Some(SecureMask(vec![])),
+            page: None,
+            element: None,
+            changed: false,
+        };
+        views.observe(
+            ms,
+            TimedInput {
+                at: t(ms),
+                point,
+                event,
+            },
+        );
+        assert!(views.accept(pending, ms + 1).is_none());
     }
 }

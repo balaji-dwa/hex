@@ -19,10 +19,15 @@ fn view(id: u16, count: u16) -> View {
     let source = RgbaFrame::new(100 * id as u64, 320, 180, vec![255; 320 * 180 * 4]);
     let images = encode::render(&source, &marks).unwrap();
     View {
-        page: Page::verified(
-            "https://atlas.internal.theslipstreamadvisors.com/deals/D17?token=private",
-            Some(7),
-        ),
+        page: Some(Page {
+            url: crate::slippy::evidence::scrub_url(
+                "https://atlas.example.test/deals/D17?token=private",
+            )
+            .unwrap(),
+            site: "crm:atlas".into(),
+            revision: Some(7),
+            entity: Some("deal:D17".into()),
+        }),
         app: "Chrome".into(),
         details: marks
             .iter()
@@ -130,13 +135,18 @@ fn sheet_is_chronological_and_single_slot_keeps_timeline() {
     assert_eq!(p.payload.files.len(), 2);
     assert!(p.payload.text.contains("1=V1[#10] · 2=V1[#11]"));
     let mut t = take(1);
+    t.views.push(view(0, 0));
     t.views.push(view(2, 1));
     let p = t
         .build_with_cap(SubmitDestination::Primary, "key".into(), 1)
         .unwrap();
     assert_eq!(p.tier, Tier::F1);
     assert_eq!(p.payload.files.len(), 1);
-    assert!(p.payload.text.contains("01.webp cells"));
+    assert!(
+        p.payload
+            .text
+            .contains("01.webp cells (row order) · 1=V1[#10] · 2=V2[#20]")
+    );
     assert!(p.payload.text.contains("update this valuation"));
     assert!(p.payload.text.contains("#20 crop"));
 }
@@ -198,4 +208,40 @@ fn rejects_cross_view_bindings_and_legacy_destinations() {
         take(1).build(SubmitDestination::Recent(None), "key".into()),
         Err(PackError::InvalidDestination)
     ));
+}
+
+#[test]
+fn one_file_single_view_keeps_original_primary_overview_even_without_crops() {
+    for crops in [true, false] {
+        let mut t = take(2);
+        let images = &mut t.views[0].frame.images;
+        if !crops {
+            images.crops.clear();
+        }
+        let original = images.overview.bytes.clone();
+        let p = t
+            .build_with_cap(SubmitDestination::Primary, "key".into(), 1)
+            .unwrap();
+        assert_eq!(p.tier, Tier::F1);
+        assert_eq!(p.payload.files.len(), 1);
+        assert_eq!(p.payload.files[0].name, "01.webp");
+        assert_eq!(p.payload.files[0].raw, original);
+        assert!(!p.payload.text.contains("cells"));
+    }
+}
+
+#[test]
+fn one_file_png_overview_is_encoded_as_webp_without_a_sheet() {
+    let mut t = take(1);
+    let image = &mut t.views[0].frame.images.overview;
+    image.bytes = scrawl_capture::render::encode_png(&image.decode().unwrap()).unwrap();
+    image.format = Format::Png;
+    let pack = t
+        .build_with_cap(SubmitDestination::Primary, "key".into(), 1)
+        .unwrap();
+    let file = &pack.payload.files[0];
+    assert_eq!(file.name, "01.webp");
+    assert_eq!(&file.raw[8..12], b"WEBP");
+    assert!(pack.payload.text.contains("V1 01.webp"));
+    assert!(!pack.payload.text.contains("cells"));
 }

@@ -69,14 +69,6 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
         })
         .srgb_blend(true)
         .setup(|hud, waker| hud.waker = Some(waker))
-        .on_created(|created| {
-            if let Some(window) = created.window_number {
-                crate::capture_host::exclude_window(
-                    crate::capture_host::OwnWindow::SlippyHud,
-                    window,
-                );
-            }
-        })
         .on_key(SlippyHud::key)
         .on_focus(SlippyHud::on_focus)
         .poll(|hud, _, tx| hud.refresh(tx))
@@ -739,20 +731,22 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
         _ => unreachable!(),
     };
     c.view = 1;
-    let mark = |shape, generation| Mark {
+    let mark = |pin, shape, generation| Mark {
+        pin: scrawl_capture::visual::Pin(pin),
         shape,
         at: CaptureInstant::ZERO,
         generation,
     };
     c.marks.push(mark(
+        1,
         Shape::Box([114., 156.], [356., 244.]),
         u64::from(c.phase == InputPhase::Hold),
     ));
     if c.phase == InputPhase::Hold {
         c.marks
-            .push(mark(Shape::Box([288., 335.], [478., 397.]), 1));
+            .push(mark(2, Shape::Box([288., 335.], [478., 397.]), 1));
         c.marks
-            .push(mark(Shape::Box([180., 434.], [180., 434.]), 1));
+            .push(mark(3, Shape::Box([180., 434.], [180., 434.]), 1));
     } else if c.phase == InputPhase::Walk(InkState::Down) {
         let path = (0..88)
             .map(|i| {
@@ -763,7 +757,7 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
                 ]
             })
             .collect();
-        c.active = Some(mark(Shape::Ink(path), 1));
+        c.active = Some(mark(2, Shape::Ink(path), 1));
     }
     hud
 }

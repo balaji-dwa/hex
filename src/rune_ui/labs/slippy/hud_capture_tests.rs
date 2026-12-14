@@ -56,14 +56,14 @@ fn slippy_capture_goldens() {
 }
 
 #[test]
-fn only_hold_and_active_ink_block_the_recorded_display() {
+fn only_hold_blocks_the_recorded_display() {
     for scene in SCENES {
         let rt = runtime(scene, true);
         let hits = rt.hit_regions();
         let covered = hits
             .iter()
             .any(|&[l, t, r, b]| l <= 0. && t <= 0. && r >= SIZE.0 && b >= SIZE.1);
-        assert_eq!(covered, rt.state.capture.phase.shield(), "{scene} {hits:?}");
+        assert_eq!(covered, scene == "mac-slippy-hold", "{scene} {hits:?}");
         if !covered {
             assert!(
                 hits.iter().all(|&[l, _, _, b]| l > SIZE.0 / 2. || b < 100.),
@@ -125,17 +125,18 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
                 mime_type: "image/webp",
                 raw: vec![1, 2, 3],
             }],
+            last_send: None,
             cancelled: cancelled.clone(),
         });
     });
     rt.frame(0.);
     assert!(!rt.state.can_send());
-    let c = &rt.state.capture;
+    let c = &mut rt.state.capture;
     assert!(c.valid_for(Some(AccountEpoch(12)), 7));
     assert!(!c.valid_for(Some(AccountEpoch(13)), 7));
     assert!(!c.valid_for(Some(AccountEpoch(12)), 8));
     assert!(!c.valid_for(None, 7));
-    let staged = c.staged.as_ref().unwrap();
+    let staged = c.staged.as_mut().unwrap();
     assert!(staged.payload("   ").is_err());
     let pack = staged.payload("Check this").unwrap();
     assert!(matches!(pack.destination, SubmitDestination::Primary));
@@ -145,4 +146,113 @@ fn silent_context_needs_a_note_and_can_be_removed_or_revoked() {
     click(&mut rt, "remove-context");
     assert!(rt.state.capture.staged.is_none());
     assert!(cancelled.load(Ordering::Acquire));
+}
+
+#[test]
+fn retry_after_ambiguous_send_reuses_only_the_unchanged_visual_draft_key() {
+    let stage = |byte| {
+        Context::new(
+            "ctx".into(),
+            vec![Attachment {
+                name: "01.webp",
+                mime_type: "image/webp",
+                raw: vec![byte],
+            }],
+        )
+    };
+    let mut draft = stage(1);
+    let key = draft.payload("note").unwrap().idempotency_key.unwrap();
+    assert_eq!(
+        draft.payload(" note ").unwrap().idempotency_key.unwrap(),
+        key
+    );
+    let edited = draft.payload("edited").unwrap().idempotency_key.unwrap();
+    assert_ne!(edited, key);
+    assert_ne!(
+        stage(2).payload("edited").unwrap().idempotency_key.unwrap(),
+        edited
+    );
+}
+
+fn attach_recording(hud: &mut SlippyHud) {
+    let frame = [-400., 0., 400., 200.];
+    hud.capture.display = Some(hud_insets::DisplayMetrics {
+        id: 1,
+        frame,
+        visible: frame,
+    });
+    hud.capture.marks.clear();
+    hud.capture.active = None;
+    hud.capture.handle = Some(VisualHandle::fixture());
+}
+
+#[test]
+fn dwell_before_a_box_preserves_highlight_one_in_hud_and_submission() {
+    let mut rt = runtime("mac-slippy-hold", true);
+    rt.update(|hud, _| attach_recording(hud));
+    let start = CaptureInstant::now()
+        .checked_sub(Duration::from_millis(400))
+        .unwrap();
+    for ms in [75, 250] {
+        rt.state
+            .capture
+            .handle
+            .as_ref()
+            .unwrap()
+            .observe(visual::TimedInput {
+                at: start + Duration::from_millis(ms),
+                point: [-120., 85.],
+                event: Event::Move,
+            });
+    }
+    rt.pointer_down(60., 70.);
+    rt.pointer_move(110., 105.);
+    rt.pointer_up(110., 105.);
+    rt.frame(0.);
+    assert!(rt.accessibility_json().to_string().contains("Highlight 1"));
+    let capture = &rt.state.capture;
+    assert_eq!(capture.marks[0].pin, Pin(1));
+    let pack = capture.handle.as_ref().unwrap().fixture_submission(start);
+    assert!(pack.text.contains("[#1] V1 box"), "{}", pack.text);
+    assert!(pack.text.contains("V1 dwell"));
+    assert!(!pack.text.contains("[#1] V1 dwell"));
+}
+
+#[test]
+fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
+    let mut hud = capture_fixture("mac-slippy-inking");
+    attach_recording(&mut hud);
+    let mut machine = HudGestureMachine::new();
+    machine.phase = hud.capture.phase;
+    let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
+    input::listen(Some(machine.phase));
+    for ms in [100, 200, 400] {
+        input::observe_pointer(at(ms), [-340. + ms as f32 / 10., 70.], Event::Move, None);
+    }
+    let (disposition, action) = machine.event(TapEvent::Key {
+        at: at(300),
+        code: 53,
+        down: true,
+        repeat: false,
+        option_down: false,
+        fn_down: false,
+        shift_down: true,
+        other_mods: false,
+    });
+    assert_eq!(disposition, TapDisposition::Swallow);
+    hud.apply_action(action.unwrap(), &mut Tx::default());
+    let future = input::samples(at(400));
+    input::listen(None);
+    assert_eq!(future.len(), 1);
+    assert_eq!(future[0].at, at(400));
+    assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::UntilShiftUp));
+    assert!(hud.capture.active.is_none());
+    assert_eq!(hud.capture.marks[0].generation, hud.capture.view);
+    let pack = hud
+        .capture
+        .handle
+        .as_ref()
+        .unwrap()
+        .fixture_submission(at(0));
+    assert!(pack.text.contains("[#1] V1 ink"), "{}", pack.text);
 }

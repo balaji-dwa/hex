@@ -4,6 +4,7 @@ use super::{
     views::{Geometry, ViewTracker},
     *,
 };
+use crate::accessibility::visual::{SecureMask, scan};
 use crate::slippy::{
     SubmitPayload,
     visual_pack::{Pack, Take, Tier},
@@ -67,12 +68,10 @@ impl Runtime for Live {
     }
 }
 
-/// Ring eviction can encode an older slot before calling the source. Recheck
-/// the stop edge immediately at the SCK boundary, and reject a changed scene
-/// or a still that completed after release.
 struct CheckedFrame<'a> {
     source: &'a mut SckFrameSource,
     job: &'a probe::Job,
+    mask: &'a SecureMask,
     shared: &'a Shared,
     cap: CaptureInstant,
 }
@@ -84,7 +83,15 @@ impl FrameSource for CheckedFrame<'_> {
             return None;
         }
         let frame = self.source.frame(t_ms)?;
-        (live() && Scene::at(self.job.point).as_ref() == Some(&self.job.scene)).then_some(frame)
+        // The bridge or ring eviction may have delayed this still. Only a
+        // matching scan after SCK returns can authorize these pixels.
+        (live()
+            && self
+                .mask
+                .confirmed_by(scan(self.job.scene.pid, self.job.point))
+            && live()
+            && Scene::at(self.job.point).as_ref() == Some(&self.job.scene))
+        .then_some(frame)
     }
 }
 
@@ -119,11 +126,7 @@ pub(super) fn start(
                 complete(&shared, VisualOutcome::Cancelled);
                 return;
             }
-            let windows = super::super::OWN_WINDOWS
-                .lock()
-                .unwrap()
-                .excluded_for_slippy();
-            let Ok(source) = SckFrameSource::new(spec.display_id, &windows) else {
+            let Ok(source) = SckFrameSource::new(spec.display_id) else {
                 complete(&shared, failed(slippy::Error::Image, None));
                 return;
             };
@@ -152,13 +155,7 @@ pub(super) fn start(
                     || !slippy::active()
                     || (last_permission.elapsed() >= Duration::from_millis(500) && {
                         last_permission = Instant::now();
-                        !permissions()
-                            || windows
-                                != super::super::OWN_WINDOWS
-                                    .lock()
-                                    .unwrap()
-                                    .excluded_for_slippy()
-                            || geometry.bounds != session.source.bounds()
+                        !permissions() || geometry.bounds != session.source.bounds()
                     })
                 {
                     shared.discard();
@@ -170,7 +167,7 @@ pub(super) fn start(
                         probe.request(job);
                     }
                 };
-                for input in inputs.drain() {
+                for input in inputs.drain(through) {
                     session.input(input, through, &mut input_job);
                 }
                 let cap = session.spec.t0 + limit(session.mode);
@@ -203,9 +200,7 @@ pub(super) fn start(
                     {
                         continue;
                     }
-                    let secure = ready.secure.clone();
-                    let sample_job = ready.job.clone();
-                    if session.views.accept(ready, t)
+                    if let Some((sample_job, mask)) = session.views.accept(ready, t)
                         && shared.stop.lock().unwrap().is_none()
                         && runtime.now() < cap
                     {
@@ -214,11 +209,12 @@ pub(super) fn start(
                             &mut CheckedFrame {
                                 source: &mut session.source,
                                 job: &sample_job,
+                                mask: &mask,
                                 shared: &shared,
                                 cap,
                             },
                             sample_ms,
-                            &secure,
+                            &mask.0,
                         );
                         failed_frames = if sampled { 0 } else { failed_frames + 1 };
                         if failed_frames >= 2 {
@@ -249,7 +245,6 @@ pub(super) fn start(
                 }
             }
             drop(probe);
-            inputs.drain();
             let result = session.settle(stop, capped, &shared, &mut runtime);
             complete(&shared, result);
         })
@@ -296,7 +291,9 @@ impl<F: FrameSource> Session<F> {
                 None
             }
             Input::Observe(i) if valid(i.at) => self.views.observe(self.ms(i.at), i),
-            Input::Mark(a, b, shape) if valid(b) => self.views.mark(self.ms(a), self.ms(b), shape),
+            Input::Mark(pin, a, b, shape) if valid(b) => {
+                self.views.mark(pin, self.ms(a), self.ms(b), shape)
+            }
             _ => None,
         };
         if let Some(job) = job {
@@ -399,7 +396,6 @@ impl<F: FrameSource> Session<F> {
             *shared.outcome.lock().unwrap() = Some(VisualOutcome::PausedForReview {
                 can_send: pack.is_some(),
                 speech,
-                marks,
             });
             if !wait_action(
                 runtime,
@@ -414,12 +410,11 @@ impl<F: FrameSource> Session<F> {
         let Some(pack) = pack else {
             return failed(slippy::Error::Image, None);
         };
-        if !review && mode == Mode::Hold && !voiced {
+        if mode == Mode::Hold && marks > 0 && !voiced {
             let payload = pack.payload;
             return VisualOutcome::SilentBoxesToComposer {
                 text_context: payload.text,
                 attachments: payload.files,
-                preview_png: None,
             };
         }
         dispatch(runtime, shared, pack, duration, marks)
@@ -511,7 +506,7 @@ fn dispatch(
             return VisualOutcome::Cancelled;
         }
         match answer {
-            Ok(task) => return VisualOutcome::Sent(task),
+            Ok(_) => return VisualOutcome::Sent,
             Err(
                 error @ (slippy::Error::Text
                 | slippy::Error::Image

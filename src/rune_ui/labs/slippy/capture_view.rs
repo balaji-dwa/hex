@@ -1,5 +1,5 @@
 //! All positions are display-local points. Marks never contribute a hit
-//! region. Only the live pen or box shield extends beyond the controls.
+//! region. Only the box shield extends beyond the controls.
 use super::{
     hud::{Capture, Control, Mark, Shape, SlippyHud},
     hud_gesture::{InkState, InputPhase, SettledJob},
@@ -82,7 +82,8 @@ pub(super) fn button<S: 'static>(p: Paint, control: Control, state: HudState<S>)
     }
 }
 
-fn mark(p: Paint, m: &Mark, number: usize, view: u64) -> El {
+fn mark(p: Paint, m: &Mark, view: u64) -> El {
+    let number = m.pin.0;
     let warning = p.warning();
     let mut layer = el()
         .key(format!("capture-mark-{number}"))
@@ -335,8 +336,8 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) ->
                 .border(CAPTURE.stroke, p.warning())
                 .inert(),
         );
-        for (i, m) in c.marks.iter().chain(&c.active).enumerate() {
-            root = root.child(mark(p, m, i + 1, c.view));
+        for m in c.marks.iter().chain(&c.active) {
+            root = root.child(mark(p, m, c.view));
         }
     }
     if c.phase.shield() {

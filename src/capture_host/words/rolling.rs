@@ -25,10 +25,7 @@ const WINDOW: usize = 15 * SECOND;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::capture_host) enum TailPolicy {
     FullClip,
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "reserved for Slippy visual capture")
-    )]
+    #[cfg(any(test, all(target_os = "macos", hex_capture)))]
     PadToOneSecond,
 }
 
@@ -136,11 +133,13 @@ impl Rolling {
     }
 
     /// Widen the next cut without losing a partial window or pending piece.
+    #[cfg(all(target_os = "macos", hex_capture))]
     pub(in crate::capture_host) fn widen(&mut self, config: RollingConfig) {
         assert!(config.window_samples >= self.config.window_samples);
         self.config = config;
     }
 
+    #[cfg(all(target_os = "macos", hex_capture))]
     pub(in crate::capture_host) fn finish_pcm(mut self, kept: usize) -> Option<TranscriptData> {
         self.samples.truncate(kept.checked_sub(self.submitted)?);
         self.finish(STOP_BUDGET)
@@ -274,10 +273,10 @@ impl Rolling {
             let valid_frames = self.samples.len();
             let mut tail = std::mem::take(&mut self.samples);
             if valid_frames < SECOND {
-                match self.config.tail_policy {
-                    TailPolicy::FullClip => return None,
-                    TailPolicy::PadToOneSecond => tail.resize(SECOND, 0.0),
+                if self.config.tail_policy == TailPolicy::FullClip {
+                    return None;
                 }
+                tail.resize(SECOND, 0.0);
             }
             if !self.enqueue(tail, valid_frames) || !self.collect(Some(deadline)) {
                 return None;

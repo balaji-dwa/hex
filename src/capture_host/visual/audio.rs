@@ -210,6 +210,7 @@ impl AudioCollector {
             .count()
             == 10
     }
+    #[cfg(test)]
     pub fn frames(&self) -> usize {
         self.pcm.len()
     }

@@ -9,7 +9,6 @@ use scrawl_capture::capture::OwnWindows;
 /// Hex's windows a capture leaves out of its recording, one per role. A
 /// capture reads them when it starts.
 pub(super) static OWN_WINDOWS: Mutex<OwnWindowIds> = Mutex::new(OwnWindowIds {
-    slippy_hud: None,
     capsule: None,
     ink: None,
     picker: None,
@@ -22,7 +21,6 @@ pub const DIM_WINDOWS: usize = 6;
 /// The window holding each [`OwnWindow`] role.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct OwnWindowIds {
-    pub(super) slippy_hud: Option<u32>,
     pub(super) capsule: Option<u32>,
     pub(super) ink: Option<u32>,
     pub(super) picker: Option<u32>,
@@ -30,30 +28,19 @@ pub(super) struct OwnWindowIds {
 }
 
 impl OwnWindowIds {
-    /// The standalone Annotate and Screenshots exclusions.
+    /// Every window held, which a recording leaves out.
     pub(super) fn excluded(self) -> Vec<u32> {
         let Self {
             capsule,
             ink,
             picker,
             dims,
-            ..
         } = self;
         [capsule, ink, picker]
             .into_iter()
             .chain(dims)
             .flatten()
             .collect()
-    }
-
-    pub(super) fn excluded_for_slippy(self) -> Vec<u32> {
-        let mut ids = self.excluded();
-        if let Some(hud) = self.slippy_hud
-            && !ids.contains(&hud)
-        {
-            ids.push(hud);
-        }
-        ids
     }
 }
 
@@ -63,8 +50,6 @@ pub enum OwnWindow {
     /// A panel far larger than the pill: click-through but for the pill
     /// ([`super::set_capsule_pill`]).
     Capsule,
-    #[allow(dead_code, reason = "reserved for Slippy visual capture")]
-    SlippyHud,
     /// Click-through, so a click on it never counts as a click on Hex.
     Ink,
     /// The on-screen picker, hidden before the capture it starts records.
@@ -83,10 +68,6 @@ pub fn exclude_window(role: OwnWindow, window: u32) {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     *match role {
-        OwnWindow::SlippyHud => {
-            own.slippy_hud = Some(window);
-            return;
-        }
         OwnWindow::Capsule => &mut own.capsule,
         OwnWindow::Ink => &mut own.ink,
         OwnWindow::Picker => &mut own.picker,
@@ -343,37 +324,4 @@ pub(super) fn on_pill(origin: [f64; 2], pill: [f32; 4], scale: f64, x: f64, y: f
     let [px, py, pw, ph] = pill.map(|v| f64::from(v) * scale);
     let (left, top) = (origin[0] + px, origin[1] + py);
     x >= left && x <= left + pw && y >= top && y <= top + ph
-}
-
-/// Only clear the window that closed, even if Rune already replaced it.
-#[allow(dead_code, reason = "reserved for Slippy visual capture")]
-pub(crate) fn clear_slippy_hud(window: u32) {
-    let mut own = OWN_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-    if own.slippy_hud == Some(window) {
-        own.slippy_hud = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slippy_hud_changes_only_slippy_exclusions() {
-        let snapshot = || *OWN_WINDOWS.lock().unwrap();
-        let before = snapshot();
-        let standalone = own_windows_of(&before);
-        exclude_window(OwnWindow::SlippyHud, 81);
-        exclude_window(OwnWindow::SlippyHud, 82);
-        clear_slippy_hud(81);
-        let during = snapshot();
-        assert_eq!(during.excluded(), standalone.excluded);
-        assert_eq!(own_windows_of(&during).passthrough, standalone.passthrough);
-        let mut expected = standalone.excluded.clone();
-        expected.push(82);
-        assert_eq!(super::super::excluded_for_slippy(), expected);
-        clear_slippy_hud(82);
-        assert_eq!(snapshot(), before);
-        assert_eq!(snapshot().excluded_for_slippy(), standalone.excluded);
-    }
 }

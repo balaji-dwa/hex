@@ -3,7 +3,6 @@ mod cache;
 #[cfg(target_os = "macos")]
 mod chrome_bridge;
 mod client;
-#[allow(dead_code, reason = "prepared for the visual capture session worker")]
 pub(crate) mod evidence;
 pub(crate) mod headless;
 mod image;
@@ -13,14 +12,12 @@ mod stream;
 mod sync;
 mod telemetry;
 mod thread_match;
-#[allow(dead_code, reason = "prepared for the visual capture session worker")]
 pub(crate) mod visual_pack;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(target_os = "macos")]
-#[allow(unused_imports, reason = "tab-pinned visual probes")]
 pub(crate) use chrome_bridge::{
     BridgeReply, InspectPoint, inspect_at, inspect_points, run_native_host,
 };
@@ -34,7 +31,6 @@ pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
     FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
 };
-#[allow(unused_imports, reason = "prepared visual submissions")]
 pub(crate) use {
     bundle::{VISUAL_PNG_NAMES, VISUAL_WEBP_NAMES},
     client::{Attachment, idempotency_key},

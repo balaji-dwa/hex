@@ -1,5 +1,5 @@
-//! The serial worker owns all AX and bridge calls. No blocking work occurs
-//! while holding the pending queue or on the freeze path.
+//! Probe metadata asynchronously. The capture worker verifies the secure
+//! mask again against the still before the frame ring can retain it.
 use super::*;
 use crate::slippy::{
     BridgeReply, InspectPoint,
@@ -88,7 +88,7 @@ pub(super) struct Ready {
     pub job: Job,
     pub at: Instant,
     pub finished: CaptureInstant,
-    pub secure: Vec<[f64; 4]>,
+    pub secure: Option<crate::accessibility::visual::SecureMask>,
     pub page: Option<Page>,
     pub element: Option<Element>,
     pub changed: bool,

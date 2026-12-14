@@ -89,10 +89,6 @@ impl Handle {
         self.enqueue_write(Box::new(prepare), None, false)
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "reserved for Slippy visual capture")
-    )]
     pub(crate) fn submit_prepared(
         &self,
         payload: SubmitPayload,

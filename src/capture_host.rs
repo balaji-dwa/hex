@@ -87,10 +87,6 @@ mod screen_access;
 mod sink;
 mod timeline;
 #[cfg(target_os = "macos")]
-#[allow(
-    dead_code,
-    reason = "entry points for the Slippy gesture and HUD layer"
-)]
 pub(crate) mod visual;
 mod wav_file;
 mod words;
@@ -133,14 +129,6 @@ pub use own_windows::{
 };
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
-
-#[allow(dead_code, reason = "reserved for Slippy visual capture")]
-pub(crate) fn excluded_for_slippy() -> Vec<u32> {
-    OWN_WINDOWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .excluded_for_slippy()
-}
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
@@ -890,7 +878,6 @@ mod tests {
         let mut dims = [None; own_windows::DIM_WINDOWS];
         dims[0] = Some(dim);
         let roles = own_windows::OwnWindowIds {
-            slippy_hud: None,
             capsule: Some(capsule),
             ink: Some(ink),
             picker: None,

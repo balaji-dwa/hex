@@ -45,10 +45,9 @@ pub(super) enum InputPhase {
 
 impl InputPhase {
     pub fn shield(self) -> bool {
-        matches!(
-            self,
-            Self::Hold | Self::Unlocking | Self::Walk(InkState::Down)
-        )
+        // Walk draws from passive movement. The first Shift-click must
+        // reach the underlying app even before the HUD redraws.
+        matches!(self, Self::Hold | Self::Unlocking)
     }
     pub fn live(self) -> bool {
         matches!(self, Self::Hold | Self::Unlocking | Self::Walk(_))
@@ -288,6 +287,17 @@ impl HudGestureMachine {
         self.job = job;
     }
 
+    pub(super) fn disarm_ink(&mut self, at: CaptureInstant) -> Option<HudAction> {
+        if matches!(
+            self.phase,
+            InputPhase::Walk(InkState::Arming(_) | InkState::Down)
+        ) {
+            self.change(InputPhase::Walk(InkState::UntilShiftUp), at)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn event(&mut self, event: TapEvent) -> (TapDisposition, Option<HudAction>) {
         match event {
             TapEvent::Key {
@@ -309,19 +319,16 @@ impl HudGestureMachine {
                     if code == ESC && down && !repeat && (ink || self.phase == InputPhase::Hold) {
                         self.escape_down = true;
                         let action = if ink {
-                            self.change(InputPhase::Walk(InkState::UntilShiftUp), at)
+                            self.disarm_ink(at)
                         } else {
                             self.stop(at, true)
                         };
                         return (TapDisposition::Swallow, action);
                     }
-                    if matches!(self.phase, InputPhase::Walk(InkState::Arming(_)))
-                        && (down || option_down || fn_down || other_mods || !shift_down)
+                    if (down || option_down || fn_down || other_mods || !shift_down)
+                        && let Some(action) = self.disarm_ink(at)
                     {
-                        return (
-                            TapDisposition::Pass,
-                            self.change(InputPhase::Walk(InkState::UntilShiftUp), at),
-                        );
+                        return (TapDisposition::Pass, Some(action));
                     }
                 }
                 if code == GLOBE_KEY_CODE {
@@ -1001,6 +1008,30 @@ mod capture_tests {
             }
             m.tick(t(600));
             assert_eq!(m.phase, Walk(UntilShiftUp));
+        }
+    }
+
+    #[test]
+    fn shift_letter_and_shift_click_lift_active_ink_until_shift_up() {
+        for click in [false, true] {
+            let mut m = walking();
+            m.event(flags(50, false, false, true));
+            m.tick(t(300));
+            assert_eq!(m.phase, Walk(Down));
+            assert!(!m.phase.shield());
+            let action = if click {
+                m.buttons.button(0, true, false);
+                m.disarm_ink(t(320))
+            } else {
+                let (disposition, action) = m.event(key(0));
+                assert_eq!(disposition, Pass);
+                action
+            };
+            assert_eq!(action, Some(HudAction::Change(Walk(UntilShiftUp), t(320))));
+            m.tick(t(600));
+            assert_eq!(m.phase, Walk(UntilShiftUp));
+            m.event(flags(620, false, false, false));
+            assert_eq!(m.phase, Walk(Off));
         }
     }
 

@@ -97,10 +97,9 @@ pub(super) fn check_screen_permission() -> Option<ControlReply> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn current_exclusions() -> (crate::capture_host::OwnWindowIds, bool) {
-    let mut windows = *crate::capture_host::OWN_WINDOWS
+    let windows = *crate::capture_host::OWN_WINDOWS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    windows.slippy_hud = None;
     let recorded = crate::capture_host::own_windows_recorded();
     (windows, recorded)
 }

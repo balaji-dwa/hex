@@ -1,11 +1,10 @@
-//! Native adapter for the reducer. The capture worker owns the only frozen
-//! take, its deadlines and the dispatch claim. Rune holds one capability.
+//! Rune owns the draft. The worker retains any frozen take until retry or expiry.
 use super::*;
 use crate::capture_host::visual::{
     self, SessionId, StartError, Status, VisualEntry, VisualHandle, VisualOutcome, VisualStartSpec,
 };
 use crate::slippy::{AccountEpoch, Attachment, Origin, SubmitDestination, SubmitPayload};
-use scrawl_capture::visual::motion::Event;
+use scrawl_capture::visual::{Pin, motion::Event};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +16,7 @@ pub(in crate::rune_ui::labs::slippy) enum Shape {
 }
 
 pub(in crate::rune_ui::labs::slippy) struct Mark {
+    pub pin: Pin,
     pub shape: Shape,
     pub at: CaptureInstant,
     pub generation: u64,
@@ -29,13 +29,25 @@ impl Mark {
 }
 
 pub(in crate::rune_ui::labs::slippy) struct Context {
-    pub text: String,
-    pub attachments: Vec<Attachment>,
+    text: String,
+    attachments: Vec<Attachment>,
+    // Replacing the attachments creates a new Context. Within this one
+    // only the note can change between attempts.
+    last_send: Option<(String, String)>,
     cancelled: Arc<AtomicBool>,
 }
 
 impl Context {
-    fn payload(&self, note: &str) -> Result<SubmitPayload, Error> {
+    fn new(text: String, attachments: Vec<Attachment>) -> Self {
+        Self {
+            text,
+            attachments,
+            last_send: None,
+            cancelled: Arc::default(),
+        }
+    }
+
+    fn payload(&mut self, note: &str) -> Result<SubmitPayload, Error> {
         let text = format!("{}\n\n{}", note.trim(), self.text);
         if note.trim().is_empty() || text.encode_utf16().count() > 12_000 {
             return Err(Error::Text);
@@ -43,12 +55,20 @@ impl Context {
         if self.attachments.is_empty() {
             return Err(Error::Image);
         }
+        let key = match &self.last_send {
+            Some((previous, key)) if previous == &text => key.clone(),
+            _ => {
+                let key = slippy::idempotency_key()?;
+                self.last_send = Some((text.clone(), key.clone()));
+                key
+            }
+        };
         Ok(SubmitPayload {
             origin: Origin::Annotate,
             destination: SubmitDestination::Primary,
             text,
             files: self.attachments.clone(),
-            idempotency_key: Some(slippy::idempotency_key()?),
+            idempotency_key: Some(key),
             encode_ms: None,
         })
     }
@@ -112,12 +132,15 @@ impl Capture {
             )
     }
 
-    pub(super) fn submit_note(&self, note: &str) -> Result<Receiver<Result<Task, Error>>, Error> {
+    pub(super) fn submit_note(
+        &mut self,
+        note: &str,
+    ) -> Result<Receiver<Result<Task, Error>>, Error> {
         let handle = slippy::handle()?;
-        let context = self.staged.as_ref().ok_or(Error::Unavailable)?;
         if !self.valid() || self.epoch != handle.visual_epoch() {
             return Err(Error::Unavailable);
         }
+        let context = self.staged.as_mut().ok_or(Error::Unavailable)?;
         handle.submit_prepared(context.payload(note)?, context.cancelled.clone())
     }
 
@@ -131,22 +154,22 @@ impl Capture {
             return;
         };
         if let Some(handle) = &self.handle {
-            let start = mark.at.min(at);
-            match &mark.shape {
-                Shape::Box(a, b) if Mark::point(*a, *b) => {
-                    handle.commit_point(start, self.global(*a))
-                }
-                Shape::Box(a, b) => handle.commit_box(start, at, self.global(*a), self.global(*b)),
+            let shape = match &mark.shape {
+                Shape::Box(a, b) if Mark::point(*a, *b) => visual::Shape::Point(self.global(*a)),
+                Shape::Box(a, b) => visual::Shape::Box(self.global(*a), self.global(*b)),
                 Shape::Ink(path) => {
-                    handle.commit_ink(start, at, path.iter().map(|&p| self.global(p)).collect())
+                    visual::Shape::Ink(path.iter().map(|&p| self.global(p)).collect())
                 }
             };
+            if !handle.commit_mark(mark.pin, mark.at.min(at), at, shape) {
+                return;
+            }
         }
         self.marks.push(mark);
     }
 
     pub fn drag(&mut self, drag: &rune::Drag) {
-        if self.phase != InputPhase::Hold {
+        if self.phase != InputPhase::Hold || self.marks.len() >= visual::MAX_MARKS {
             return;
         }
         let at = CaptureInstant::now();
@@ -156,6 +179,7 @@ impl Capture {
         ];
         if drag.phase == rune::Phase::Down {
             self.active = Some(Mark {
+                pin: Pin(self.marks.len() as u16 + 1),
                 shape: Shape::Box(point, point),
                 at,
                 generation: self.view,
@@ -178,29 +202,29 @@ impl Capture {
     }
 
     fn drain(&mut self, through: CaptureInstant) {
-        let Some(handle) = &self.handle else {
+        if self.handle.is_none() {
             return;
-        };
+        }
         let Some(display) = self.display else {
             return;
         };
         let [x, y, w, h] = display.frame.map(|p| p as f32);
-        for mut sample in input::samples() {
+        for mut sample in input::samples(through) {
             let point = [sample.point[0] - x, sample.point[1] - y];
             let on_bar = self.ribbon.get().is_some_and(|[x, y, w, h]| {
                 (x..x + w).contains(&point[0]) && (y..y + h).contains(&point[1])
             });
-            if on_bar
-                || sample.at > through
-                || !(0.0..w).contains(&point[0])
-                || !(0.0..h).contains(&point[1])
-            {
+            if on_bar || !(0.0..w).contains(&point[0]) || !(0.0..h).contains(&point[1]) {
                 continue;
             }
             if self.phase == InputPhase::Walk(InkState::Down)
                 && matches!(sample.event, Event::Move | Event::Drag)
             {
+                if self.marks.len() >= visual::MAX_MARKS {
+                    continue;
+                }
                 let mark = self.active.get_or_insert_with(|| Mark {
+                    pin: Pin(self.marks.len() as u16 + 1),
                     shape: Shape::Ink(Vec::new()),
                     at: sample.at,
                     generation: self.view,
@@ -214,7 +238,17 @@ impl Capture {
             } else if self.phase.shield() && matches!(sample.event, Event::Click | Event::Scroll) {
                 continue;
             }
-            handle.observe(sample);
+            // The key or click that lifts ink can already be queued by
+            // the time Rune applies the phase change.
+            if self.phase == InputPhase::Walk(InkState::Down)
+                && matches!(sample.event, Event::Typing | Event::Click)
+            {
+                self.commit(sample.at);
+                self.phase = InputPhase::Walk(InkState::UntilShiftUp);
+            }
+            if let Some(handle) = &self.handle {
+                handle.observe(sample);
+            }
         }
     }
 }
@@ -497,26 +531,19 @@ impl SlippyHud {
                 VisualOutcome::SilentBoxesToComposer {
                     text_context,
                     attachments,
-                    ..
                 } => {
                     input::listen(None);
                     self.capture.handle = None;
                     self.capture.marks.clear();
                     self.capture.job = SettledJob::Ready;
-                    self.capture.staged = Some(Context {
-                        text: text_context,
-                        attachments,
-                        cancelled: Arc::default(),
-                    });
+                    self.capture.staged = Some(Context::new(text_context, attachments));
                     gesture(|m| {
                         m.settle(SettledJob::Ready);
                         m.promote();
                     });
                     self.present(HudMode::Interactive, tx);
                 }
-                VisualOutcome::PausedForReview {
-                    can_send, speech, ..
-                } => {
+                VisualOutcome::PausedForReview { can_send, speech } => {
                     self.capture.can_send = can_send;
                     self.capture.detail = speech;
                 }
@@ -525,7 +552,7 @@ impl SlippyHud {
                     retryable_payload: Some(_),
                 } => self.capture.detail = message.into(),
                 VisualOutcome::Failed { message, .. } => self.finish_capture(Some(message), tx),
-                VisualOutcome::Sent(_) => self.finish_capture(Some("Sent to Slippy"), tx),
+                VisualOutcome::Sent => self.finish_capture(Some("Sent to Slippy"), tx),
                 VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
                     self.finish_capture(None, tx)
                 }

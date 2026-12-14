@@ -12,15 +12,7 @@ use crate::capture_host::context_probe::{
 use super::client::{Attachment, Error, MAX_TEXT_UTF16};
 use super::thread_match::ThreadContextKey;
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "reserved for Slippy visual capture")
-)]
 pub(crate) const VISUAL_WEBP_NAMES: [&str; 4] = ["01.webp", "02.webp", "03.webp", "04.webp"];
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "reserved for Slippy visual capture")
-)]
 pub(crate) const VISUAL_PNG_NAMES: [&str; 4] = ["01.png", "02.png", "03.png", "04.png"];
 
 pub(super) struct BundlePayload {

@@ -188,9 +188,10 @@ pub(super) const SETTINGS: &[Scene] = &[
         unified_history(ui);
         ui.history.selected = None;
         ui.history.selection.clear();
-        ui.history.unified.picked = Some(std::path::PathBuf::from(
-            "/Users/alex/Library/Application Support/Scrawl/captures/1.scrawl",
-        ));
+        ui.history.unified.picked = ui.captures.entries.iter().find_map(|entry| match entry {
+            captures::Listed::Annotated(annotation) => Some(annotation.bundle.clone()),
+            captures::Listed::Saved(_) => None,
+        });
     }),
     // The Paste Last picker a held Paste Last opens, centred over the
     // window as it is over the display: the newest row, a capture, selected

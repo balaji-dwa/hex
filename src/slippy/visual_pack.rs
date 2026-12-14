@@ -84,6 +84,7 @@ pub(crate) struct Pack {
     pub payload: SubmitPayload,
 }
 
+#[derive(Clone)]
 struct Tile<'a> {
     view: ViewId,
     pins: Vec<Pin>,
@@ -435,6 +436,9 @@ impl Take {
         let mut views = self.views.iter().map(Tile::overview).collect::<Vec<_>>();
         views.sort_by_key(|t| t.pins.is_empty());
         let first = views.first().ok_or(PackError::NoImage)?;
+        if cap == 1 {
+            return self.one_file(&views, cap);
+        }
         let mut crops = Vec::new();
         for v in &self.views {
             for (pins, image) in &v.frame.images.crops {
@@ -503,12 +507,21 @@ impl Take {
                 }
             }
         }
-        let marked = views
-            .iter()
-            .filter(|v| !v.pins.is_empty())
-            .collect::<Vec<_>>();
-        if marked.len() > 1
-            && let Some(grid) = sheet(&marked)
+        self.one_file(&views, cap)
+    }
+
+    fn one_file(
+        &self,
+        views: &[Tile<'_>],
+        cap: usize,
+    ) -> Result<(Tier, String, Vec<Attachment>), PackError> {
+        let first = &views[0];
+        // A sheet is useful only with multiple views and the primary in cell 1.
+        // If the sheet renderer skipped it, keep its original bytes instead.
+        if views.len() > 1
+            && let Some(grid) = sheet(&views.iter().collect::<Vec<_>>())
+            && grid.1.len() > 1
+            && grid.1[0].view == first.view
         {
             let layout = Layout {
                 tier: Tier::F1,
@@ -522,9 +535,19 @@ impl Take {
         if !fits(&[first.image], cap) {
             return Err(PackError::NoImage);
         }
+        let mut primary = first.clone();
+        let converted;
+        if primary.image.format == Format::Png {
+            let frame = primary.image.decode().ok_or(PackError::NoImage)?;
+            converted = encode::overview(&frame, &[])
+                .ok()
+                .filter(|image| image.format == Format::Webp)
+                .ok_or(PackError::NoImage)?;
+            primary.image = &converted;
+        }
         Layout {
             tier: Tier::F1,
-            individual: vec![first],
+            individual: vec![&primary],
             sheet: None,
         }
         .attempt(self, cap, false)
