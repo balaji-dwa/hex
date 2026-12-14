@@ -192,9 +192,9 @@ fn mark(p: Paint, m: &Mark, view: u64) -> Option<El> {
     }
 }
 
-/// The recording dot with its soft halo.
-fn dot(dp: Paint) -> El {
-    let red = dp.danger();
+/// The recording dot with its soft halo, in Annotate's red.
+pub(super) fn dot() -> El {
+    let red = ink::ink_red();
     let inset = (CAPTURE.halo - CAPTURE.core) / 2.;
     el().size(CAPTURE.halo, CAPTURE.halo)
         .a11y_hidden()
@@ -213,7 +213,7 @@ fn dot(dp: Paint) -> El {
         )
 }
 
-fn meter(dp: Paint, level: f32) -> El {
+pub(super) fn meter(dp: Paint, level: f32) -> El {
     let mut bars = row()
         .center_y()
         .gap(CAPSULE.row_gap)
@@ -241,37 +241,45 @@ fn keycap(dp: Paint, label: &str) -> El {
         .child(text(label).font(dp.meta()).color(dp.muted()))
 }
 
-fn recording<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
-    let walk = c.phase != InputPhase::Hold;
-    if walk && c.ready {
-        return banner()
-            .child(status_dot(dp.success()).a11y_hidden())
-            .child(text(tr("Ready")).font(dp.strong()).color(dp.text()))
-            .child(divider(dp))
-            .child(
-                text(tr("Hold Shift to draw"))
-                    .font(dp.description())
-                    .color(dp.muted()),
-            )
-            .child(button(dp, Control::Cancel, state))
-            .child(button(dp, Control::Send, state));
+/// The live status a walkthrough shows wherever it is drawn: what the pen
+/// is doing, or how many marks the take holds.
+pub(super) fn status_note(p: Paint, c: &Capture) -> Option<El> {
+    match c.phase {
+        InputPhase::Unlocking => Some(
+            text(tr("Release Fn + Option to interact"))
+                .font(p.description())
+                .color(p.muted()),
+        ),
+        InputPhase::Walk(InkState::Down) => Some(
+            text(tr("Drawing…"))
+                .font(p.description())
+                .color(ink::ink_red()),
+        ),
+        _ => {
+            let count = c.marks.len() + usize::from(c.active.is_some());
+            (count > 0).then(|| {
+                text(tr_fill("Marks {}", &count.to_string()))
+                    .font(p.tabular(p.meta()))
+                    .color(p.muted())
+            })
+        }
     }
+}
+
+pub(super) fn clock(p: Paint, c: &Capture) -> El {
     let seconds = c.elapsed.as_secs();
-    let count = c.marks.len() + usize::from(c.active.is_some());
+    text(format!("{:02}:{:02}", seconds / 60, seconds % 60))
+        .font(p.clock())
+        .color(p.text())
+}
+
+fn recording<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
     let last_seconds = !c.remaining.is_zero() && c.remaining.as_secs_f32() <= 5.;
     let status = banner()
-        .child(dot(dp))
-        .child(
-            text(format!("{:02}:{:02}", seconds / 60, seconds % 60))
-                .font(dp.tabular(dp.clock()))
-                .color(dp.text()),
-        )
+        .child(dot())
+        .child(clock(dp, c))
         .child(meter(dp, c.level))
-        .children((count > 0).then(|| {
-            text(tr_fill("Marks {}", &count.to_string()))
-                .font(dp.tabular(dp.meta()))
-                .color(dp.muted())
-        }))
+        .children(status_note(dp, c))
         .children(last_seconds.then(|| {
             text(tr_fill(
                 "Recording stops in {} s",
@@ -285,19 +293,13 @@ fn recording<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
                 .then(|| text(tr("Private view")).font(dp.meta()).color(dp.warning())),
         )
         .child(divider(dp));
-    if !walk {
+    if c.phase == InputPhase::Hold {
         return status
             .pr(CAPSULE.text_rail())
             .child(button(dp, Control::Cancel, state))
             .child(keycap(dp, tr("Esc")));
     }
-    let (hint, color) = match c.phase {
-        InputPhase::Unlocking => (tr("Release Fn + Option to interact"), dp.muted()),
-        InputPhase::Walk(InkState::Down) => (tr("Drawing…"), ink::ink_red()),
-        _ => (tr("Hold Shift to draw"), dp.muted()),
-    };
     status
-        .child(text(hint).font(dp.description()).color(color))
         .child(button(dp, Control::Cancel, state))
         .child(button(dp, Control::Send, state).disabled(c.phase == InputPhase::Unlocking))
 }
@@ -401,6 +403,28 @@ fn stopped<S: 'static>(dp: Paint, c: &Capture, state: HudState<S>) -> El {
     }
 }
 
+/// Live marks and the pen tip. They never take a hit region, so they can
+/// sit over the chat panel and the rest of the screen alike.
+pub(super) fn marks_overlay(hud: &SlippyHud, p: Paint) -> El {
+    let c = &hud.capture;
+    let mut layer = el().key("capture-marks").absolute(0., 0.).w_full().h_full();
+    if !c.phase.live() {
+        return layer;
+    }
+    layer = layer.children(
+        c.marks
+            .iter()
+            .chain(&c.active)
+            .filter_map(|m| mark(p, m, c.view)),
+    );
+    if c.phase == InputPhase::Walk(InkState::Down)
+        && let Some(at) = c.pointer
+    {
+        layer = layer.child(ink::tip(at).inert());
+    }
+    layer
+}
+
 pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
     let c = &hud.capture;
     // Recording pills always draw dark.
@@ -410,20 +434,8 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) ->
         .key("slippy-capture")
         .w_full()
         .h_full()
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
-    if c.phase.live() {
-        root = root.children(
-            c.marks
-                .iter()
-                .chain(&c.active)
-                .filter_map(|m| mark(p, m, c.view)),
-        );
-        if c.phase == InputPhase::Walk(InkState::Down)
-            && let Some(at) = c.pointer
-        {
-            root = root.child(ink::tip(at).inert());
-        }
-    }
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .child(marks_overlay(hud, p));
     if c.phase.shield() {
         root = root.child(
             el().key("capture-shield")

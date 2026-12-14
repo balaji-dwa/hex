@@ -389,11 +389,9 @@ impl SlippyHud {
     }
 
     pub(super) fn sending(&self) -> bool {
-        self.capture.sending_note
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.target.as_ref() == self.target())
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.target.as_ref() == self.target())
     }
 
     pub(super) fn pending_text(&self) -> Option<&str> {
@@ -525,17 +523,20 @@ impl SlippyHud {
 
     pub(super) fn can_send(&self) -> bool {
         self.pending.is_none()
-            && !self.capture.sending_note
             && self
                 .draft()
                 .is_some_and(|draft| !draft.text.trim().is_empty())
     }
 
     pub(super) fn send(&mut self, tx: &mut Tx) {
-        if self.fixture || self.mode != HudMode::Interactive || !is_active() || !self.can_send() {
+        if self.mode != HudMode::Interactive || !self.can_send() {
             return;
         }
-        if self.prepare_note(tx) {
+        // A typed message replaces a walkthrough started from the chat.
+        if self.capture.phase.live() {
+            self.discard_walkthrough(tx);
+        }
+        if self.fixture || !is_active() {
             return;
         }
         let target = self.target().cloned();
@@ -577,8 +578,12 @@ impl SlippyHud {
 
     pub(super) fn close(&mut self, tx: &mut Tx) {
         if self.capture.phase.live() {
+            let chat = self.mode == HudMode::Interactive;
             self.control(Control::Cancel, tx);
-            return;
+            // Closing the chat also closes it, not just the walkthrough.
+            if !chat || self.capture.phase.live() {
+                return;
+            }
         }
         let mode = if self.fixture {
             HudMode::Hidden

@@ -42,6 +42,15 @@ pub(super) fn view<S: 'static>(hud: &SlippyHud, cx: &mut Cx<S>, state: HudState<
     }
     if hud.single_conversation {
         let panel = super::hud_tasks_view::view(hud, p, dark, root, state);
+        // The composer carries a live walkthrough's controls, so the top of
+        // the screen stays clear and only the ink draws over it.
+        if hud.mode == HudMode::Interactive && hud.capture.phase.live() {
+            return col()
+                .w_full()
+                .h_full()
+                .child(panel)
+                .child(super::capture_view::marks_overlay(hud, p));
+        }
         if hud.capture.phase.live()
             || hud.capture.hint.is_some()
             || !matches!(hud.capture.job, SettledJob::None | SettledJob::Ready)

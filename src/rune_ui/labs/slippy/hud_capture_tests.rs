@@ -98,18 +98,27 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
 }
 
 #[test]
-fn tap_ready_preserves_draft_on_blur_and_discard_is_immediate() {
+fn tap_records_in_the_composer_and_close_discards_it_with_the_chat() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     rt.update(|hud, _| hud.draft_mut().text = "draft".into());
     rt.update(|hud, tx| {
         hud.on_focus(true, tx);
         hud.on_focus(false, tx);
     });
-    assert!(rt.state.capture.ready);
     assert_eq!(rt.state.mode, HudMode::Interactive);
     assert!(rt.find(COMPOSER).is_some());
-    assert!(rt.find("capture-send").is_some());
+    // The walkthrough's controls sit in the composer, not at the top.
+    assert!(rt.find("slippy-capture").is_none());
     assert!(rt.find("capture-shield").is_none());
+    let (_, bar) = rt.find("recording").unwrap();
+    let (_, send) = rt.find("capture-send").unwrap();
+    let (_, field) = rt.find(COMPOSER).unwrap();
+    assert!(bar > SIZE.1 / 2. && send > SIZE.1 / 2. && bar < field);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Cancel capture")
+    );
     assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
     assert_eq!(rt.state.draft().unwrap().text, "draft");
     click(&mut rt, "close");
@@ -122,6 +131,36 @@ fn tap_ready_preserves_draft_on_blur_and_discard_is_immediate() {
     assert!(undo.find("capture-send").is_some());
     click(&mut undo, "capture-discard");
     assert_eq!(undo.state.mode, HudMode::Hidden);
+}
+
+#[test]
+fn composer_cancel_discards_the_walkthrough_and_keeps_the_chat() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, _| hud.draft_mut().text = "keep typing".into());
+    click(&mut rt, "capture-cancel");
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
+    assert_eq!(rt.state.capture.job, SettledJob::None);
+    assert!(rt.state.capture.marks.is_empty());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("capture-undo").is_none());
+    assert!(rt.find(COMPOSER).is_some());
+    assert_eq!(rt.state.draft().unwrap().text, "keep typing");
+}
+
+#[test]
+fn a_typed_message_discards_the_walkthrough() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, _| hud.draft_mut().text = "Just text".into());
+    assert!(rt.state.can_send());
+    rt.update(|hud, tx| hud.send(tx));
+    rt.frame(0.);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
+    assert!(rt.state.capture.staged.is_none());
+    assert!(!rt.state.sending());
+    assert!(rt.find("recording").is_none());
+    assert!(rt.find("slippy-capture").is_none());
 }
 
 #[test]

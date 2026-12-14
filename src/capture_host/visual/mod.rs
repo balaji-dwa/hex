@@ -277,10 +277,6 @@ impl VisualHandle {
     pub fn stop_and_send(&self, at: CaptureInstant) {
         self.shared.stop(at, false, None);
     }
-    pub fn stop_for_note(&self, at: CaptureInstant) {
-        self.shared.stage.store(true, Ordering::Release);
-        self.shared.stop(at, false, None);
-    }
     pub fn cancel(&self, at: CaptureInstant, undo_window: Option<Duration>) {
         self.shared.stop(at, true, undo_window);
     }

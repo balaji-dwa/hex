@@ -103,7 +103,6 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     pub chat: std::cell::Cell<Option<[f32; 4]>>,
     pub pointer: Option<[f32; 2]>,
     pub ready: bool,
-    pub sending_note: bool,
     pub elapsed: Duration,
     pub remaining: Duration,
     pub level: f32,
@@ -318,8 +317,6 @@ impl SlippyHud {
                 if let Some(h) = &self.capture.handle {
                     if cancel {
                         h.cancel(at, Some(Duration::from_secs(3)));
-                    } else if self.capture.sending_note {
-                        h.stop_for_note(at);
                     } else {
                         h.stop_and_send(at);
                         self.present(HudMode::Capture, tx);
@@ -336,25 +333,25 @@ impl SlippyHud {
         true
     }
 
-    // Enter with ink seals a single visual draft first. The ordinary
-    // composer submission owns the note, retries and any delivery errors.
-    pub(super) fn prepare_note(&mut self, tx: &mut Tx) -> bool {
-        if !self.capture.phase.live() {
-            return false;
+    /// Drops a walkthrough started from the chat at once, with no undo
+    /// window, and keeps the chat open to read or type in.
+    pub(super) fn discard_walkthrough(&mut self, tx: &mut Tx) {
+        if self.fixture {
+            self.capture = Capture {
+                enabled: self.capture.enabled,
+                ..Default::default()
+            };
+            return;
         }
-        let at = CaptureInstant::now();
-        self.capture.drain(at);
-        // Only an explicit drawing attaches a running walkthrough to a
-        // typed message. The pill remains the send action for speech alone.
-        if self.capture.marks.is_empty() && self.capture.active.is_none() {
-            self.finish_capture(None, tx);
-            return false;
+        gesture(|m| {
+            m.settle(SettledJob::None);
+            m.promote();
+        });
+        self.finish_capture(None, tx);
+        if let Some(overlay) = OVERLAY.get() {
+            overlay.request_keys();
         }
-        if let Some(action) = gesture(|m| m.stop(at, false)) {
-            self.capture.sending_note = true;
-            self.apply_action(action, tx);
-        }
-        true
+        tx.focus(COMPOSER, false);
     }
 
     fn begin_capture(&mut self, phase: InputPhase, tx: &mut Tx) {
@@ -481,6 +478,9 @@ impl SlippyHud {
         }
         if self.fixture {
             match control {
+                Control::Cancel if self.mode == HudMode::Interactive => {
+                    self.discard_walkthrough(tx);
+                }
                 Control::Cancel | Control::Discard => {
                     self.capture.job = SettledJob::None;
                     self.mode = HudMode::Hidden;
@@ -497,6 +497,13 @@ impl SlippyHud {
         if !self.capture.valid() {
             tracing::warn!(target: "hex::slippy", "Capture no longer valid");
             self.finish_capture(None, tx);
+            return;
+        }
+        if matches!(control, Control::Cancel)
+            && self.mode == HudMode::Interactive
+            && matches!(self.capture.phase, InputPhase::Walk(_))
+        {
+            self.discard_walkthrough(tx);
             return;
         }
         if self.capture.phase.live() && matches!(control, Control::Cancel | Control::Send) {
@@ -609,9 +616,6 @@ impl SlippyHud {
                         m.promote();
                     });
                     self.present(HudMode::Interactive, tx);
-                    if std::mem::take(&mut self.capture.sending_note) {
-                        self.send(tx);
-                    }
                 }
                 VisualOutcome::PausedForReview { can_send, speech } => {
                     tracing::warn!(target: "hex::slippy", can_send, "Visual capture paused for review");
@@ -659,18 +663,16 @@ pub(in crate::rune_ui) fn capture_fixture(scene: &str) -> SlippyHud {
         bar_height: bar,
     });
     hud.insets.top = bar;
-    if scene == "mac-slippy-chat-show" {
-        hud.capture.ready = true;
-        hud.capture.phase = InputPhase::Walk(InkState::Off);
-        return hud;
+    // A tap from the chat records in its composer; the rest use the pill.
+    if scene != "mac-slippy-chat-show" {
+        hud.mode = HudMode::Capture;
     }
-    hud.mode = HudMode::Capture;
     let c = &mut hud.capture;
     c.elapsed = Duration::from_secs(12);
     c.level = 0.86;
     c.phase = match scene {
         "mac-slippy-hold" => InputPhase::Hold,
-        "mac-slippy-ribbon" => InputPhase::Walk(InkState::Off),
+        "mac-slippy-ribbon" | "mac-slippy-chat-show" => InputPhase::Walk(InkState::Off),
         "mac-slippy-inking" => InputPhase::Walk(InkState::Down),
         "mac-slippy-undo" => {
             c.job = SettledJob::Grace;
