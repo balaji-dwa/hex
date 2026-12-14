@@ -1,7 +1,8 @@
 //! Until the user moves it, the chat stays right-aligned and vertically
 //! centred, so a vertical resize changes its height by twice the pointer
 //! travel. Once moved, it sits where it was dropped and a resize keeps the
-//! opposite edge still.
+//! opposite edge still. Only the grip in the top-left corner moves it, and
+//! where it was left and its size outlive closing and restarting Hex.
 use std::cell::Cell;
 
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, el};
@@ -9,6 +10,9 @@ use rune::{Cursor, Cx, Drag, El, Phase, Tx, el};
 use super::super::{hud_tasks_view::scroll_key, hud_view::HudState};
 use super::{HudMode, SlippyHud};
 use crate::rune_ui::controls::MODAL;
+
+#[path = "hud_layout.rs"]
+mod layout;
 
 const PANEL_W: f32 = 368.0;
 pub(in crate::rune_ui::labs::slippy) const SCROLL_MAX_H: f32 = 440.0;
@@ -23,7 +27,8 @@ const SIDE_ROOM: f32 = 48.0;
 const EDGE: f32 = 8.0;
 const STRIP: f32 = 6.0;
 const CORNER: f32 = 14.0;
-/// Keeps the top strip clear of the ✕ in the top-right corner.
+/// Keeps the top and left strips clear of the ✕ in the top-right corner
+/// and the grip in the top-left.
 const CLOSE_CLEARANCE: f32 = 44.0;
 
 #[derive(Default)]
@@ -40,6 +45,28 @@ pub(in crate::rune_ui::labs::slippy) struct PanelSize {
     room: Cell<Option<(f32, f32)>>,
     origin: Cell<[f32; 2]>,
     panel: Cell<Option<[f32; 4]>>,
+}
+
+impl PanelSize {
+    /// The layout saved when Hex last ran, kept to the sizes a panel can take.
+    pub(in crate::rune_ui::labs::slippy) fn restored() -> Self {
+        let saved = layout::load();
+        Self {
+            w: saved.w.map(|w| w.clamp(MIN_W, MAX_W)),
+            h: saved.h.map(|h| h.min(MAX_H)),
+            pos: saved.pos(),
+            ..Self::default()
+        }
+    }
+
+    fn saved(&self) -> layout::SavedLayout {
+        layout::SavedLayout {
+            x: self.pos.map(|[x, _]| x),
+            y: self.pos.map(|[_, y]| y),
+            w: self.w,
+            h: self.h,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -104,10 +131,12 @@ impl Edge {
     fn place(self, el: El) -> El {
         let (z, c) = (Some(0.0), Some(CORNER));
         match self {
-            Edge::W => el.pin(z, c, None, c).w(EDGE),
+            Edge::W => el.pin(z, Some(CLOSE_CLEARANCE), None, c).w(EDGE),
             Edge::Nw => el.pin(z, z, None, None).size(CORNER, CORNER),
             Edge::Sw => el.pin(z, None, None, z).size(CORNER, CORNER),
-            Edge::N => el.pin(c, z, Some(CLOSE_CLEARANCE), None).h(STRIP),
+            Edge::N => el
+                .pin(Some(CLOSE_CLEARANCE), z, Some(CLOSE_CLEARANCE), None)
+                .h(STRIP),
             Edge::S => el.pin(c, None, c, z).h(STRIP),
         }
     }
@@ -170,8 +199,17 @@ impl SlippyHud {
             .or_else(|| self.size.panel.get().map(|[x, y, ..]| [x - ox, y - oy]))
     }
 
+    /// Writes the layout down once a move or resize lands. Fixtures never
+    /// touch the user's data folder.
+    fn persist(&self) {
+        if !self.fixture {
+            layout::save(self.size.saved());
+        }
+    }
+
     /// Follows the pointer 1:1. A press that never moves leaves a centred
-    /// panel centred, and a cancelled drag puts it back.
+    /// panel centred, a cancelled drag puts it back, and a double-click
+    /// returns it to its centred spot.
     fn move_panel(&mut self, drag: &Drag) {
         if drag.phase == Phase::Down {
             self.size.moving = self.current_pos().map(|from| Move {
@@ -190,6 +228,12 @@ impl SlippyHud {
                 self.size.pos = m.saved;
                 return;
             }
+            if drag.clicks == 2 && !m.moved {
+                if self.size.pos.take().is_some() {
+                    self.persist();
+                }
+                return;
+            }
         }
         if drag.dx == 0.0 && drag.dy == 0.0 && !m.moved {
             return;
@@ -200,6 +244,9 @@ impl SlippyHud {
         }
         let [x, y] = m.from;
         self.size.pos = Some(self.clamp_pos([x + drag.dx, y + drag.dy]));
+        if drag.phase == Phase::Up && self.size.pos != m.saved {
+            self.persist();
+        }
     }
 
     pub(in crate::rune_ui::labs::slippy) fn panel_width(&self) -> f32 {
@@ -260,28 +307,29 @@ impl SlippyHud {
             let y = if top { y + start.h - h } else { y };
             self.size.pos = Some([x.max(0.0), y.max(0.0)]);
         }
+        if drag.phase == Phase::Up {
+            self.persist();
+        }
     }
 }
 
-/// Lets the chat and the capture panel under it be dragged by any surface
-/// a control inside does not claim. They move together.
-pub(in crate::rune_ui::labs::slippy) fn movable<S: 'static>(
+/// Makes `grip` the one surface that moves the chat and the capture panel
+/// under it. They move together.
+pub(in crate::rune_ui::labs::slippy) fn grip<S: 'static>(
     hud: &SlippyHud,
-    panel: El,
+    grip: El,
     state: HudState<S>,
 ) -> El {
-    if hud.mode != HudMode::Interactive {
-        return panel;
-    }
-    let panel = panel.on_drag(move |model: &mut S, drag: &mut Drag, tx: &mut Tx| {
-        state(model).move_panel(drag);
-        tx.instant();
-    });
-    if hud.dragging_panel() {
-        panel.cursor(Cursor::Grabbing)
+    let cursor = if hud.dragging_panel() {
+        Cursor::Grabbing
     } else {
-        panel
-    }
+        Cursor::Grab
+    };
+    grip.cursor(cursor)
+        .on_drag(move |model: &mut S, drag: &mut Drag, tx: &mut Tx| {
+            state(model).move_panel(drag);
+            tx.instant();
+        })
 }
 
 /// Puts the chat's stack on the stage: right-aligned and centred until the

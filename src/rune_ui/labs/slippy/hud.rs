@@ -51,7 +51,7 @@ mod capture;
 pub(super) use capture::{Capture, Control, Mark, Shape};
 #[path = "hud_resize.rs"]
 mod resize;
-pub(super) use resize::{SCROLL_MAX_H, handles as resize_handles, movable, place as place_panel};
+pub(super) use resize::{SCROLL_MAX_H, grip, handles as resize_handles, place as place_panel};
 
 pub(super) fn install(app: &mut rune::App<Ui>) {
     let overlay = app.overlay(
@@ -78,7 +78,10 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
         .on_focus(SlippyHud::on_focus)
         .poll(|hud, _, tx| hud.refresh(tx))
         .release_gpu_when_hidden(),
-        SlippyHud::default(),
+        SlippyHud {
+            size: resize::PanelSize::restored(),
+            ..SlippyHud::default()
+        },
     );
     let _ = OVERLAY.set(overlay);
     slippy::watch_hud(|| {
