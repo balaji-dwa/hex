@@ -1,5 +1,6 @@
 //! The only meeting data that crosses the team upload boundary.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
@@ -8,7 +9,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::meeting::{
-    MeetingCalendar, MeetingManifest, MeetingSource, TitleSource, TranscriptEntry,
+    MeetingCalendar, MeetingManifest, MeetingSource, NameSource, SpeakerId, TitleSource,
+    TranscriptEntry,
 };
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
@@ -29,7 +31,18 @@ struct MeetingUploadV1<'a> {
     app: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     calendar: Option<Calendar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speakers: Option<Vec<WireSpeaker>>,
     entries: Vec<Entry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSpeaker {
+    id: String,
+    label: String,
+    kind: &'static str,
+    from: &'static str,
 }
 
 #[derive(Default, Serialize)]
@@ -79,6 +92,8 @@ struct Entry {
     start_ms: u64,
     end_ms: u64,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speaker: Option<String>,
 }
 
 #[derive(Debug)]
@@ -117,6 +132,7 @@ pub(super) fn payload(
     }
     let reader = BufReader::new(file.take(MAX_LOCAL_BYTES + 1));
     let mut entries = Vec::new();
+    let mut referenced_speakers: HashSet<SpeakerId> = HashSet::new();
     for line in reader.lines() {
         let line = line?;
         if line.is_empty() {
@@ -134,16 +150,42 @@ pub(super) fn payload(
         {
             return Err(PayloadError::Rejected(400));
         }
+        let speaker = match (line.source, line.speaker.as_ref()) {
+            (MeetingSource::System, Some(id)) if manifest.speakers.get(id).is_some() => {
+                referenced_speakers.insert(id.clone());
+                Some(id.to_string())
+            }
+            _ => None,
+        };
         entries.push(Entry {
             source: line.source,
             start_ms: line.start_ms,
             end_ms: line.end_ms,
             text: text.to_owned(),
+            speaker,
         });
     }
     if entries.is_empty() {
         return Err(PayloadError::Rejected(400));
     }
+
+    let wire_speakers: Vec<WireSpeaker> = manifest
+        .speakers
+        .iter()
+        .filter(|speaker| referenced_speakers.contains(speaker.id()))
+        .map(|speaker| WireSpeaker {
+            id: speaker.id().to_string(),
+            label: speaker.display_label().to_owned(),
+            kind: if speaker.is_named() { "named" } else { "voice" },
+            from: match speaker.from_source() {
+                NameSource::CallApp => "app",
+                NameSource::User => "user",
+                NameSource::Voice => "voice",
+                NameSource::Calendar => "calendar",
+            },
+        })
+        .collect();
+    let speakers = (!wire_speakers.is_empty()).then_some(wire_speakers);
 
     let title = match manifest.title_source() {
         TitleSource::User => Some(manifest.title.as_str()),
@@ -159,6 +201,7 @@ pub(super) fn payload(
         title: bounded(title, 200),
         app: bounded(manifest.app.as_deref(), 64),
         calendar: manifest.calendar.as_ref().and_then(Calendar::from_manifest),
+        speakers,
         entries,
     })
     .map_err(|_| PayloadError::Rejected(400))?;

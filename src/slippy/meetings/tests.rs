@@ -408,3 +408,35 @@ fn final_publication_freezes_the_payload_before_the_first_upload() {
         OutboxState::Rejected { code: 409 }
     );
 }
+
+#[test]
+fn wire_payload_includes_referenced_diarization_speakers_and_entry_ids() {
+    use crate::meeting::{NameSource, SpeakerName, VoiceCluster};
+
+    let fixture = Fixture::new();
+    let mut m = manifest();
+    let s1 = m.speakers.add(SpeakerName::parse("Sarah Chen").unwrap(), NameSource::CallApp);
+    let s2 = m.speakers.add_voice(VoiceCluster::numbered(2).unwrap());
+    let _unused = m.speakers.add(SpeakerName::parse("Never Spoke").unwrap(), NameSource::User);
+
+    let ndjson = format!(
+        "{}\n{}\n{}\n",
+        json!({"source":"system","start_ms":5,"end_ms":100,"text":"Hi from Sarah.","speaker":s1.to_string()}),
+        json!({"source":"system","start_ms":110,"end_ms":200,"text":"Voice two speaking.","speaker":s2.to_string()}),
+        json!({"source":"microphone","start_ms":210,"end_ms":300,"text":"My mic.","speaker":s1.to_string()}),
+    );
+    fs::write(fixture.directory.join("transcript.ndjson"), ndjson).unwrap();
+
+    let bytes = payload(&fixture.directory, &m, UUID).unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value["speakers"],
+        json!([
+            {"id": "s1", "label": "Sarah Chen", "kind": "named", "from": "app"},
+            {"id": "s2", "label": "Speaker 2", "kind": "voice", "from": "voice"}
+        ])
+    );
+    assert_eq!(value["entries"][0]["speaker"], "s1");
+    assert_eq!(value["entries"][1]["speaker"], "s2");
+    assert!(value["entries"][2].get("speaker").is_none());
+}

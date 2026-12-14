@@ -254,6 +254,7 @@ fn enqueue_live_prioritizes_ask_and_cancel_and_coalesces_provisional() {
             Command::Ask(..) => "ask",
             Command::CancelTask(..) => "cancel",
             Command::Entries(..) => "entries",
+            Command::Speakers(..) => "speakers",
             Command::Provisional(t) => t.text.as_str(),
             Command::Feedback(..) => "feedback",
             Command::RefreshPrep(..) => "refresh",
@@ -261,6 +262,75 @@ fn enqueue_live_prioritizes_ask_and_cancel_and_coalesces_provisional() {
         })
         .collect();
     assert_eq!(kinds, ["stop", "ask", "cancel", "entries", "latest"]);
+}
+
+#[test]
+fn build_turns_resolves_call_app_names_and_clean_voice_labels_without_raw_ids() {
+    use crate::meeting::{NameSource, SpeakerName, Speakers, VoiceCluster};
+
+    let mut speakers = Speakers::default();
+    let sarah = speakers.add(SpeakerName::parse("Sarah Chen").unwrap(), NameSource::CallApp);
+    let voice2 = speakers.add_voice(VoiceCluster::numbered(2).unwrap());
+    let cal_guess = speakers.add(SpeakerName::parse("Calendar Guess").unwrap(), NameSource::Calendar);
+    let unknown_s4 = {
+        let mut tmp = Speakers::default();
+        let _ = tmp.add_voice(VoiceCluster::numbered(1).unwrap());
+        let _ = tmp.add_voice(VoiceCluster::numbered(2).unwrap());
+        let _ = tmp.add_voice(VoiceCluster::numbered(3).unwrap());
+        tmp.add_voice(VoiceCluster::numbered(4).unwrap())
+    };
+
+    let entries = vec![
+        TranscriptEntry {
+            source: MeetingSource::Microphone,
+            start_ms: 0,
+            end_ms: 1000,
+            text: "Hello".into(),
+            speaker: None,
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 1000,
+            end_ms: 2000,
+            text: "Hi there".into(),
+            speaker: Some(sarah),
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 2000,
+            end_ms: 3000,
+            text: "Question on pricing".into(),
+            speaker: Some(voice2),
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 3000,
+            end_ms: 4000,
+            text: "Following up".into(),
+            speaker: Some(cal_guess),
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 4000,
+            end_ms: 5000,
+            text: "Before table arrived".into(),
+            speaker: Some(unknown_s4),
+        },
+        TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 5000,
+            end_ms: 6000,
+            text: "Untagged remote".into(),
+            speaker: None,
+        },
+    ];
+
+    let turns = build_turns(&entries, 0, &speakers);
+    let labels: Vec<&str> = turns.iter().map(|t| t.speaker.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["You", "Sarah Chen", "Speaker 2", "Speaker 3", "Speaker 4", "Remote"]
+    );
 }
 
 #[test]
