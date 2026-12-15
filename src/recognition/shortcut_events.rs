@@ -123,6 +123,10 @@ pub(super) fn drain(
         {
             events.dictation(DictationPhase::Failed(error.into()), "")?;
         }
+        // Escape dismisses a released Translate result; recording uses normal cancel.
+        if hotkeys.escape_dismisses_translation(input_event, crate::translate::dismiss_if_active) {
+            continue;
+        }
         // Labs › YOLO mode: Escape after a release skips that
         // dictation's Return.
         if input_event.is_escape_down() {
@@ -182,6 +186,7 @@ pub(super) fn drain(
             // Control requests also use CancelShortcut, but never come here.
             #[cfg(hex_capture)]
             if action == HotkeyAction::CancelShortcut
+                && shortcut != Shortcut::Translate
                 && dictation_worker.started_by_shortcut()
                 && let Some(writer) = paste_lab.writer()
             {

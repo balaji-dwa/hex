@@ -452,7 +452,7 @@ fn encode_where(settings: &LabsSettings, reaches: impl Fn(Feature) -> bool) -> S
 /// The names of the features on, for `hex status`.
 pub fn active_names(settings: &AppSettings) -> Vec<String> {
     Feature::available()
-        .filter(|feature| feature.on(settings))
+        .filter(|feature| feature.card_owner() == *feature && feature.on(settings))
         .map(|feature| feature.name().into())
         .collect()
 }
@@ -631,15 +631,34 @@ mod tests {
             Feature::VoiceFilter,
             Feature::VoiceRemote,
             Feature::TeamAuth,
+            Feature::Translate,
         ] {
             assert_eq!(feature.audience(), Audience::Dev, "{}", feature.name());
             assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         }
         let labs = LabsSettings {
             voice_remote: true,
+            translate: true,
             ..LabsSettings::default()
         };
-        assert!(!encode_where(&labs, |f| f.audience().reaches(false)).is_on(Feature::VoiceRemote));
+        let stable = encode_where(&labs, |f| f.audience().reaches(false));
+        assert!(!stable.is_on(Feature::VoiceRemote));
+        assert!(!stable.is_on(Feature::Translate));
+    }
+
+    #[test]
+    fn translate_is_a_dev_macos_lab_off_by_default() {
+        let feature = Feature::Translate;
+        assert_eq!(feature.name(), "translate");
+        assert_eq!(feature.settings_key(), "labs.translate");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261214);
+        assert_eq!(feature.title(), "Translate");
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(Feature::from_name("translate"), Some(feature));
+        assert_eq!(Feature::for_settings_key("labs.translate"), Some(feature));
     }
 
     /// Stands in for a Dev feature in a stable build.
@@ -1321,12 +1340,36 @@ mod tests {
             ..base.clone()
         });
         assert_eq!(unified_capture(), screenshots());
+
+        // A dev build carries it with Screenshots alone.
+        #[cfg(target_os = "macos")]
+        {
+            apply(&LabsSettings {
+                unified_capture: false,
+                screenshots: true,
+                ..base.clone()
+            });
+            assert!(screenshots());
+            assert!(unified_capture());
+            let _stable = crate::dev_build::pretend_stable();
+            assert!(!unified_capture());
+        }
         apply(&base);
 
         for key in [
             "screenshots.hotkey",
             "screenshots.record_hotkey",
+            "screenshots.text_hotkey",
             "screenshots.folder",
+            "screenshots.format",
+            "screenshots.jpeg_quality",
+            "screenshots.freeze_screen",
+            "screenshots.timer_seconds",
+            "screenshots.window_wallpaper",
+            "screenshots.window_padding",
+            "screenshots.window_shadow",
+            "screenshots.copy_only",
+            "screenshots.image_1x",
             "screenshots.scale_to_1x",
             "screenshots.max_resolution",
             "screenshots.frame_rate",
@@ -1340,5 +1383,30 @@ mod tests {
         ] {
             assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn status_hides_companion_screenshot_labs_in_dev_and_lists_them_in_stable() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        settings.labs.unified_capture = true;
+        settings.labs.screenshot_auto_close = true;
+        let dev = active_names(&settings);
+        assert!(dev.contains(&"screenshots".to_owned()));
+        assert!(!dev.contains(&"unified-capture".to_owned()));
+        assert!(!dev.contains(&"screenshot-auto-close".to_owned()));
+        {
+            let _stable = crate::dev_build::pretend_stable();
+            let stable = active_names(&settings);
+            assert!(stable.contains(&"screenshots".to_owned()));
+            assert!(stable.contains(&"unified-capture".to_owned()));
+            assert!(stable.contains(&"screenshot-auto-close".to_owned()));
+        }
+        assert!(
+            settings.labs.unified_capture,
+            "the saved switch is untouched"
+        );
+        assert!(settings.labs.screenshot_auto_close);
     }
 }

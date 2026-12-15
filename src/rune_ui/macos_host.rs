@@ -106,7 +106,10 @@ impl Backend {
                 | DesktopAction::RestartIntoUpdate
                 | DesktopAction::ConfirmUpdateSwitch
                 | DesktopAction::WindowFocused),
-            ) => crate::macos_rune::update_action(&action),
+            ) => match crate::macos_rune::update_action(&action) {
+                Err(error) if action.is_meeting_hold(&error) => Ok(()),
+                result => result,
+            },
             request => match &self.runtime {
                 Some(runtime) => runtime.send(request),
                 None => Err(eyre!("Hex's runtime is not running")),
@@ -447,6 +450,7 @@ pub(super) fn validate_hotkey(
             | ShortcutTarget::Cancel
             | ShortcutTarget::Screenshot
             | ShortcutTarget::ScreenshotRecord
+            | ShortcutTarget::ScreenshotText
     ) && binding.key.is_none()
     {
         return Err(tr("Add a key"));

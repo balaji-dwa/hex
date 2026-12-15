@@ -103,6 +103,7 @@ impl DictationHotkey {
             Some(HotkeyAction::Start) => self.cancel_confirm.started(std::time::Instant::now()),
             Some(
                 HotkeyAction::Finish
+                | HotkeyAction::FinishNow
                 | HotkeyAction::Cancel
                 | HotkeyAction::CancelShortcut
                 | HotkeyAction::Discard(_),
@@ -160,7 +161,7 @@ impl DictationHotkey {
                     now + MINIMUM_HOLD_DURATION
                 });
             }
-            Some(HotkeyAction::Finish) if was_locked && !released => {
+            Some(HotkeyAction::Finish | HotkeyAction::FinishNow) if was_locked && !released => {
                 self.chord_break_at = Some(now);
             }
             Some(_) => self.chord_break_at = None,
@@ -456,9 +457,15 @@ impl DictationHotkey {
                 };
                 None
             }
+            // Toggle's stopping press, never a held key's release (Tap or
+            // hold's push-to-talk finishes on release, below).
             State::Locked if trigger_pressed => {
                 self.state = State::Dirty;
-                Some(HotkeyAction::Finish)
+                Some(if self.toggle && (self.toggle_stop_immediately)() {
+                    HotkeyAction::FinishNow
+                } else {
+                    HotkeyAction::Finish
+                })
             }
             State::Idle { last_release_at } if trigger_pressed => {
                 let previous_release = last_release_at.filter(|released| {

@@ -710,6 +710,17 @@
       "title": "Upcoming meetings in menu bar"
     },
     {
+      "added": "2026-12-14",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "hide-unanswered-invites",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
+      "title": "Hide unanswered invitations"
+    },
+    {
       "added": "2026-11-09",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
@@ -1305,14 +1316,36 @@
       "added": "2026-12-14",
       "group": "dictation",
       "groupTitle": "Dictation",
-      "id": "settings-rows",
+      "id": "new-settings-window",
       "oses": [
         "macos",
         "windows",
         "linux"
       ],
       "summary": "Flat groups, plainer names and one-click controls in every settings view",
-      "title": "New settings layout"
+      "title": "New settings window"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "toggle-stop-immediately",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word.",
+      "title": "Stop immediately in Toggle mode"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-exclude-dictation",
+      "oses": [
+        "macos"
+      ],
+      "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
+      "title": "Leave dictation out of meetings"
     }
   ]
 }

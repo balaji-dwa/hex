@@ -11,34 +11,6 @@ use super::*;
 
 use crate::caps_lock_dictation::{CapsAction, CapsState, press_action};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HotkeyAction {
-    Start,
-    Finish,
-    Discard(DiscardCause),
-    /// Hex ended the recording: its input was lost or suspended.
-    Cancel,
-    /// A cancel shortcut discarded the recording: Toggle's, an extra row's,
-    /// or Escape while a Hold capture is held.
-    CancelShortcut,
-    PasteLast,
-    PlannerSteps,
-    /// Labs › Model switch shortcut: swap the dictation model with the saved
-    /// other one. It records nothing and ends no capture.
-    ModelSwitch,
-    /// Labs › Meeting shortcut: start or stop recording a meeting.
-    Meeting,
-}
-
-impl HotkeyAction {
-    pub fn discard_cause(self) -> Option<DiscardCause> {
-        match self {
-            Self::Discard(cause) => Some(cause),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug)]
 enum State {
     Idle {
@@ -246,6 +218,9 @@ pub struct DictationHotkey {
     /// Labs › Tap or hold, read at each Toggle release: a press held past
     /// the hold threshold finishes on release instead of locking.
     tap_or_hold: fn() -> bool,
+    /// Labs › Stop immediately in Toggle mode, read at each press that stops
+    /// a locked Toggle capture: that press finishes without a release tail.
+    toggle_stop_immediately: fn() -> bool,
     /// Labs › Double-tap Option, Command, or Globe, read as the mode is applied: a
     /// modifier-only binding may start a double-tap-only capture.
     double_tap_modifiers: fn() -> bool,
@@ -307,6 +282,7 @@ impl DictationHotkey {
             cancel_by_key_while_held: false,
             escape_cancels_lock: false,
             tap_or_hold: TAP_OR_HOLD,
+            toggle_stop_immediately: super::hotkey_action::TOGGLE_STOP_IMMEDIATELY,
             double_tap_modifiers: DOUBLE_TAP_MODIFIERS,
             hold_through_keys: HOLD_THROUGH_KEYS,
             cancel_confirm: Default::default(),

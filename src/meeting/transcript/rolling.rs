@@ -19,7 +19,7 @@ use crate::transcription::transcript::Transcript;
 use super::super::echo::EchoEnvelope;
 #[cfg(test)]
 use super::super::entry::WordTiming;
-use super::super::speakers::LiveNames;
+use super::super::speakers::{LiveCarryover, LiveNames};
 use super::rolling_cache::RollingViewCache;
 use super::{
     AudioPacket, Chunk, ChunkModel, ChunkTranscriber, Chunked, Chunker, ERROR_FILE,
@@ -425,7 +425,7 @@ pub(super) fn run_rolling(
     incomplete: &[AtomicBool; 2],
     names: LiveNames,
     floor_transitions: FloorTransitions,
-) -> RollingOutcome {
+) -> (RollingOutcome, LiveCarryover) {
     crate::transcription::background_priority::deprioritize_background_thread();
     let mut worker = RollingWorker::with_options(
         directory,
@@ -477,6 +477,7 @@ pub(super) fn run_rolling(
         mut envelope,
         mut model,
         mut model_failed,
+        names,
         ..
     } = worker;
     for (index, track) in tracks.iter_mut().enumerate() {
@@ -514,11 +515,12 @@ pub(super) fn run_rolling(
             })
             .map(|track| track.transcript)
     };
-    RollingOutcome {
+    let outcome = RollingOutcome {
         tracks: [complete(system, 0), complete(microphone, 1)],
         envelope,
         model,
-    }
+    };
+    (outcome, names.finish())
 }
 
 #[cfg(test)]

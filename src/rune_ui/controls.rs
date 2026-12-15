@@ -4,10 +4,13 @@
 //! type, radii, elevation, and motion come from the kit's tokens.
 
 mod keycaps;
+mod landing;
 mod modal;
 mod rows_v2;
 
 pub(super) use keycaps::*;
+pub(in crate::rune_ui) use landing::SETTING_ROW;
+use landing::landing_shade;
 pub(super) use modal::*;
 pub(super) use rows_v2::{VIEW_TITLE, key_paint, page_edge, panel_surface, settings_paint};
 use rows_v2::{label_gap, section_gap};
@@ -243,15 +246,17 @@ pub(super) fn bare_page(key: &str) -> El {
 pub(crate) struct Paint {
     pub(super) k: &'static Kit,
     pub(super) hair: f32,
-    /// Labs › New settings layout: rows on the Figma rows-v2 rhythm (14 pt
+    /// Labs › New settings window: rows on the Figma rows-v2 rhythm (14 pt
     /// above and below, 4 pt between title and subtitle) on flat groups.
     pub(super) rows_v2: bool,
-    /// Whether rows lead with their icon (Labs › New settings layout can hide
+    /// Whether rows lead with their icon (Labs › New settings window can hide
     /// them).
     pub(super) icons: bool,
     /// Which rows keep their icon, by row key, when only some do (Labs › New
     /// settings layout's Limited icons, on General).
     pub(super) icon_rows: Option<fn(&str) -> bool>,
+    /// The row settings search just opened, shaded while it lands.
+    pub(super) landing: Option<&'static str>,
 }
 
 impl Paint {
@@ -262,6 +267,7 @@ impl Paint {
             rows_v2: false,
             icons: true,
             icon_rows: None,
+            landing: None,
         }
     }
     /// The window gives each segment a groove, so a 6 pt track encloses a
@@ -291,6 +297,15 @@ impl Paint {
             rows_v2: false,
             icons: true,
             icon_rows: None,
+            landing: None,
+        }
+    }
+
+    /// Shades the row keyed `key` while settings search lands on it.
+    pub(super) fn landing(self, key: Option<&'static str>) -> Self {
+        Self {
+            landing: key,
+            ..self
         }
     }
 
@@ -307,7 +322,7 @@ impl Paint {
     /// Let the taller of the label and its actions set the height. The gap to the
     /// card belongs below both, including when a translated title wraps.
     pub(super) fn section_header(self, title: &str, accessory: El) -> El {
-        // Labs › New settings layout: the heading starts on its group's edge.
+        // Labs › New settings window: the heading starts on its group's edge.
         row()
             .key("header-row")
             .mx(if self.rows_v2 { 0.0 } else { METRICS.row_px })
@@ -479,7 +494,7 @@ pub(super) fn card_surface(p: Paint, key: &str) -> El {
 }
 
 /// Each divider spans the card. Only the rows inset their contents.
-fn stack(p: Paint, rows: Vec<CardRow>) -> Vec<El> {
+pub(super) fn stack(p: Paint, rows: Vec<CardRow>) -> Vec<El> {
     let mut children = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
         match row {
@@ -517,7 +532,7 @@ pub(super) fn folds() -> Transition {
 }
 
 fn separator(p: Paint, key: String) -> El {
-    // Labs › New settings layout: dividers stop on the rows' text rail.
+    // Labs › New settings window: dividers stop on the rows' text rail.
     let inset = if p.rows_v2 { METRICS.row_px } else { 0.0 };
     el().key(key)
         .h(p.hair)
@@ -838,6 +853,9 @@ pub(super) fn copy_row_tagged(
         .flex_wrap()
         .radius(p.k.radius.md)
         .label(title)
+        // Settings search's coverage test finds every setting by this id.
+        .test_id(SETTING_ROW)
+        .children((p.landing == Some(key)).then(|| landing_shade(p)))
         .child(match glyph {
             None => copy,
             Some(glyph) => {

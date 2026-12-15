@@ -103,7 +103,10 @@ impl Owner {
                 let _ = reply.send(became_intentional);
             }
             Command::Finish { at, tail, reply } => {
-                self.finish_capture(at, tail, reply);
+                self.finish_capture(at, FinishTail::After(tail), reply);
+            }
+            Command::FinishImmediately { at, reply } => {
+                self.finish_capture(at, FinishTail::Immediate, reply);
             }
             #[cfg(hex_capture)]
             Command::CancelSpoken { at, reply } => {
@@ -296,59 +299,6 @@ impl Owner {
         }
     }
 
-    /// Waits a bounded time for the release tail
-    /// ([`DictationCapture::release_tail`]): the base tail plus
-    /// [`TAIL_DELIVERY_GRACE`], or the longest tail plus the grace once
-    /// speech grows it. Returns the tail to keep. A stream failure or
-    /// discontinuity inside the tail must not discard the finishing capture,
-    /// so the first such event is returned for handling afterwards.
-    pub(super) fn drain_tail(
-        &mut self,
-        ended_at: CaptureInstant,
-        tone: Duration,
-    ) -> (Duration, Option<RecoveringAudioInputEvent>) {
-        let started = Instant::now();
-        loop {
-            let state = self.capture.release_tail(ended_at, tone);
-            if let ReleaseTail::Through(tail) = state {
-                if tail > POST_RELEASE_TAIL {
-                    tracing::debug!(
-                        tail_ms = tail.as_millis() as u64,
-                        "speech carried past the release; kept a longer tail"
-                    );
-                }
-                return (tail, None);
-            }
-            let deadline = started + state.bound() + TAIL_DELIVERY_GRACE;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || !self.input.is_open() {
-                tracing::debug!("finished before the post-release tail arrived");
-                return (state.bound(), None);
-            }
-            let capture_idle = self.input_idle();
-            let event = self
-                .input
-                .recv_timeout(remaining.min(Duration::from_millis(10)), capture_idle);
-            let continuous = match &event {
-                RecoveringAudioInputEvent::Chunk {
-                    samples,
-                    captured_through,
-                } => self
-                    .chunk_gap(samples.len(), *captured_through)
-                    .is_none_or(|gap| gap <= MAX_PADDED_GAP),
-                RecoveringAudioInputEvent::Timeout => true,
-                _ => false,
-            };
-            if !continuous {
-                tracing::warn!(
-                    "microphone stream changed during the post-release tail; finishing with the audio already captured"
-                );
-                return (state.bound(), Some(event));
-            }
-            self.handle_input(event);
-        }
-    }
-
     pub(super) fn chunk_gap(
         &self,
         frames: usize,
@@ -451,60 +401,6 @@ impl Owner {
         return self.capture_sink.is_some();
         #[cfg(not(hex_capture))]
         false
-    }
-
-    pub(super) fn forward_recognition(&mut self, samples: Vec<f32>) {
-        let frames = samples.len() as u64;
-        let max_frames =
-            u64::from(self.sample_rate()) * MAX_RECOGNITION_BACKLOG.as_millis() as u64 / 1_000;
-        let outstanding = self
-            .state
-            .outstanding_recognition_frames
-            .load(Ordering::Acquire);
-        if outstanding.saturating_add(frames) > max_frames {
-            self.overflow_recognition();
-            return;
-        }
-        let audio = RecognitionAudio {
-            samples,
-            generation: self.recognition_generation(),
-            outstanding_frames: self.state.outstanding_recognition_frames.clone(),
-        };
-        self.state
-            .outstanding_recognition_frames
-            .fetch_add(frames, Ordering::AcqRel);
-        match self.recognition.try_send(audio) {
-            Ok(()) => {
-                self.recognition_overflowed = false;
-            }
-            Err(TrySendError::Full(_)) => {
-                self.overflow_recognition();
-            }
-            Err(TrySendError::Disconnected(_)) => {}
-        }
-    }
-
-    pub(super) fn overflow_recognition(&mut self) {
-        if self.recognition_overflowed {
-            return;
-        }
-        self.next_recognition_generation();
-        self.recognition_overflowed = true;
-    }
-
-    pub(super) fn recognition_generation(&self) -> u64 {
-        self.state.recognition_generation.load(Ordering::Acquire)
-    }
-
-    /// Starts a new recognition generation. Any earlier overflow belonged to
-    /// the old generation, so the next overflow reports a fresh discontinuity.
-    pub(super) fn next_recognition_generation(&mut self) -> u64 {
-        let generation = self.recognition_generation().wrapping_add(1);
-        self.state
-            .recognition_generation
-            .store(generation, Ordering::Release);
-        self.recognition_overflowed = false;
-        generation
     }
 
     pub(super) fn sample_rate(&self) -> u32 {
