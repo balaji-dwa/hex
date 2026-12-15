@@ -91,7 +91,7 @@ hex
 │   ├── get <ts>                   inspect one thread's status, messages, and latest answer
 │   ├── status [<ts>]              worker status and thread counts, or inspect <ts>
 │   └── list [--limit N]           recent threads, newest first (default 20, max 100)
-├── screenshot [--pick]           Labs (macOS): shoot the display under the pointer and print the PNG's path; --pick opens the ⌘⇧4 picker
+├── screenshot [--pick]           Labs (macOS): capture the display under the pointer and print the path (or confirm the copy with screenshots.copy_only); --pick opens the picker, where the timer can be armed for one shot
 ├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now
@@ -152,6 +152,16 @@ transcript as heard, skipping the Output pane's steps, as the Dictate without
 processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
+
+On macOS 26 or later, dev builds only: `hex labs on translate` enables
+**Translate**. Assign its hold shortcut in Hex and choose a target language.
+Download both languages under System Settings → General → Language &
+Region → Translation Languages.
+Hold the shortcut to speak and release to see the original and translation.
+Hex uses the dictation model's language, or identifies it from the transcript
+when set to Auto. Escape dismisses the result and stops speech. Only Copy
+changes the clipboard. Translations stay out of History and Paste Last, and
+`dictation stop --print` cannot read them.
 
 `dictation start --mic <name>` and `toggle --mic <name>` (macOS, Labs › Pick
 the microphone from the CLI, off by default: `hex labs on dictation-mic`)
@@ -266,7 +276,9 @@ the first 16 hex digits of its SHA-256, and every model command takes it. One
 that is missing or changed answers `model-unavailable` with the reason.
 An import offers the languages its `general.languages` declares (`nb` is
 Norwegian Bokmål); a Parakeet whose header carries a language prompt
-(`stt.parakeet.prompt.dictionary.locales`) is given the selected language.
+(`stt.parakeet.prompt.dictionary.locales`) or a GigaAM whose header carries a
+language table (`stt.gigaam.language.codes`, GigaAM Multilingual) is given the
+selected language.
 Importing the same file again rereads what its header declares.
 `model list` also looks in the Hugging Face cache and says where each model
 comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a

@@ -65,6 +65,7 @@ pub(super) fn is_chord_evidence(code: u16, flags: u64, hotkeys: RuntimeHotkeys) 
     let own_globe_key = std::iter::once(hotkeys.dictation)
         .chain(hotkeys.second_dictation)
         .chain(hotkeys.raw_dictation)
+        .chain(hotkeys.translate)
         .chain(hotkeys.extra_dictation.into_iter().flatten())
         .any(|binding| is_own_globe_key(code, binding));
     code != ESCAPE_KEY_CODE

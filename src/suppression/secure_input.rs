@@ -109,10 +109,13 @@ enum Target {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Translate's hold shortcut.
+    Translate,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     Screenshot,
     #[cfg_attr(not(hex_capture), allow(dead_code))]
     ScreenshotRecord,
+    ScreenshotText,
 }
 
 impl Target {
@@ -124,8 +127,10 @@ impl Target {
             Self::PlannerSteps => "planner-steps",
             Self::ModelSwitch => "model-switch",
             Self::Meeting => "meeting",
+            Self::Translate => "translate",
             Self::Screenshot => "screenshot",
             Self::ScreenshotRecord => "screenshot-record",
+            Self::ScreenshotText => "screenshot-text",
         }
     }
 }
@@ -167,10 +172,10 @@ fn carbon_chord(binding: RuntimeHotkey) -> Option<(u16, u32)> {
 /// two on the same chord kept.
 fn chords(
     hotkeys: RuntimeHotkeys,
-    screenshots: [Option<RuntimeHotkey>; 2],
+    screenshots: [Option<RuntimeHotkey>; 3],
     planner: bool,
 ) -> Vec<Chord> {
-    let [screenshot, screenshot_record] = screenshots;
+    let [screenshot, screenshot_record, screenshot_text] = screenshots;
     let candidates = [
         (Target::PlannerSteps, planner.then(planner_binding)),
         (Target::Capture, hotkeys.capture),
@@ -178,8 +183,10 @@ fn chords(
         (Target::PasteLast, hotkeys.paste_last),
         (Target::ModelSwitch, hotkeys.model_switch),
         (Target::Meeting, hotkeys.meeting),
+        (Target::Translate, hotkeys.translate),
         (Target::Screenshot, screenshot),
         (Target::ScreenshotRecord, screenshot_record),
+        (Target::ScreenshotText, screenshot_text),
     ];
     let mut chords = Vec::<Chord>::new();
     for (target, binding) in candidates {
@@ -456,20 +463,21 @@ fn poll() {
 }
 
 #[cfg(hex_capture)]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 2] {
+fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
     if crate::labs::screenshots() {
         [
             crate::app_settings::screenshot_hotkey(),
             crate::app_settings::screenshot_record_hotkey(),
+            crate::app_settings::screenshot_text_hotkey(),
         ]
     } else {
-        [None, None]
+        [None; 3]
     }
 }
 
 #[cfg(not(hex_capture))]
-fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 2] {
-    [None, None]
+fn screenshot_hotkeys() -> [Option<RuntimeHotkey>; 3] {
+    [None; 3]
 }
 
 unsafe extern "C" fn on_hot_key(
@@ -540,7 +548,7 @@ fn deliver(chord: Chord, down: bool) {
                     || crate::app_settings::shortcuts_suspended()
                     || !crate::rune_ui::planner::macos::enabled_now()) => {}
         #[cfg(hex_capture)]
-        Target::Screenshot | Target::ScreenshotRecord => {
+        Target::Screenshot | Target::ScreenshotRecord | Target::ScreenshotText => {
             crate::screenshots::key(crate::screenshots::Key {
                 code: chord.code,
                 down,
@@ -746,7 +754,7 @@ mod tests {
             ..RuntimeHotkeys::default()
         };
         let screenshot = HotkeyBinding::screenshot_default().runtime();
-        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None], false)
+        let targets: Vec<Target> = chords(hotkeys, [Some(screenshot), None, None], false)
             .iter()
             .map(|chord| chord.target)
             .collect();
@@ -754,16 +762,26 @@ mod tests {
         assert!(targets.contains(&Target::PasteLast));
         assert!(targets.contains(&Target::Screenshot));
         assert!(
-            chords(RuntimeHotkeys::default(), [None, None], false)
+            chords(RuntimeHotkeys::default(), [None; 3], false)
                 .iter()
                 .all(|chord| chord.target != Target::Capture)
+        );
+        let translating = RuntimeHotkeys {
+            translate: Some(option_shift_s()),
+            ..RuntimeHotkeys::default()
+        };
+        assert!(
+            chords(translating, [None; 3], false)
+                .iter()
+                .any(|chord| chord.target == Target::Translate),
+            "Translate's hold shortcut arrives through secure input too"
         );
     }
 
     #[test]
     fn planner_registers_only_while_enabled_and_ignores_repeat_presses() {
         let registered = |enabled| {
-            chords(RuntimeHotkeys::default(), [None, None], enabled)
+            chords(RuntimeHotkeys::default(), [None; 3], enabled)
                 .into_iter()
                 .find(|c| c.target == Target::PlannerSteps)
         };
@@ -787,7 +805,7 @@ mod tests {
             paste_last: Some(option_shift_s()),
             ..RuntimeHotkeys::default()
         };
-        let registered = chords(hotkeys, [None, None], false);
+        let registered = chords(hotkeys, [None; 3], false);
         assert_eq!(registered.len(), 1);
         assert_eq!(registered[0].target, Target::Capture);
     }

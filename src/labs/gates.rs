@@ -235,6 +235,14 @@ pub fn tap_or_hold() -> bool {
     feature_on(Feature::TapOrHold)
 }
 
+/// In Toggle mode, the press that stops a capture keeps audio only through
+/// itself, without waiting for a release tail (macOS; read at each press
+/// that stops a locked capture).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn toggle_stop_immediately() -> bool {
+    feature_on(Feature::ToggleStopImmediately)
+}
+
 /// Double-tap shortcut mode accepts a shortcut without a key, such as
 /// Option, Globe, or ⌃⌥ (macOS; read as each shortcut machine is
 /// configured).
@@ -515,6 +523,13 @@ pub fn calendar_menu() -> bool {
     feature_on(Feature::CalendarMenu)
 }
 
+/// Calendar invitations the user hasn't answered don't count as meetings
+/// (macOS; read at each calendar read).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hide_unanswered_invites() -> bool {
+    feature_on(Feature::HideUnansweredInvites)
+}
+
 /// A physical Caps Lock press starts and stops dictation, and its light
 /// follows Hex's recording and processing (macOS; read by the listener on
 /// every pass and by the event tap and HID tracker through their own flag).
@@ -624,6 +639,14 @@ pub fn signature_text() -> String {
 pub fn signature_same_line() -> bool {
     ensure_loaded();
     SIGNATURE_SAME_LINE.load(Ordering::Acquire)
+}
+
+/// Labs › Translate: whether the translate gate is on for this process
+/// (macOS, where Translate is available; read by the translation runtime and
+/// shortcut capture).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn translate() -> bool {
+    feature_on(Feature::Translate)
 }
 
 /// Labs › Clipboard phrase: a spoken phrase inside a normal dictation becomes

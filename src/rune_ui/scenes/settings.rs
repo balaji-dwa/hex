@@ -473,38 +473,51 @@ pub(super) const SETTINGS: &[Scene] = &[
         *ui = mac_fixture();
         find_popover::fixture(ui, "microphone");
     }),
+    // Labs › New settings window's sidebar search (`find_popover::sidebar::scene`).
+    ("mac-sidebar-search-idle", |ui| sidebar_search(ui, "idle")),
+    ("mac-sidebar-search", |ui| sidebar_search(ui, "results")),
+    ("mac-sidebar-search-letter", |ui| {
+        sidebar_search(ui, "letter")
+    }),
+    ("mac-sidebar-search-empty", |ui| sidebar_search(ui, "empty")),
+    ("mac-sidebar-search-picked", |ui| {
+        sidebar_search(ui, "picked")
+    }),
+    ("mac-sidebar-search-meetings-off", |ui| {
+        sidebar_search(ui, "meetings-off")
+    }),
+    ("mac-sidebar-search-german", |ui| {
+        sidebar_search(ui, "german")
+    }),
     ("mac-whats-new", |ui| {
         *ui = mac_fixture();
         ui.pane = Pane::WhatsNew;
     }),
-    // Labs › New settings layout: the same settings grouped by job.
-    ("mac-settings-rows", |ui| {
-        *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        crate::labs::apply(&ui.settings.labs);
-    }),
+    // Labs › New settings window: the same settings grouped by job.
+    ("mac-settings-rows", settings_window),
     ("mac-settings-rows-no-icons", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::None;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
         crate::labs::apply(&ui.settings.labs);
     }),
-    // Labs › New settings layout's agent setup, installed and then finished.
+    // Labs › New settings window's agent setup, installed and then finished.
     ("mac-settings-rows-agents-installed", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
+        ui.settings.labs.new_settings_window = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-agents-done", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_agents_done = true;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_agents_done = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-limited-icons", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.settings_rows = true;
-        ui.settings.labs.settings_rows_icons = crate::app_settings::SettingsRowsIcons::Limited;
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons =
+            crate::app_settings::SettingsRowsIcons::Limited;
         crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
@@ -758,10 +771,14 @@ pub(super) const SETTINGS: &[Scene] = &[
         ui.build_preview = Some(BuildKind::Test);
     }),
     ("mac-update-ready", |ui| {
-        *ui = mac_fixture();
-        if let Some(view) = &mut ui.view {
-            view.update_status = DesktopUpdateStatus::ReadyToRestart;
-        }
+        *ui = staged_update(None);
+    }),
+    ("mac-update-recording", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Recording));
+    }),
+    ("mac-update-finishing", |ui| {
+        *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
+        ui.settings.labs.new_settings_window = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -781,6 +798,11 @@ pub(super) const SETTINGS: &[Scene] = &[
         *ui = mac_fixture();
         ui.update_asked = true;
     }),
+    // Labs › New settings window's sidebar footer: idle, after a check the
+    // person asked for, and with an update staged.
+    ("mac-settings-rows-update-idle", settings_window),
+    ("mac-settings-rows-update-current", settings_current),
+    ("mac-settings-rows-update-ready", settings_ready),
     ("mac-update-downloading", |ui| {
         *ui = mac_fixture();
         if let Some(view) = &mut ui.view {
