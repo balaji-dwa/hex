@@ -147,6 +147,7 @@ fn sync_stream(
         let t = s
             .selection
             .as_ref()
+            .filter(|_| !s.threads_capable || shared.viewed())
             .filter(|ts| s.tasks.get(*ts).is_some_and(|t| t.status.active()))
             .cloned();
         if t.is_none() {
@@ -338,11 +339,12 @@ fn detail(shared: &Shared, client: &Client, pool: &mut media::Pool, force: bool)
                     if let Some(task) = state.tasks.get_mut(&detail.task.ts)
                         && detail.task.seq >= task.seq
                     {
-                        task.active_tasks = if !detail.active_tasks.is_empty() {
-                            detail.active_tasks.clone()
-                        } else {
-                            detail.task.active_tasks.clone()
-                        };
+                        task.active_tasks =
+                            if state.threads_capable || !detail.active_tasks.is_empty() {
+                                detail.active_tasks.clone()
+                            } else {
+                                detail.task.active_tasks.clone()
+                            };
                     }
                 }
                 if state.selection.as_deref() != Some(&ts) {

@@ -335,7 +335,17 @@ impl StreamWatcher {
         {
             return;
         }
-        self.stop();
+        // A disconnected reader has already exited. The next connection
+        // for this selection still uses its cancellation flag.
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|watch| watch.done.load(Ordering::Acquire))
+        {
+            self.active = None;
+        } else {
+            self.stop();
+        }
         let Some((ts, cancel, min_seq)) = target.filter(|(ts, _, _)| valid_ts(ts)) else {
             return;
         };
@@ -383,7 +393,7 @@ impl StreamWatcher {
                         on_update(update);
                     }
                 };
-                read_since(&stream_ts, reader, &watch_cancel, &mut emit,min_seq);
+                read_since(&stream_ts, reader, &watch_cancel, &mut emit, min_seq);
                 watch_connected.store(false, Ordering::Release);
                 tracing::debug!(target: "hex::slippy", "Slippy stream disconnected");
             });
@@ -579,6 +589,32 @@ mod tests {
                 assert_eq!(active_tasks[0].status, "running");
             }
             other => panic!("expected done with active tasks, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod fencing_tests {
+    use super::*;
+    #[test]
+    fn stream_rejects_a_different_thread_older_revision_and_different_run() {
+        for stale in [
+            r#"{"ts":"B","seq":9,"activeRunId":"one","delta":"stale"}"#,
+            r#"{"ts":"A","seq":7,"activeRunId":"one","delta":"stale"}"#,
+            r#"{"ts":"A","seq":9,"activeRunId":"two","delta":"stale"}"#,
+        ] {
+            let frames = format!(
+                "event: snapshot\ndata: {{\"ts\":\"A\",\"seq\":8,\"activeRunId\":\"one\",\"status\":\"running\"}}\n\nevent: delta\ndata: {stale}\n\n"
+            );
+            let mut seen = vec![];
+            read_since(
+                "A",
+                frames.as_bytes(),
+                &AtomicBool::new(false),
+                &mut |f| seen.push(f),
+                8,
+            );
+            assert_eq!(seen.len(), 1);
         }
     }
 }

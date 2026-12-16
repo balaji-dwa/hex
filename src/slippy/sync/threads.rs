@@ -186,7 +186,7 @@ pub(super) fn sync(shared: &Shared, client: &Client, v1: &Path) -> Result<bool, 
         }
         for task in tasks {
             let ts = task.ts.clone();
-            let seq = attention(&task);
+
             let historical = seed
                 && !s
                     .tasks
@@ -194,6 +194,7 @@ pub(super) fn sync(shared: &Shared, client: &Client, v1: &Path) -> Result<bool, 
                     .is_some_and(|t| t.seq < task.seq && t.status.active());
             upsert(s, task);
             let task = &s.tasks[&ts];
+            let seq = attention(task);
             let read = s.progress.read_through.entry(ts.clone()).or_default();
             if historical {
                 *read = seq
@@ -249,4 +250,32 @@ pub(super) fn sync(shared: &Shared, client: &Client, v1: &Path) -> Result<bool, 
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn returning_to_the_same_thread_revokes_the_first_stream() {
+        let mut state = State::default();
+        state.switch(Target::Default, Some(DEFAULT_TS.into()));
+        let first = state.selection_generation;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        state.stream_cancel = Some(cancelled.clone());
+        state.live_stream = Some(LiveStream {
+            ts: DEFAULT_TS.into(),
+            status: Status::Running,
+            phase: String::new(),
+            text: "old".into(),
+            active_tasks: vec![],
+        });
+        let b = "9900000000.000002";
+        state.switch(Target::server(b), Some(b.into()));
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(state.live_stream.is_none());
+        state.switch(Target::server(DEFAULT_TS), Some(DEFAULT_TS.into()));
+        assert_ne!(first, state.selection_generation);
+        assert_eq!(state.target, Target::Default);
+    }
 }

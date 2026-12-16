@@ -398,7 +398,7 @@ impl Handle {
         let detail_cached = cached.is_some();
         let thumbs_cached = local_thumbs.len();
         self.shared.update(|state| {
-            if !state.threads_capable {
+            if !self.shared.tasks_mode {
                 state.unread.remove(&ts);
             }
             if let Some(detail) = &cached {
