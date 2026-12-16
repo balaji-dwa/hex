@@ -352,7 +352,7 @@ impl Client {
             self.agent(),
             member_sub,
             path,
-            body.map(|(mime, data)| (false, mime, data)),
+            body.map(|(mime, data)| (ureq::http::Method::POST, mime, data)),
             cancelled,
             dispatch_cancel,
         )?;
@@ -420,6 +420,7 @@ impl Client {
         self.send_authorized_on_agent(agent, member_sub, path, None, cancelled, None)
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn patch_authorized(
         &self,
         member: &str,
@@ -431,7 +432,7 @@ impl Client {
             self.agent(),
             member,
             path,
-            Some((true, "application/json", json)),
+            Some((ureq::http::Method::PATCH, "application/json", json)),
             cancel,
             None,
         )
@@ -442,7 +443,7 @@ impl Client {
         agent: &ureq::Agent,
         member_sub: &str,
         path: &str,
-        body: Option<(bool, &str, &[u8])>,
+        body: Option<(ureq::http::Method, &str, &[u8])>,
         cancelled: &AtomicBool,
         dispatch_cancel: Option<&AtomicBool>,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
@@ -466,8 +467,8 @@ impl Client {
             before_dispatch()?;
             let bearer = session.map(|session| format!("Bearer {}", session.access_token));
             match body {
-                Some((patch, content_type, body)) => {
-                    let mut post = if patch {
+                Some((ref method, content_type, body)) => {
+                    let mut post = if method == ureq::http::Method::PATCH {
                         agent.patch(url.as_str())
                     } else {
                         agent.post(url.as_str())

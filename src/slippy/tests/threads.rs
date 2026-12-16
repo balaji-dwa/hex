@@ -111,3 +111,81 @@ fn draft_ack_promotes_only_its_own_selection_and_never_falls_back() {
     assert_eq!(h.snapshot().target, Target::Existing(SECOND.into()));
     worker.stop_and_join();
 }
+
+#[test]
+fn absent_capability_only_allows_default_creation() {
+    let dir = TempDir::new();
+    let server = Mock::start(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/api/hex/tasks/threads") => (404, vec![], json!({})),
+        ("GET", "/api/hex/tasks") => ok(json!({"cursor":0,"tasks":[]})),
+        ("POST", "/api/hex/tasks") => {
+            ok(json!({"task":task(DEFAULT_TS,"queued",1),"deduplicated":false}))
+        }
+        _ => (404, vec![], json!({})),
+    });
+    let worker =
+        Worker::start_for_mode(server.client(&dir.0), MEMBER, false, true, Arc::new(|| {}))
+            .unwrap();
+    let h = &worker.handle;
+    h.barrier();
+    assert!(!h.snapshot().threads_capable);
+    assert_eq!(
+        h.send_to(Target::Local("local".into()), "new".into(), None)
+            .unwrap()
+            .recv()
+            .unwrap(),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        h.reply(SECOND.into(), "explicit".into())
+            .unwrap()
+            .recv()
+            .unwrap(),
+        Err(Error::Rejected(404))
+    );
+    assert_eq!(
+        h.dictation("default".into())
+            .unwrap()
+            .recv()
+            .unwrap()
+            .unwrap()
+            .ts,
+        DEFAULT_TS
+    );
+    worker.stop_and_join();
+    let writes: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.path == "/api/hex/tasks")
+        .collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].json()["text"], "default");
+}
+
+#[test]
+fn restart_reloads_sticky_selection_without_reusing_a_v1_cursor() {
+    let dir = TempDir::new();
+    let server = Mock::start(|r| {
+        assert_eq!(r.query["since"], "0");
+        ok(
+            json!({"threadsVersion":1,"cursor":3,"through":3,"hasMore":false,"tasks":[summary(DEFAULT_TS,3),summary(SECOND,2)]}),
+        )
+    });
+    let auth = server.client(&dir.0);
+    let v1 = auth.cursor_path(MEMBER);
+    std::fs::write(&v1, "900").unwrap();
+    let v2 = v1.with_extension("threads-v2.json");
+    std::fs::write(&v2,json!({"selected":SECOND,"change_seq":3,"read_through":{(SECOND):1,(DEFAULT_TS):3},"last_notified":{(SECOND):2,(DEFAULT_TS):3}}).to_string()).unwrap();
+    let worker = Worker::start_for_mode(auth, MEMBER, false, true, Arc::new(|| {})).unwrap();
+    worker.handle.barrier();
+    let snapshot = worker.handle.snapshot();
+    assert_eq!(snapshot.target, Target::server(SECOND));
+    assert!(snapshot.unread.contains(SECOND));
+    assert_eq!(std::fs::read_to_string(&v1).unwrap(), "900");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&v2).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    worker.stop_and_join();
+}

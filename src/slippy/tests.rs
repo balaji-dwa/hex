@@ -1124,7 +1124,10 @@ fn threads_server(threads: Arc<Mutex<Threads>>) -> Mock {
             }
             .list(request)),
             ("GET", ["", ts]) => {
-                let task = threads.tasks.iter().find(|task| task["ts"] == *ts).unwrap();
+                // A background detail read can race a simulated deletion.
+                let Some(task) = threads.tasks.iter().find(|task| task["ts"] == *ts) else {
+                    return (404, Vec::new(), json!({"error":"not_found"}));
+                };
                 ok(json!({
                     "task": threads.stale.as_ref().unwrap_or(task),
                     "messages": threads.messages.get(*ts).cloned().unwrap_or_default(),
