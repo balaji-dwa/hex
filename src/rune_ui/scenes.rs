@@ -4,6 +4,8 @@
 use super::*;
 
 mod base_fixtures;
+#[cfg(hex_live_knobs)]
+mod knobs_preview;
 mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;

@@ -495,6 +495,10 @@ pub(super) const SETTINGS: &[Scene] = &[
     }),
     // Labs › New settings window: the same settings grouped by job.
     ("mac-settings-rows", settings_window),
+    // Local Knobs preview: `mac-settings-rows` with fixture Capture
+    // (Screenshots and Annotate) available in the sidebar.
+    #[cfg(hex_live_knobs)]
+    ("mac-settings-rows-knobs", knobs_preview::scene),
     ("mac-settings-rows-no-icons", |ui| {
         *ui = mac_fixture();
         ui.settings.labs.new_settings_window = true;
