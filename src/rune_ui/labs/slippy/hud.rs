@@ -102,11 +102,14 @@ pub(super) fn install(app: &mut rune::App<Ui>) {
     }));
 }
 
-type Target = Option<String>;
+use slippy::Target;
+#[path = "hud_keys.rs"]
+mod keys;
+#[path = "hud_rail.rs"]
+pub(super) mod rail;
 
 struct Submission {
     visual: bool,
-    target: Target,
     text: String,
     response: Receiver<Result<Task, Error>>,
 }
@@ -115,18 +118,19 @@ struct Submission {
 pub(in crate::rune_ui) struct SlippyHud {
     pub(super) mode: HudMode,
     pub(super) capture: Capture,
-    pub(super) single_conversation: bool,
+    pub(super) rail: keys::Rail,
+    at_bottom: bool,
     pub(super) chat_hovered: bool,
     pub(super) close_focused: bool,
     pub(super) snapshot: Snapshot,
-    pub(super) new_request: bool,
+
     pub(super) decoded: HashMap<FileKey, Image>,
     pub(super) insets: ScreenInsets,
     pub(super) size: resize::PanelSize,
     display_id: Option<u32>,
     drafts: HashMap<Target, TextEdit>,
-    pending: Option<Submission>,
-    error: Option<(Target, Error)>,
+    pending: HashMap<Target, Submission>,
+    errors: HashMap<Target, Error>,
     images: Option<ImageCache>,
     waker: Option<Waker>,
     had_keys: bool,
@@ -174,30 +178,14 @@ impl SlippyHud {
         true
     }
 
-    fn sync_single_conversation(&mut self) -> bool {
-        if self.fixture {
-            return false;
-        }
-        let next = crate::labs::slippy_tasks_enabled();
-        if next == self.single_conversation {
-            return false;
-        }
-        self.single_conversation = next;
-        if next {
-            self.new_request = false;
-        }
-        true
-    }
-
     fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
-        let mode_changed = self.sync_single_conversation();
         if self.mode == mode {
-            return mode_changed;
+            return false;
         }
         let was_hidden = self.mode == HudMode::Hidden;
         self.mode = mode;
         if mode != HudMode::Interactive {
-            self.capture.inline = None;
+            self.rail.collapse();
         }
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
         if overlay.is_some() {
@@ -273,6 +261,7 @@ impl SlippyHud {
         }
         if focused {
             self.had_keys = true;
+            self.read_after_render();
             tx.focus(COMPOSER, false);
         } else if self.had_keys {
             self.close(tx);
@@ -284,52 +273,54 @@ impl SlippyHud {
             return false;
         }
         let capture_changed = self.poll_capture(tx);
-        if self.mode == HudMode::Capture || (self.mode == HudMode::Hidden && self.pending.is_none())
+        if self.mode == HudMode::Capture
+            || (self.mode == HudMode::Hidden && self.pending.is_empty())
         {
             return capture_changed;
         }
-        let mut changed = self.sync_single_conversation() | capture_changed;
+        let mut changed = self.expire_undo(tx) | capture_changed;
         if self.mode != HudMode::Hidden {
             changed |= self.sync_insets(false);
         }
-        if let Some(result) = self
+        let completed = self
             .pending
-            .as_ref()
-            .and_then(|pending| super::result(&pending.response))
-        {
-            let pending = self.pending.take().unwrap();
-            let target = pending.target;
-            let was_editing =
-                self.mode == HudMode::Interactive && target.as_ref() == self.draft_target();
+            .iter()
+            .filter_map(|(target, pending)| {
+                Some((target.clone(), super::result(&pending.response)?))
+            })
+            .collect::<Vec<_>>();
+        for (target, result) in completed {
+            let pending = self.pending.remove(&target).unwrap();
             match result {
                 Ok(task) => {
                     if pending.visual {
                         self.remove_context();
                     }
-                    self.drafts.remove(&target);
-                    if target.is_none() && self.new_request {
-                        self.select(task.ts, tx);
-                    }
+                    self.promote_draft(&target, &task.ts);
                 }
                 Err(error) => {
-                    self.drafts
-                        .insert(target.clone(), rune::TextEdit::new(pending.text));
-                    self.error = Some((target, error));
+                    let draft = self.drafts.entry(target.clone()).or_default();
+                    let next = if draft.text.is_empty() {
+                        pending.text
+                    } else {
+                        format!("{}\n{}", pending.text, draft.text)
+                    };
+                    *draft = TextEdit::new(next);
+                    self.errors.insert(target, error);
                 }
-            }
-            if was_editing {
-                tx.focus(COMPOSER, false);
             }
             changed = true;
         }
         let snapshot = slippy::snapshot();
         if snapshot.version != self.snapshot.version {
-            let target = self.target().cloned();
+            let target = self.snapshot.target.clone();
             self.snapshot = snapshot;
-            if self.mode == HudMode::Interactive && self.target() != target.as_ref() {
+            if self.mode == HudMode::Interactive && self.snapshot.target != target {
                 tx.focus(COMPOSER, false);
             }
+            self.retarget_capture();
             self.sync_thumbs();
+            self.read_after_render();
             changed = true;
         }
         if self.mode == HudMode::Interactive {
@@ -378,61 +369,74 @@ impl SlippyHud {
         (self.snapshot.selection.as_ref() == Some(&detail.task.ts)).then_some(detail)
     }
 
-    fn target(&self) -> Option<&String> {
-        self.selected()
-            .filter(|_| !self.new_request)
-            .map(|task| &task.ts)
-    }
-
-    // A follow-up typed during the first upload belongs to the same
-    // composer before and after Slippy assigns the conversation an ID.
-    fn draft_target(&self) -> Option<&String> {
-        self.target().filter(|_| !self.single_conversation)
+    fn promote_draft(&mut self, target: &Target, ts: &str) {
+        if matches!(target, Target::Local(_))
+            && let Some(draft) = self.drafts.remove(target)
+        {
+            self.drafts.entry(Target::server(ts)).or_insert(draft);
+        }
     }
 
     pub(super) fn draft(&self) -> Option<&TextEdit> {
-        self.drafts.get(&self.draft_target().cloned())
+        self.drafts.get(&self.snapshot.target)
     }
-
     pub(super) fn draft_mut(&mut self) -> &mut TextEdit {
-        self.drafts.entry(self.draft_target().cloned()).or_default()
+        self.drafts.entry(self.snapshot.target.clone()).or_default()
     }
 
-    pub(super) fn keep_new_draft(&mut self) {
-        if self.single_conversation {
+    pub(super) fn at_bottom(&mut self, at: bool) {
+        self.at_bottom = at;
+        if at {
+            self.read_after_render();
+        }
+    }
+    fn read_after_render(&self) {
+        if self.fixture || !self.had_keys || self.mode != HudMode::Interactive {
             return;
         }
-        if self.target().is_none() && self.draft().is_some_and(|draft| !draft.text.is_empty()) {
-            self.new_request = true;
+        let Some(detail) = self.detail() else { return };
+        let ts = detail.task.ts.clone();
+        let generation = self.snapshot.selection_generation;
+        let seq = detail.task.seq;
+        if !detail.messages.is_empty()
+            && self.snapshot.unread.contains(&ts)
+            && self.selected().is_some_and(|t| t.seq <= seq)
+            && let Some(overlay) = OVERLAY.get()
+        {
+            overlay.after_presented(move |hud, outcome, _| {
+                if outcome.is_presented()
+                    && hud.at_bottom
+                    && hud.mode == HudMode::Interactive
+                    && hud.had_keys
+                    && hud.snapshot.selection_generation == generation
+                    && hud.snapshot.selection.as_ref() == Some(&ts)
+                    && let Ok(handle) = slippy::handle()
+                {
+                    handle.mark_read(&ts, generation, seq);
+                }
+            });
         }
     }
 
     fn blur_draft(&mut self) {
-        if let Some(draft) = self.drafts.get_mut(&self.draft_target().cloned()) {
+        if let Some(draft) = self.drafts.get_mut(&self.snapshot.target.clone()) {
             draft.focused = false;
         }
     }
 
     pub(super) fn sending(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.target.as_ref() == self.draft_target())
-    }
-
-    pub(super) fn pending_text(&self) -> Option<&str> {
-        self.pending_note().map(|(text, _)| text)
+        self.pending.contains_key(&self.snapshot.target) || self.pending_visual().is_some()
     }
 
     /// The typed text still on its way, and whether it is a visual note.
     pub(super) fn pending_note(&self) -> Option<(&str, bool)> {
         self.pending
-            .as_ref()
-            .filter(|pending| pending.target.as_ref() == self.draft_target())
+            .get(&self.snapshot.target)
             .map(|pending| (pending.text.as_str(), pending.visual))
     }
 
     pub(super) fn live_stream(&self) -> Option<&slippy::LiveStream> {
-        let ts = self.target()?;
+        let ts = self.snapshot.selection.as_ref()?;
         self.snapshot
             .live_stream
             .as_ref()
@@ -440,25 +444,21 @@ impl SlippyHud {
     }
 
     pub(super) fn active_background_tasks(&self) -> Vec<ActiveTaskStatusItem> {
-        let raw: &[ActiveTaskStatusItem] = if let Some(live) = self
-            .live_stream()
-            .filter(|live| !live.active_tasks.is_empty())
-        {
+        let raw: &[ActiveTaskStatusItem] = if let Some(live) = self.live_stream() {
             &live.active_tasks
-        } else if let Some(detail) = self.detail() {
-            if !detail.active_tasks.is_empty() {
+        } else if let Some(detail) = self.detail().filter(|d| {
+            self.selected()
+                .is_none_or(|task| task.seq <= d.task.seq && task.change_seq <= d.task.change_seq)
+        }) {
+            if !detail.active_tasks.is_empty() || self.snapshot.threads_capable {
                 &detail.active_tasks
-            } else if !detail.task.active_tasks.is_empty() {
-                &detail.task.active_tasks
-            } else if let Some(task) = self.selected().filter(|t| !t.active_tasks.is_empty()) {
-                &task.active_tasks
+            } else if detail.task.active_tasks.is_empty() {
+                self.selected().map_or(&[], |t| t.active_tasks.as_slice())
             } else {
-                &[]
+                &detail.task.active_tasks
             }
-        } else if let Some(task) = self.selected().filter(|t| !t.active_tasks.is_empty()) {
-            &task.active_tasks
         } else {
-            &[]
+            self.selected().map_or(&[], |t| t.active_tasks.as_slice())
         };
 
         let mut deduped: Vec<ActiveTaskStatusItem> = Vec::with_capacity(raw.len());
@@ -545,14 +545,11 @@ impl SlippyHud {
     }
 
     pub(super) fn error(&self) -> Option<Error> {
-        self.error
-            .as_ref()
-            .filter(|(target, _)| target.as_ref() == self.draft_target())
-            .map(|(_, error)| *error)
+        self.errors.get(&self.snapshot.target).copied()
     }
 
     pub(super) fn can_send(&self) -> bool {
-        self.pending.is_none()
+        !self.sending()
             && self
                 .draft()
                 .is_some_and(|draft| !draft.text.trim().is_empty())
@@ -569,30 +566,31 @@ impl SlippyHud {
         if self.fixture || !is_active() {
             return;
         }
-        let target = self.draft_target().cloned();
+        let target = self.snapshot.target.clone();
         let text = self.draft().unwrap().text.trim().to_owned();
-        self.keep_new_draft();
-        self.error = None;
-        let visual = self.capture.staged.is_some();
+        self.errors.remove(&target);
+        let visual = self.staged_visible();
         let response = if visual {
-            self.capture.submit_note(&text)
+            self.capture.target = target.clone();
+            self.capture.submit_note(&text, target.destination())
         } else {
-            slippy::handle().and_then(|handle| match self.target() {
-                Some(ts) => handle.reply(ts.clone(), text.clone()),
-                None => handle.dictation(text.clone()),
-            })
+            slippy::handle().and_then(|handle| handle.send_to(target.clone(), text.clone(), None))
         };
         match response {
             Ok(response) => {
                 self.drafts.remove(&target);
-                self.pending = Some(Submission {
-                    visual,
+                self.pending.insert(
                     target,
-                    text,
-                    response,
-                });
+                    Submission {
+                        visual,
+                        text,
+                        response,
+                    },
+                );
             }
-            Err(error) => self.error = Some((target, error)),
+            Err(error) => {
+                self.errors.insert(target, error);
+            }
         }
         tx.focus(COMPOSER, false);
     }
@@ -625,77 +623,33 @@ impl SlippyHud {
         self.present(mode, tx);
     }
 
-    pub(super) fn toggle_new(&mut self, tx: &mut Tx) {
-        if self.single_conversation {
-            self.new_request = false;
-            tx.focus(COMPOSER, false);
-            return;
+    fn prepare_capture_target(&mut self, tx: &mut Tx) {
+        if !self.fixture {
+            self.snapshot = slippy::snapshot();
         }
-        if self.snapshot.selection.is_some() {
-            self.blur_draft();
-            self.new_request = !self.new_request;
+        if self.mode != HudMode::Interactive && self.snapshot.threads_capable {
+            self.new_chat(tx);
         }
-        tx.focus(COMPOSER, false);
+        self.rail.collapse();
     }
 
-    pub(super) fn select(&mut self, ts: String, tx: &mut Tx) {
-        self.blur_draft();
-        self.new_request = false;
-        if self.fixture {
-            self.snapshot.selection = Some(ts.clone());
-        } else if is_active()
-            && let Ok(handle) = slippy::handle()
-        {
-            handle.select(ts.clone());
-        }
-        tx.focus(COMPOSER, false);
-        tx.scroll_into_view(hud_view::task_key(&ts));
-    }
-
-    pub(super) fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.mode != HudMode::Interactive {
-            return false;
-        }
-        if event.key == Key::Escape {
-            self.close(tx);
-            return true;
-        }
-        let mods = event.mods;
-        if event.is_command('n') && !mods.alt && !mods.ctrl && !mods.shift {
-            if !self.single_conversation && !tx.key_repeat() {
-                self.toggle_new(tx);
-            }
-            return true;
-        }
-        if self.single_conversation || mods.alt || mods.ctrl || mods.shift {
-            return false;
-        }
-        let switch = matches!(event.key, Key::Up | Key::Down)
-            && (mods.cmd || self.draft().is_none_or(|draft| draft.text.is_empty()));
-        if switch {
-            let tasks: Vec<_> = self.chats(true).chain(self.chats(false)).collect();
-            let selected = self.selected().filter(|_| !self.new_request);
-            let current =
-                selected.and_then(|task| tasks.iter().position(|entry| entry.ts == task.ts));
-            let next = match (current, &event.key) {
-                (Some(index), Key::Up) => index.saturating_sub(1),
-                (Some(index), _) => (index + 1).min(tasks.len().saturating_sub(1)),
-                (None, Key::Up) => tasks.len().saturating_sub(1),
-                (None, _) => 0,
-            };
-            if let Some(task) = tasks.get(next) {
-                self.select(task.ts.clone(), tx);
-                return true;
+    fn retarget_capture(&mut self) {
+        if self.capture.phase.live() || self.capture.job == SettledJob::Paused {
+            self.capture.target = self.snapshot.target.clone();
+            if let Some(handle) = &self.capture.handle {
+                handle.retarget(self.capture.target.destination());
             }
         }
-        false
     }
 
-    pub(super) fn chats(&self, working: bool) -> impl Iterator<Item = &Task> {
-        self.snapshot
-            .tasks
-            .iter()
-            .filter(move |task| task.status.working() == working)
+    pub(super) fn staged_visible(&self) -> bool {
+        self.capture.staged.is_some()
+            && (!self.errors.contains_key(&self.capture.target)
+                || self.snapshot.target == self.capture.target)
+            && !self
+                .pending
+                .iter()
+                .any(|(t, p)| p.visual && *t != self.snapshot.target)
     }
 }
 
@@ -729,7 +683,7 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
         attention_seq: None,
         latest_assistant_seq: None,
         title_source: None,
-        ts: format!("1800000000.{index:06}"),
+        ts: format!("9900000000.{:06}", index + 1),
         origin: Origin::Dictation,
         title: title.into(),
         status,
@@ -774,6 +728,22 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
         fixture: true,
         ..SlippyHud::default()
     }
+}
+
+pub(in crate::rune_ui) fn rail_fixture(scene: &str) -> SlippyHud {
+    let mut hud = fixture(false);
+    hud.snapshot.threads_capable = true;
+    hud.rail.open = true;
+    hud.snapshot.tasks.last_mut().unwrap().archived = true;
+    if scene == "slippy-hud-rail-flipped" {
+        hud.fixture_left();
+    }
+    if scene == "slippy-hud-new" {
+        hud.snapshot.selection = None;
+        hud.snapshot.target = Target::Local("draft".into());
+        hud.snapshot.detail = None;
+    }
+    hud
 }
 
 pub(in crate::rune_ui) use capture::capture_fixture;

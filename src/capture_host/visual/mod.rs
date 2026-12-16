@@ -82,7 +82,7 @@ pub(crate) struct VisualHudSnapshot {
 }
 
 pub(crate) enum VisualOutcome {
-    Sent,
+    Sent(String),
     SilentBoxesToComposer {
         text_context: String,
         attachments: Vec<Attachment>,
@@ -185,6 +185,7 @@ pub(crate) fn set_hud_waker(wake: Arc<dyn Fn() + Send + Sync>) {
 }
 
 struct Shared {
+    destination: Mutex<SubmitDestination>,
     stop: Mutex<Option<StopSignal>>,
     cancelled: Arc<AtomicBool>,
     hud: Mutex<VisualHudSnapshot>,
@@ -203,6 +204,7 @@ impl Shared {
             VisualEntry::Chat => Mode::Walk,
         };
         Self {
+            destination: Mutex::new(spec.destination.clone()),
             stop: Mutex::default(),
             cancelled: Arc::default(),
             released: Default::default(),
@@ -313,6 +315,15 @@ pub(crate) struct VisualHandle {
 }
 
 impl VisualHandle {
+    pub fn retarget(&self, destination: SubmitDestination) {
+        let mut target = self.shared.destination.lock().unwrap();
+        if matches!(
+            self.snapshot().status,
+            Status::Recording | Status::Paused | Status::Grace
+        ) {
+            *target = destination;
+        }
+    }
     fn enqueue(&self, input: Input) -> bool {
         self.shared.stop.lock().unwrap().is_none()
             && self.snapshot().status == Status::Recording

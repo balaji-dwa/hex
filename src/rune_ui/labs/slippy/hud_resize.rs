@@ -193,6 +193,21 @@ impl SlippyHud {
     }
 
     /// The panel's top-left inside the stage, wherever it rests now.
+    pub(super) fn card_left(&self) -> f32 {
+        self.size.origin.get()[0]
+            + self.panel_pos().map_or_else(
+                || {
+                    self.size
+                        .room
+                        .get()
+                        .map_or(0., |(w, _)| w - self.panel_width())
+                },
+                |pos| pos[0],
+            )
+    }
+    pub(super) fn fixture_left(&mut self) {
+        self.size.pos = Some([0., 128.]);
+    }
     fn current_pos(&self) -> Option<[f32; 2]> {
         let [ox, oy] = self.size.origin.get();
         self.panel_pos()
@@ -254,7 +269,10 @@ impl SlippyHud {
     }
 
     pub(in crate::rune_ui::labs::slippy) fn scroll_height(&self) -> Option<f32> {
-        self.size.h.map(|h| h.min(self.size_bounds().1))
+        self.size
+            .h
+            .or_else(|| super::rail::visible(self).then_some(272.))
+            .map(|h| h.min(self.size_bounds().1))
     }
 
     pub(in crate::rune_ui::labs::slippy) fn bubble_max_w(&self) -> f32 {

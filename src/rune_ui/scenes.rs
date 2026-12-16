@@ -324,6 +324,26 @@ const PANES: &[Scene] = &[
         ui.slippy_hud_preview = Some(labs::slippy::hud::fixture(true));
     }),
     #[cfg(target_os = "macos")]
+    ("slippy-hud-rail", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::rail_fixture("slippy-hud-rail"));
+    }),
+    #[cfg(target_os = "macos")]
+    ("slippy-hud-rail-flipped", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::rail_fixture("slippy-hud-rail-flipped"));
+    }),
+    #[cfg(target_os = "macos")]
+    ("slippy-hud-new", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::rail_fixture("slippy-hud-new"));
+    }),
+    #[cfg(target_os = "macos")]
+    ("mac-slippy-hold-thread", |ui| {
+        *ui = mac_fixture();
+        ui.slippy_hud_preview = Some(labs::slippy::hud::capture_fixture("mac-slippy-hold-thread"));
+    }),
+    #[cfg(target_os = "macos")]
     ("mac-slippy-hold", |ui| {
         *ui = mac_fixture();
         ui.slippy_hud_preview = Some(labs::slippy::hud::capture_fixture("mac-slippy-hold"));

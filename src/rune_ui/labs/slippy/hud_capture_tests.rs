@@ -45,7 +45,7 @@ fn slippy_capture_goldens() {
         );
         return;
     };
-    for scene in SCENES {
+    for scene in SCENES.into_iter().chain(["mac-slippy-hold-thread"]) {
         for (dark, theme) in [(true, "dark"), (false, "light")] {
             let name = format!("{scene}-{theme}");
             let mut rt = runtime(scene, dark);
@@ -643,12 +643,14 @@ fn resizing_a_long_chat_keeps_the_newest_message_visible_and_the_scrollbar_clear
 }
 
 fn send_pending(hud: &mut SlippyHud, text: &str, visual: bool) {
-    hud.pending = Some(Submission {
-        visual,
-        target: hud.draft_target().cloned(),
-        text: text.into(),
-        response: std::sync::mpsc::channel().1,
-    });
+    hud.pending.insert(
+        hud.snapshot.target.clone(),
+        Submission {
+            visual,
+            text: text.into(),
+            response: std::sync::mpsc::channel().1,
+        },
+    );
 }
 
 #[test]
