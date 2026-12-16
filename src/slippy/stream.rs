@@ -200,6 +200,25 @@ pub(super) fn read_sse_stream<R: Read>(
     cancel: &AtomicBool,
     emit: &mut impl FnMut(StreamUpdate),
 ) {
+    read_since(ts, reader, cancel, emit, 0)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Revision {
+    ts: Option<String>,
+    seq: Option<u64>,
+    active_run_id: Option<String>,
+}
+
+fn read_since<R: Read>(
+    ts: &str,
+    reader: R,
+    cancel: &AtomicBool,
+    emit: &mut impl FnMut(StreamUpdate),
+    mut seq: u64,
+) {
+    let mut run = None;
     let mut buf = BufReader::new(reader);
     let mut line = String::new();
     let mut event_name = String::new();
@@ -231,6 +250,21 @@ pub(super) fn read_sse_stream<R: Read>(
             if !event_name.is_empty() && !data_lines.is_empty() {
                 let data = data_lines.join("\n");
                 if let Some(frame) = parse_frame(&event_name, &data) {
+                    let Ok(revision) = serde_json::from_str::<Revision>(&data) else {
+                        break;
+                    };
+                    if revision.ts.as_deref().is_some_and(|id| id != ts)
+                        || revision.seq.is_some_and(|n| n < seq)
+                        || (run.is_some()
+                            && revision.active_run_id.is_some()
+                            && run != revision.active_run_id)
+                    {
+                        break;
+                    }
+                    if let Some(id) = revision.active_run_id {
+                        run = Some(id)
+                    }
+                    seq = revision.seq.unwrap_or(seq);
                     let is_done = matches!(frame, Frame::Done { .. });
                     let update = apply_frame(&mut current, frame);
                     if !cancel.load(Ordering::Acquire) {
@@ -283,7 +317,7 @@ impl StreamWatcher {
 
     pub(super) fn sync<C, F>(
         &mut self,
-        target_ts: Option<&str>,
+        target: Option<(&str, Arc<AtomicBool>, u64)>,
         auth: &Arc<AuthClient>,
         member: &str,
         tasks_mode: bool,
@@ -294,16 +328,17 @@ impl StreamWatcher {
         F: Fn(StreamUpdate) + Send + 'static,
     {
         if let Some(watch) = &self.active
-            && target_ts == Some(watch.ts.as_str())
+            && target.as_ref().is_some_and(|(ts, cancel, _)| {
+                *ts == watch.ts && Arc::ptr_eq(cancel, &watch.cancel)
+            })
             && !watch.done.load(Ordering::Acquire)
         {
             return;
         }
         self.stop();
-        let Some(ts) = target_ts.filter(|ts| valid_ts(ts)) else {
+        let Some((ts, cancel, min_seq)) = target.filter(|(ts, _, _)| valid_ts(ts)) else {
             return;
         };
-        let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let connected = Arc::new(AtomicBool::new(false));
         let watch_connected = connected.clone();
@@ -348,7 +383,7 @@ impl StreamWatcher {
                         on_update(update);
                     }
                 };
-                read_sse_stream(&stream_ts, reader, &watch_cancel, &mut emit);
+                read_since(&stream_ts, reader, &watch_cancel, &mut emit,min_seq);
                 watch_connected.store(false, Ordering::Release);
                 tracing::debug!(target: "hex::slippy", "Slippy stream disconnected");
             });
@@ -381,6 +416,7 @@ pub(super) fn seed_sent_message(
         return;
     }
     let msg = Message {
+        seq: None,
         ts: message_ts,
         role: Role::User,
         text: trimmed.to_owned(),

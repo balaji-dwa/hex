@@ -349,6 +349,12 @@ mod tests {
     #[test]
     fn human_formatters_render_concise_output() {
         let task = Task {
+            change_seq: 0,
+            meta_version: 0,
+            archived: false,
+            attention_seq: None,
+            latest_assistant_seq: None,
+            title_source: None,
             ts: "1796000001.000001".into(),
             origin: Origin::Dictation,
             title: "What is 2 + 2?".into(),

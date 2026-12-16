@@ -131,6 +131,12 @@ impl Runtime for Fake {
             return Err(slippy::Error::Unavailable);
         }
         Ok(Task {
+            change_seq: 0,
+            meta_version: 0,
+            archived: false,
+            attention_seq: None,
+            latest_assistant_seq: None,
+            title_source: None,
             ts: "1700000000.000001".into(),
             origin: slippy::Origin::Annotate,
             title: String::new(),

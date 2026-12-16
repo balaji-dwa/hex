@@ -22,6 +22,7 @@ pub(super) fn run(
     let mut state = SyncState {
         path,
         cursor: Cursor::load(path),
+        next_probe: Instant::now(),
     };
     poll(shared, client, &mut state);
     let mut reason = "stop";
@@ -94,7 +95,26 @@ pub(super) fn run(
                 pool.drain();
                 let _ = done.send(());
             }
-            Command::Select => detail(shared, client, &mut pool, false),
+            Command::Select => {
+                threads::persist(shared, path);
+                detail(shared, client, &mut pool, false)
+            }
+            Command::Persist => threads::persist(shared, path),
+            Command::Patch(ts, version, patch) => match client.patch_thread(&ts, version, &patch) {
+                Ok(task) => {
+                    shared.update(|s| {
+                        upsert(s, task);
+                        s.reconcile_selection();
+                        s.error = None;
+                    });
+                    threads::persist(shared, path);
+                    detail(shared, client, &mut pool, false);
+                }
+                Err(error) => {
+                    poll(shared, client, &mut state);
+                    report(shared, error);
+                }
+            },
             Command::Preview => preview(shared, client),
             Command::AfterWrite { refresh_detail } => {
                 sync_stream(shared, &mut watcher, auth, client.member, stream_commands);
@@ -122,31 +142,45 @@ fn sync_stream(
     member: &str,
     commands: &Sender<Command>,
 ) {
-    let (target, had_stream) = {
-        let s = shared.state.lock().unwrap();
+    let (target, generation, cancel, min_seq) = {
+        let mut s = shared.state.lock().unwrap();
         let t = s
             .selection
             .as_ref()
             .filter(|ts| s.tasks.get(*ts).is_some_and(|t| t.status.active()))
             .cloned();
-        (t, s.live_stream.is_some())
+        if t.is_none() {
+            s.stop_stream();
+        }
+        let min_seq = t.as_ref().map_or(0, |ts| s.tasks[ts].seq);
+        let flag = s
+            .stream_cancel
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone();
+        (t, s.selection_generation, flag, min_seq)
     };
-    if target.is_none() && had_stream {
-        shared.update(|s| {
-            s.live_stream = None;
-        });
-    }
+    let epoch = shared.epoch;
+    let fence = cancel.clone();
+    let expected = target.clone();
+    let valid = move |s: &State| {
+        !fence.load(Ordering::Acquire)
+            && s.selection_generation == generation
+            && s.selection == expected
+    };
     let s_stop = Arc::clone(shared);
     let s_cb = Arc::clone(shared);
     let tx = commands.clone();
     watcher.sync(
-        target.as_deref(),
+        target.as_deref().map(|ts| (ts, cancel, min_seq)),
         auth,
         member,
         shared.tasks_mode,
         move || should_stop(&s_stop),
         move |update| match update {
             StreamUpdate::Live(live) => s_cb.update(|s| {
+                if s_cb.epoch != epoch || !valid(s) {
+                    return;
+                }
                 if let Some(task) = s.tasks.get_mut(&live.ts)
                     && task.active_tasks != live.active_tasks
                 {
@@ -171,6 +205,9 @@ fn sync_stream(
                 active_tasks,
             } => {
                 s_cb.update(|s| {
+                    if s_cb.epoch != epoch || !valid(s) {
+                        return;
+                    }
                     if s.live_stream.as_ref().is_some_and(|l| l.ts == ts) {
                         s.live_stream = None;
                     }
@@ -242,7 +279,11 @@ fn detail(shared: &Shared, client: &Client, pool: &mut media::Pool, force: bool)
     }
     let (ts, kept) = {
         let state = shared.state.lock().unwrap();
-        let Some(ts) = state.selection.clone() else {
+        let Some(ts) = state
+            .selection
+            .clone()
+            .filter(|ts| state.tasks.contains_key(ts) || !state.threads_capable)
+        else {
             return;
         };
         let kept = (!force).then(|| current(&state, &ts)).flatten();
@@ -364,8 +405,16 @@ pub(in crate::slippy) fn upsert(state: &mut State, task: Task) {
     if state
         .tasks
         .get(&task.ts)
-        .is_none_or(|previous| task.seq >= previous.seq)
+        .is_none_or(|previous| (task.change_seq, task.seq) >= (previous.change_seq, previous.seq))
     {
+        if state.selection.as_ref() == Some(&task.ts)
+            && state
+                .tasks
+                .get(&task.ts)
+                .is_some_and(|old| old.seq < task.seq || !task.status.active())
+        {
+            state.stop_stream();
+        }
         state.tasks.insert(task.ts.clone(), task);
     }
 }
@@ -421,6 +470,7 @@ impl Progress {
 struct SyncState<'a> {
     path: &'a Path,
     cursor: Cursor,
+    next_probe: Instant,
 }
 
 fn poll(shared: &Shared, client: &Client, state: &mut SyncState<'_>) {
@@ -433,7 +483,13 @@ fn poll(shared: &Shared, client: &Client, state: &mut SyncState<'_>) {
 }
 
 fn sync(shared: &Shared, client: &Client, state: &mut SyncState<'_>) -> Result<(), Error> {
-    let SyncState { path, cursor } = state;
+    if shared.tasks_mode && Instant::now() >= state.next_probe {
+        if threads::sync(shared, client, state.path)? {
+            return Ok(());
+        }
+        state.next_probe = Instant::now() + IDLE;
+    }
+    let SyncState { path, cursor, .. } = state;
     let progress = match cursor {
         Cursor::Unseeded => {
             let full = client.list(0, LIMIT)?;

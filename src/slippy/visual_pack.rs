@@ -419,7 +419,7 @@ impl Take {
     ) -> Result<Pack, PackError> {
         if key.is_empty()
             || match &destination {
-                SubmitDestination::Primary => false,
+                SubmitDestination::Primary | SubmitDestination::NewDraft(_) => false,
                 SubmitDestination::Explicit(ts) => !valid_ts(ts),
                 SubmitDestination::Recent(_) => true,
             }

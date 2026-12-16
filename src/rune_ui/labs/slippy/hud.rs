@@ -723,6 +723,12 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
     .into_iter()
     .enumerate()
     .map(|(index, (title, status, minutes))| Task {
+        change_seq: 0,
+        meta_version: 0,
+        archived: false,
+        attention_seq: None,
+        latest_assistant_seq: None,
+        title_source: None,
         ts: format!("1800000000.{index:06}"),
         origin: Origin::Dictation,
         title: title.into(),
@@ -741,6 +747,7 @@ pub(in crate::rune_ui) fn fixture(peek: bool) -> SlippyHud {
     .into_iter()
     .enumerate()
     .map(|(index, (role, text))| Message {
+        seq:None,
         ts: format!("1800000001.{index:06}"),
         role,
         text: text.into(),

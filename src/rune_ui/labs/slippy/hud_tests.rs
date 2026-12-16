@@ -532,6 +532,7 @@ fn a_long_unbroken_token_wraps_inside_its_bubble_and_short_ones_stay_compact() {
             .into_iter()
             .enumerate()
             .map(|(index, (role, text))| Message {
+                seq: None,
                 ts: format!("long.{index}"),
                 role,
                 text: text.into(),

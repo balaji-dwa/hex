@@ -26,10 +26,11 @@ pub(crate) use chrome_bridge::{start_shared, stop_shared};
 pub use client::{
     ActiveTaskStatusItem, AttachmentMeta, Detail, Message, Origin, Role, Status, Task,
 };
-pub(crate) use client::{Error, valid_ts};
+pub(crate) use client::{Error, Patch, valid_ts};
 pub(crate) use stream::LiveStream;
 pub(crate) use sync::{
-    FileKey, Snapshot, active, handle, reconcile, set_hud_open, sign_out, snapshot, watch_hud,
+    DEFAULT_TS, FileKey, Snapshot, Target, active, handle, reconcile, set_hud_open, sign_out,
+    snapshot, watch_hud,
 };
 pub(crate) use {
     bundle::{VISUAL_PNG_NAMES, VISUAL_WEBP_NAMES},
@@ -52,13 +53,23 @@ pub(crate) fn send_image(origin: Origin, png: Vec<u8>, words: String) -> Result<
 pub(crate) fn send_annotation_bundle(
     path: PathBuf,
 ) -> Result<Receiver<Result<Task, Error>>, Error> {
-    handle()?.submit_payload(move || {
+    let handle = handle()?;
+    let draft = if handle.snapshot().threads_capable {
+        let id = idempotency_key()?;
+        handle.new_draft(id.clone());
+        Some(id)
+    } else {
+        None
+    };
+    handle.submit_payload(move || {
         let payload = bundle::read(&path)?;
         Ok(SubmitPayload {
             origin: Origin::Annotate,
             text: payload.text,
             files: vec![payload.attachment],
-            destination: SubmitDestination::Recent(payload.thread_key),
+            destination: draft
+                .map(SubmitDestination::NewDraft)
+                .unwrap_or(SubmitDestination::Recent(payload.thread_key)),
             idempotency_key: None,
             encode_ms: Some(payload.encode_ms),
         })

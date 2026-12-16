@@ -67,6 +67,18 @@ pub struct Task {
     pub title: String,
     pub status: Status,
     pub seq: u64,
+    #[serde(default)]
+    pub change_seq: u64,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub meta_version: u64,
+    #[serde(default)]
+    pub latest_assistant_seq: Option<u64>,
+    #[serde(default)]
+    pub attention_seq: Option<u64>,
+    #[serde(default)]
+    pub title_source: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
     #[serde(default, rename = "activeTasks")]
@@ -90,6 +102,8 @@ pub struct AttachmentMeta {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Message {
+    #[serde(default)]
+    pub seq: Option<u64>,
     pub ts: String,
     pub role: Role,
     pub text: String,
@@ -114,12 +128,16 @@ pub(super) struct Create<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Reply<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
     idempotency_key: &'a str,
     text: &'a str,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Created {
+    #[serde(default, rename = "messageSeq")]
+    pub message_seq: Option<u64>,
     #[serde(default, rename = "messageTs")]
     pub message_ts: Option<String>,
     pub task: Task,
@@ -127,6 +145,23 @@ pub(super) struct Created {
     pub deduplicated: bool,
     #[serde(skip)]
     pub payload_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ThreadPage {
+    pub threads_version: u32,
+    pub cursor: u64,
+    pub has_more: bool,
+    pub through: u64,
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Patch {
+    Title(String),
+    Archived(bool),
 }
 
 #[derive(Deserialize)]
@@ -147,6 +182,8 @@ pub struct Detail {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Replied {
     pub task: Task,
+    #[serde(default, rename = "messageSeq")]
+    pub message_seq: Option<u64>,
     pub message_ts: String,
     #[cfg(test)]
     pub deduplicated: bool,
@@ -225,6 +262,93 @@ impl<'a> Client<'a> {
         files: &[Attachment],
         key: &str,
     ) -> Result<Created, Error> {
+        self.create_at(TASKS, origin, text, files, key)
+    }
+
+    pub(super) fn create_thread(
+        &self,
+        origin: Origin,
+        text: &str,
+        files: &[Attachment],
+        key: &str,
+    ) -> Result<Created, Error> {
+        let created = self.create_at("/api/hex/tasks/threads", origin, text, files, key)?;
+        if !thread_ts(&created.task.ts) || created.task.ts == super::sync::DEFAULT_TS {
+            return Err(Error::Response);
+        }
+        Ok(created)
+    }
+
+    pub(super) fn list_threads(
+        &self,
+        since: u64,
+        through: Option<u64>,
+    ) -> Result<ThreadPage, Error> {
+        let mut path = format!("{TASKS}/threads?since={since}&limit=100");
+        if let Some(end) = through {
+            path.push_str(&format!("&through={end}"));
+        }
+        let page: ThreadPage = self.request(&path, None)?;
+        if page.threads_version != 1
+            || page.cursor < since
+            || page.cursor > page.through
+            || (page.has_more && page.cursor == since)
+            || through.is_some_and(|end| end != page.through)
+            || page.tasks.iter().any(|t| !thread_ts(&t.ts))
+        {
+            return Err(Error::Response);
+        }
+        Ok(page)
+    }
+
+    pub(super) fn patch_thread(
+        &self,
+        ts: &str,
+        version: u64,
+        patch: &Patch,
+    ) -> Result<Task, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(rename = "ifMetaVersion")]
+            version: u64,
+            #[serde(flatten)]
+            patch: &'a Patch,
+        }
+        #[derive(Deserialize)]
+        struct Updated {
+            task: Task,
+        }
+        let bytes = serde_json::to_vec(&Body { version, patch }).map_err(|_| Error::Response)?;
+        let mut response = self.auth.patch_authorized(
+            self.member,
+            &self.mode_path(&task_path(ts)?),
+            &bytes,
+            self.cancel,
+        )?;
+        if !response.status().is_success() {
+            return Err(Error::Rejected(response.status().as_u16()));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(JSON_BYTES)
+            .read_to_vec()
+            .map_err(|_| Error::Response)?;
+        let updated: Updated = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
+        if updated.task.ts != ts {
+            return Err(Error::Response);
+        }
+        Ok(updated.task)
+    }
+
+    fn create_at(
+        &self,
+        path: &str,
+        origin: Origin,
+        text: &str,
+        files: &[Attachment],
+        key: &str,
+    ) -> Result<Created, Error> {
         validate_key(key)?;
         let text = request_text(text)?;
         let (mut created, payload_bytes): (Created, u64) = if files.is_empty() {
@@ -233,9 +357,9 @@ impl<'a> Client<'a> {
                 origin,
                 text,
             };
-            self.post_measured(TASKS, &body)?
+            self.post_measured(path, &body)?
         } else {
-            self.post_multipart(TASKS, key, Some(origin), text, files)?
+            self.post_multipart(path, key, Some(origin), text, files)?
         };
         created.payload_bytes = payload_bytes;
         Ok(created)
@@ -246,7 +370,11 @@ impl<'a> Client<'a> {
     }
 
     pub(super) fn detail(&self, ts: &str) -> Result<Detail, Error> {
-        self.request(&task_path(ts)?, None)
+        let detail: Detail = self.request(&task_path(ts)?, None)?;
+        if detail.task.ts != ts {
+            return Err(Error::Response);
+        }
+        Ok(detail)
     }
 
     pub(super) fn reply(
@@ -255,7 +383,7 @@ impl<'a> Client<'a> {
         text: &str,
         files: &[Attachment],
     ) -> Result<Replied, Error> {
-        self.reply_keyed(ts, text, files, &idempotency_key()?)
+        self.reply_keyed(ts, text, files, &idempotency_key()?, None)
     }
 
     pub(super) fn reply_keyed(
@@ -264,19 +392,24 @@ impl<'a> Client<'a> {
         text: &str,
         files: &[Attachment],
         key: &str,
+        origin: Option<Origin>,
     ) -> Result<Replied, Error> {
         validate_key(key)?;
         let text = request_text(text)?;
         let path = format!("{}/messages", task_path(ts)?);
         let (mut replied, payload_bytes): (Replied, u64) = if files.is_empty() {
             let body = Reply {
+                origin,
                 idempotency_key: key,
                 text,
             };
             self.post_measured(&path, &body)?
         } else {
-            self.post_multipart(&path, key, None, text, files)?
+            self.post_multipart(&path, key, origin, text, files)?
         };
+        if replied.task.ts != ts {
+            return Err(Error::Response);
+        }
         replied.payload_bytes = payload_bytes;
         Ok(replied)
     }
@@ -364,6 +497,10 @@ impl<'a> Client<'a> {
             .map_err(|_| Error::Response)?;
         Ok((mime, bytes))
     }
+}
+
+fn thread_ts(ts: &str) -> bool {
+    ts.len() == 17 && ts.starts_with("99") && valid_ts(ts)
 }
 
 pub(crate) fn valid_ts(ts: &str) -> bool {

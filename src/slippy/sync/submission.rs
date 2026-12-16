@@ -6,6 +6,7 @@ use std::sync::mpsc::SyncSender;
 #[derive(Clone)]
 pub(crate) enum SubmitDestination {
     Primary,
+    NewDraft(String),
     Explicit(String),
     Recent(Option<ThreadContextKey>),
 }
@@ -34,6 +35,11 @@ impl SubmitPayload {
 }
 
 type Payload = Box<dyn FnOnce() -> Result<SubmitPayload, Error> + Send>;
+#[derive(Default, Clone)]
+pub(crate) struct Receipt {
+    pub seq: Option<u64>,
+    pub ts: Option<String>,
+}
 type Answer = Sender<Result<Task, Error>>;
 
 fn last_reply_ts(state: &State, ts: &str) -> Option<String> {
@@ -86,7 +92,7 @@ impl Handle {
         &self,
         prepare: impl FnOnce() -> Result<SubmitPayload, Error> + Send + 'static,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.enqueue_write(Box::new(prepare), None, false, None)
+        self.enqueue_write(Box::new(prepare), None, false, None, None)
     }
 
     pub(crate) fn submit_prepared(
@@ -108,7 +114,13 @@ impl Handle {
         {
             return Err(Error::Image);
         }
-        self.enqueue_write(Box::new(move || Ok(payload)), Some(cancelled), false, http)
+        self.enqueue_write(
+            Box::new(move || Ok(payload)),
+            Some(cancelled),
+            false,
+            http,
+            None,
+        )
     }
 
     pub(crate) fn reply(
@@ -125,6 +137,27 @@ impl Handle {
             None,
             true,
             None,
+            None,
+        )
+    }
+
+    pub(crate) fn send_to(
+        &self,
+        target: Target,
+        text: String,
+        receipt: Option<Arc<OnceLock<Receipt>>>,
+    ) -> Result<Receiver<Result<Task, Error>>, Error> {
+        let followup = matches!(target, Target::Existing(_));
+        self.enqueue_write(
+            Box::new(move || {
+                let mut payload = SubmitPayload::plain(Origin::Dictation, text, Vec::new(), None);
+                payload.destination = target.destination();
+                Ok(payload)
+            }),
+            None,
+            followup,
+            None,
+            receipt,
         )
     }
 
@@ -134,6 +167,7 @@ impl Handle {
         cancelled: Option<Arc<AtomicBool>>,
         followup: bool,
         http: Option<Arc<OnceLock<Duration>>>,
+        receipt: Option<Arc<OnceLock<Receipt>>>,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
         check_account(&self.shared)?;
         let (answer, wait) = mpsc::channel();
@@ -146,6 +180,7 @@ impl Handle {
                 cancelled,
                 followup,
                 answer,
+                receipt,
                 http,
                 enqueued_at: Instant::now(),
             })
@@ -159,6 +194,7 @@ struct Write {
     cancelled: Option<Arc<AtomicBool>>,
     followup: bool,
     answer: Answer,
+    receipt: Option<Arc<OnceLock<Receipt>>>,
     http: Option<Arc<OnceLock<Duration>>>,
     enqueued_at: Instant,
 }
@@ -197,6 +233,7 @@ pub(super) fn start(
                     cancelled,
                     followup,
                     answer,
+                    receipt,
                     http,
                     enqueued_at,
                 } = write;
@@ -223,7 +260,15 @@ pub(super) fn start(
                     });
                 let refresh_detail =
                     result.as_ref().is_ok_and(|sent| sent.reply) || followup || shared.tasks_mode;
-                let result = result.map(|sent| sent.task);
+                let result = result.map(|sent| {
+                    if let Some(receipt) = receipt {
+                        let _ = receipt.set(Receipt {
+                            seq: sent.message_seq,
+                            ts: sent.message_ts,
+                        });
+                    }
+                    sent.task
+                });
                 if let Err(error) = result
                     && !should_stop(&shared)
                     && error != Error::Auth(AuthError::Cancelled)
@@ -243,6 +288,7 @@ pub(super) fn start(
 struct Sent {
     task: Task,
     message_ts: Option<String>,
+    message_seq: Option<u64>,
     payload_bytes: u64,
     reply: bool,
 }
@@ -275,7 +321,9 @@ fn dispatch(
             } = &mut *state;
             recent_threads.match_thread(key, tasks, Instant::now())
         }
-        SubmitDestination::Primary | SubmitDestination::Recent(None) => None,
+        SubmitDestination::NewDraft(_)
+        | SubmitDestination::Primary
+        | SubmitDestination::Recent(None) => None,
     };
     let mut prev_reply_ts = target.as_ref().and_then(|ts| {
         let previous = last_reply_ts(&shared.state.lock().unwrap(), ts);
@@ -296,9 +344,21 @@ fn dispatch(
     };
     let create = || {
         check_account(shared)?;
-        let created = match idempotency_key.as_deref() {
-            Some(key) => client.create_keyed(origin, &text, &files, key),
-            None => client.create(origin, &text, &files),
+        let created = if let SubmitDestination::NewDraft(id) = &destination {
+            if !shared.state.lock().unwrap().threads_capable {
+                return Err(Error::Unavailable);
+            }
+            client.create_thread(
+                origin,
+                &text,
+                &files,
+                idempotency_key.as_deref().unwrap_or(id),
+            )
+        } else {
+            match idempotency_key.as_deref() {
+                Some(key) => client.create_keyed(origin, &text, &files, key),
+                None => client.create(origin, &text, &files),
+            }
         };
         record_http();
         let created = created?;
@@ -309,6 +369,7 @@ fn dispatch(
             .or_else(|| (!client.tasks_mode).then(|| created.task.ts.clone()));
         Ok::<_, Error>(Sent {
             task: created.task,
+            message_seq: created.message_seq,
             message_ts,
             payload_bytes: created.payload_bytes,
             reply: false,
@@ -316,14 +377,21 @@ fn dispatch(
     };
     let sent = if let Some(ts) = target {
         check_account(shared)?;
+        let include_origin = shared
+            .state
+            .lock()
+            .unwrap()
+            .threads_capable
+            .then_some(origin);
         let response = match idempotency_key.as_deref() {
-            Some(key) => client.reply_keyed(&ts, &text, &files, key),
+            Some(key) => client.reply_keyed(&ts, &text, &files, key, include_origin),
             None => client.reply(&ts, &text, &files),
         };
         record_http();
         match response {
             Ok(reply) => Sent {
                 task: reply.task,
+                message_seq: reply.message_seq,
                 message_ts: Some(reply.message_ts),
                 payload_bytes: reply.payload_bytes,
                 reply: true,
@@ -383,6 +451,9 @@ fn dispatch(
         }
     }
     shared.update(|state| {
+        if let SubmitDestination::NewDraft(id) = &destination {
+            state.promote(id, &task.ts);
+        }
         if let SubmitDestination::Recent(Some(key)) = destination {
             state
                 .recent_threads

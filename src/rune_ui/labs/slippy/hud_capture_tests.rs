@@ -599,6 +599,7 @@ fn the_snapshot_can_replace_the_bubble_before_the_worker_finishes() {
         hud.snapshot.visual_writes += 1;
         let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
         detail.messages.push(slippy::Message {
+            seq: None,
             ts: "1800000003.000000".into(),
             role: slippy::Role::User,
             text: "Submitted walkthrough".into(),
@@ -736,6 +737,7 @@ fn a_visual_note_echoed_with_its_context_drops_the_optimistic_bubble() {
     rt.update(|hud, _| {
         let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
         detail.messages.push(slippy::Message {
+            seq: None,
             ts: "1800000003.000000".into(),
             role: slippy::Role::User,
             text: "Check this\n\n[Hex · Hold 3.4s · ctx 1]\nInspect the images.".into(),
