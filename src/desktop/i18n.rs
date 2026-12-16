@@ -27,6 +27,7 @@ mod clock;
 mod cohere_v2;
 mod compositor_shortcuts;
 mod confirm_cancel;
+mod conversations;
 mod dictation_menu;
 mod dictation_mic;
 mod failures;
@@ -345,6 +346,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
     let slices: [&'static [(&'static str, [&'static str; 6])]; _] = [
         TRANSLATIONS,
         meetings::TRANSLATIONS,
+        conversations::TRANSLATIONS,
         labs::TRANSLATIONS,
         meeting_audio_source::TRANSLATIONS,
         meeting_menu_bar_timer::TRANSLATIONS,
@@ -731,6 +733,7 @@ mod tests {
         include_str!("../rune_ui/labs/slippy/capture_view.rs"),
         include_str!("../rune_ui/labs/slippy/hud_composer.rs"),
         include_str!("../rune_ui/labs/slippy/pane.rs"),
+        include_str!("../rune_ui/labs/slippy/hud_rail.rs"),
         include_str!("../rune_ui/labs/slippy/dictation_pill.rs"),
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
