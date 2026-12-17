@@ -52,8 +52,7 @@ pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
     if !hud.snapshot.threads_capable
         || (!hud.rail.open
             && hud.snapshot.tasks.iter().filter(|t| !t.archived).count() < 2
-            && !matches!(hud.snapshot.target, Target::Local(_))
-            && !hud.drafts.keys().any(|t| matches!(t, Target::Local(_))))
+            && hud.local_targets().is_empty())
     {
         return None;
     }
@@ -261,23 +260,10 @@ fn directory<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<
     let query = hud.rail.filter.text.trim().to_lowercase();
     let matches = |t: &&Task| t.title.to_lowercase().contains(&query);
     let mut list = col().key("conversation-rows").gap(2.);
-    let mut locals: Vec<_> = hud
-        .drafts
-        .keys()
-        .chain(hud.pending.keys())
-        .chain([&hud.snapshot.target])
-        .filter_map(|t| {
-            if let Target::Local(id) = t {
-                Some(id)
-            } else {
-                None
-            }
-        })
-        .collect();
-    locals.sort();
-    locals.dedup();
-    for id in locals {
-        let target = Target::Local(id.clone());
+    for target in hud.local_targets() {
+        let Target::Local(ref id) = target else {
+            continue;
+        };
         let title = hud
             .drafts
             .get(&target)
