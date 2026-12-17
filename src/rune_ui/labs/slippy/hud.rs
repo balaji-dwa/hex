@@ -43,8 +43,8 @@ fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
 #[path = "hud_input.rs"]
 mod input;
 pub(crate) use input::{
-    interrupt, is_active, observe_pointer, observing_pointer, revoke, shortcut_flags, tap_event,
-    tick,
+    close_if_open, interrupt, is_active, observe_command_held, observe_pointer, observing_pointer,
+    revoke, shortcut_flags, tap_event, tick,
 };
 #[path = "hud_capture.rs"]
 mod capture;
@@ -122,12 +122,14 @@ pub(in crate::rune_ui) struct SlippyHud {
     at_bottom: bool,
     pub(super) chat_hovered: bool,
     pub(super) close_focused: bool,
+    pub(super) cmd_held: bool,
     pub(super) snapshot: Snapshot,
 
     pub(super) decoded: HashMap<FileKey, Image>,
     pub(super) insets: ScreenInsets,
     pub(super) size: resize::PanelSize,
     display_id: Option<u32>,
+    session_locals: Vec<String>,
     drafts: HashMap<Target, TextEdit>,
     pending: HashMap<Target, Submission>,
     errors: HashMap<Target, Error>,
@@ -178,6 +180,15 @@ impl SlippyHud {
         true
     }
 
+    pub(super) fn set_cmd_held(&mut self, held: bool) -> bool {
+        let next = held && self.mode == HudMode::Interactive;
+        if self.cmd_held == next {
+            return false;
+        }
+        self.cmd_held = next;
+        true
+    }
+
     fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
         if self.mode == mode {
             return false;
@@ -188,6 +199,12 @@ impl SlippyHud {
             self.rail.collapse();
         }
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
+        if !self.fixture {
+            input::set_interactive_open(mode == HudMode::Interactive);
+            self.cmd_held = mode == HudMode::Interactive && input::command_held();
+        } else if mode != HudMode::Interactive {
+            self.cmd_held = false;
+        }
         if overlay.is_some() {
             slippy::set_hud_open(mode != HudMode::Hidden);
             hud_insets::set_watching(mode != HudMode::Hidden);
@@ -252,15 +269,20 @@ impl SlippyHud {
         }
         if !focused && (self.capture.phase.live() || self.capture.sending_inline()) {
             self.had_keys = false;
+            self.cmd_held = false;
             self.blur_draft();
             tx.blur();
             return;
         }
         if focused {
             self.had_keys = true;
+            if !self.fixture {
+                self.cmd_held = input::command_held();
+            }
             self.read_after_render();
             tx.focus(COMPOSER, false);
         } else if self.had_keys {
+            self.cmd_held = false;
             self.close(tx);
         }
     }
@@ -312,6 +334,11 @@ impl SlippyHud {
         if snapshot.version != self.snapshot.version {
             let target = self.snapshot.target.clone();
             self.snapshot = snapshot;
+            if let Target::Local(id) = &target
+                && !matches!(self.snapshot.target, Target::Local(_))
+            {
+                self.session_locals.retain(|existing| existing != id);
+            }
             if self.mode == HudMode::Interactive && self.snapshot.target != target {
                 tx.focus(COMPOSER, false);
             }
@@ -367,10 +394,11 @@ impl SlippyHud {
     }
 
     fn promote_draft(&mut self, target: &Target, ts: &str) {
-        if matches!(target, Target::Local(_))
-            && let Some(draft) = self.drafts.remove(target)
-        {
-            self.drafts.entry(Target::server(ts)).or_insert(draft);
+        if let Target::Local(id) = target {
+            self.session_locals.retain(|existing| existing != id);
+            if let Some(draft) = self.drafts.remove(target) {
+                self.drafts.entry(Target::server(ts)).or_insert(draft);
+            }
         }
     }
 

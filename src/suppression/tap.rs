@@ -685,6 +685,9 @@ pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
     let fn_down = flags & FUNCTION_KEY_MASK != 0;
     let shift_down = flags & SHIFT_KEY_MASK != 0;
     let other_mods = flags & (CONTROL_KEY_MASK | COMMAND_KEY_MASK) != 0;
+    let cmd_only = (flags & COMMAND_KEY_MASK != 0)
+        && (flags & (CONTROL_KEY_MASK | OPTION_KEY_MASK | SHIFT_KEY_MASK | FUNCTION_KEY_MASK) == 0);
+    hud::observe_command_held(cmd_only);
     let event = if event_type == EVENT_FLAGS_CHANGED {
         TapEvent::Flags {
             at,

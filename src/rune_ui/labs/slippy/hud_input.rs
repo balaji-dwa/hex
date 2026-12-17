@@ -43,6 +43,7 @@ pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
 
 pub(crate) fn interrupt() {
     BUTTONS.store(0, Release);
+    COMMAND_HELD.store(false, Release);
     if let Some(action) = gesture(HudGestureMachine::interrupt) {
         present_gesture(action);
     }
@@ -52,6 +53,8 @@ pub(crate) fn interrupt() {
 /// Discard everything tied to the previous account or lab session.
 pub(crate) fn revoke() {
     listen(None);
+    COMMAND_HELD.store(false, Release);
+    INTERACTIVE_OPEN.store(false, Release);
     gesture(|machine| *machine = HudGestureMachine::default());
     hud_insets::set_watching(false);
     if let Some(overlay) = OVERLAY.get() {
@@ -161,9 +164,46 @@ pub(super) fn arm(machine: &HudGestureMachine) {
 static INKING: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD: AtomicBool = AtomicBool::new(false);
+static COMMAND_HELD: AtomicBool = AtomicBool::new(false);
+static INTERACTIVE_OPEN: AtomicBool = AtomicBool::new(false);
 static BUTTONS: AtomicU64 = AtomicU64::new(0);
 static PRESSES: AtomicU64 = AtomicU64::new(0);
 static SAMPLES: Mutex<VecDeque<TimedInput>> = Mutex::new(VecDeque::new());
+
+pub(super) fn command_held() -> bool {
+    COMMAND_HELD.load(Acquire)
+}
+
+pub(super) fn set_interactive_open(open: bool) {
+    INTERACTIVE_OPEN.store(open, Release);
+}
+
+pub(crate) fn observe_command_held(held: bool) {
+    if COMMAND_HELD.swap(held, AcqRel) != held && INTERACTIVE_OPEN.load(Acquire) {
+        if let Some(overlay) = OVERLAY.get() {
+            overlay.update_if(move |hud, _| hud.set_cmd_held(held));
+        }
+        crate::macos_rune::wake_pump();
+    }
+}
+
+pub(crate) fn close_if_open() -> bool {
+    if !INTERACTIVE_OPEN.load(Acquire) {
+        return false;
+    }
+    let Some(overlay) = OVERLAY.get() else {
+        return false;
+    };
+    overlay.update_if(|hud, tx| {
+        if hud.mode != HudMode::Interactive {
+            return false;
+        }
+        hud.close(tx);
+        true
+    });
+    crate::macos_rune::wake_pump();
+    true
+}
 
 pub(super) fn buttons() -> ButtonLedger {
     let bits = BUTTONS.load(Acquire);

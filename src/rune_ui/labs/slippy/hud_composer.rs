@@ -21,6 +21,7 @@ pub(in crate::rune_ui::labs::slippy) fn round_send<S: 'static>(
     key: &str,
     label: &str,
     enabled: bool,
+    shortcut: Option<&'static str>,
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let (fill, fg) = if enabled {
@@ -28,15 +29,24 @@ pub(in crate::rune_ui::labs::slippy) fn round_send<S: 'static>(
     } else {
         (p.text().alpha(if dark { 0.08 } else { 0.06 }), p.faint())
     };
-    let button = el()
+    let mut button = el()
         .key(key)
         .role("button")
         .label(label)
-        .size(ROUND, ROUND)
+        .h(ROUND)
+        .min_w(ROUND)
         .radius(ROUND / 2.0)
         .center()
-        .fill(fill)
-        .child(rune::icon(&ARROW_UP, 14.0).color(fg).a11y_hidden());
+        .fill(fill);
+    button = if let Some(keys) = shortcut.filter(|_| enabled) {
+        button
+            .px(6.0)
+            .child(text(keys).font(p.tabular(p.meta())).color(fg).a11y_hidden())
+    } else {
+        button
+            .w(ROUND)
+            .child(rune::icon(&ARROW_UP, 14.0).color(fg).a11y_hidden())
+    };
     if enabled {
         button
             .hover(slate_hover())
@@ -52,38 +62,74 @@ pub(in crate::rune_ui::labs::slippy) fn round_cancel<S: 'static>(
     dark: bool,
     key: &str,
     label: &str,
+    shortcut: Option<&'static str>,
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
+    let button = el()
+        .key(key)
         .role("button")
         .label(label)
-        .size(ROUND, ROUND)
+        .h(ROUND)
+        .min_w(ROUND)
         .radius(ROUND / 2.0)
         .center()
         .hover(p.text().alpha(if dark { 0.10 } else { 0.07 }))
         .cursor(rune::Cursor::Pointer)
-        .on_press(press)
-        .child(
+        .on_press(press);
+    if let Some(keys) = shortcut {
+        button
+            .px(6.0)
+            .fill(p.text().alpha(0.08))
+            .border(p.hair, p.text().alpha(0.16))
+            .child(
+                text(keys)
+                    .font(p.tabular(p.meta()))
+                    .color(p.text())
+                    .a11y_hidden(),
+            )
+    } else {
+        button.w(ROUND).child(
             rune::icon(&CLOSE_SMALL, 16.0)
                 .color(p.muted())
                 .a11y_hidden(),
         )
+    }
 }
 
 /// Starts another walkthrough once the last one is discarded or sent.
-fn round_record<S: 'static>(p: Paint, dark: bool, enabled: bool, state: HudState<S>) -> El {
-    let button = el()
+fn round_record<S: 'static>(
+    p: Paint,
+    dark: bool,
+    enabled: bool,
+    shortcut: Option<&'static str>,
+    state: HudState<S>,
+) -> El {
+    let mut button = el()
         .key("capture-record")
         .role("button")
         .label(tr("Record screen"))
-        .size(ROUND, ROUND)
+        .h(ROUND)
+        .min_w(ROUND)
         .radius(ROUND / 2.0)
-        .center()
-        .child(
+        .center();
+    button = if let Some(keys) = shortcut.filter(|_| enabled) {
+        button
+            .px(6.0)
+            .fill(p.text().alpha(0.08))
+            .border(p.hair, p.text().alpha(0.16))
+            .child(
+                text(keys)
+                    .font(p.tabular(p.meta()))
+                    .color(p.text())
+                    .a11y_hidden(),
+            )
+    } else {
+        button.w(ROUND).child(
             rune::icon(&crate::rune_ui::icons::MIC, 15.0)
                 .color(if enabled { p.muted() } else { p.faint() })
                 .a11y_hidden(),
-        );
+        )
+    };
     if enabled {
         button
             .hover(p.text().alpha(if dark { 0.10 } else { 0.07 }))
@@ -133,12 +179,14 @@ pub(super) fn composer_tray<S: 'static>(
     } else {
         tr("Send to Slippy")
     };
+    let show_keys = hud.cmd_held && hud.mode == HudMode::Interactive;
     let send = round_send(
         p,
         dark,
         "slippy-hud-send",
         send_label,
         hud.can_send(),
+        show_keys.then_some("⌘↵"),
         move |model: &mut S, tx: &mut Tx| state(model).send(tx),
     );
     let (box_fill, box_border) = frost(p, dark, 0.72);
@@ -159,7 +207,7 @@ pub(super) fn composer_tray<S: 'static>(
         .child(input)
         .children(
             hud.can_record()
-                .then(|| round_record(p, dark, !hud.sending(), state)),
+                .then(|| round_record(p, dark, !hud.sending(), show_keys.then_some("⌘D"), state)),
         )
         .child(send);
 

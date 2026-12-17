@@ -377,27 +377,52 @@ fn drag_handle<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudStat
 /// elements from input and the accessibility tree, so at rest it stays at an
 /// invisible `CLOSE_REST_OPACITY` to remain reachable by Tab and VoiceOver.
 fn hover_close<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
-    row()
+    let show_key = hud.cmd_held && hud.mode == HudMode::Interactive;
+    let button = if show_key {
+        row()
+            .key("close")
+            .role("button")
+            .label(tr("Close"))
+            .h(CAPSULE.close)
+            .min_w(CAPSULE.close)
+            .px(6.0)
+            .center()
+            .radius(CAPSULE.close / 2.0)
+            .cursor(rune::Cursor::Pointer)
+            .hover(p.k.c.hover)
+            .on_press(move |model: &mut S, tx: &mut Tx| state(model).close(tx))
+            .child(
+                text("⌘W")
+                    .font(p.tabular(p.meta()))
+                    .color(p.text())
+                    .a11y_hidden(),
+            )
+    } else {
+        action_icon(p, "close", &CLOSE_SMALL, tr("Close"), move |model, tx| {
+            state(model).close(tx)
+        })
+    };
+    let mut chip = row()
         .key("close-chip")
         .pin(None, Some(CLOSE_INSET), Some(CLOSE_INSET), None)
-        .size(CAPSULE.close, CAPSULE.close)
+        .h(CAPSULE.close)
+        .min_w(CAPSULE.close)
         .center()
         .radius(CAPSULE.close / 2.0)
         .fill(p.k.c.bg_base.alpha(0.82))
         .border(p.hair, chip_border(p, dark))
-        .opacity(if hud.chat_hovered || hud.close_focused {
+        .opacity(if show_key || hud.chat_hovered || hud.close_focused {
             1.0
         } else {
             CLOSE_REST_OPACITY
         })
-        .on_focus_within_change(move |model: &mut S, inside, _| state(model).close_focused = inside)
-        .child(action_icon(
-            p,
-            "close",
-            &CLOSE_SMALL,
-            tr("Close"),
-            move |model, tx| state(model).close(tx),
-        ))
+        .on_focus_within_change(move |model: &mut S, inside, _| {
+            state(model).close_focused = inside
+        });
+    if !show_key {
+        chip = chip.w(CAPSULE.close);
+    }
+    chip.child(button)
 }
 
 fn messages_column(

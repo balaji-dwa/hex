@@ -1384,6 +1384,9 @@ objc2::define_class!(
 
         #[unsafe(method(closeWindow:))]
         fn close_window(&self, _sender: Option<&AnyObject>) {
+            if crate::rune_ui::labs::slippy::hud::close_if_open() {
+                return;
+            }
             with_window(|window| window.close());
         }
 
