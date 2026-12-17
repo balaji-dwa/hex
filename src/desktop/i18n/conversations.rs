@@ -58,17 +58,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
             "Архівовані",
         ],
     ),
-    (
-        "Restore",
-        [
-            "Przywróć",
-            "恢复",
-            "復元",
-            "Wiederherstellen",
-            "Restaurar",
-            "Відновити",
-        ],
-    ),
 ];
 pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Conversations", "Conversations"),
@@ -77,7 +66,6 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Draft", "Brouillon"),
     ("Archive", "Archiver"),
     ("Archived", "Archivées"),
-    ("Restore", "Restaurer"),
 ];
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Conversations", "Conversas"),
@@ -86,7 +74,6 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Draft", "Rascunho"),
     ("Archive", "Arquivar"),
     ("Archived", "Arquivadas"),
-    ("Restore", "Restaurar"),
 ];
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Conversations", "Беседы"),
@@ -95,7 +82,6 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Draft", "Черновик"),
     ("Archive", "Архивировать"),
     ("Archived", "В архиве"),
-    ("Restore", "Восстановить"),
 ];
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Conversations", "Beszélgetések"),
@@ -104,7 +90,6 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Draft", "Piszkozat"),
     ("Archive", "Archiválás"),
     ("Archived", "Archivált"),
-    ("Restore", "Visszaállítás"),
 ];
 pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Conversations", "Sohbetler"),
@@ -113,5 +98,4 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Draft", "Taslak"),
     ("Archive", "Arşivle"),
     ("Archived", "Arşivlenenler"),
-    ("Restore", "Geri yükle"),
 ];
