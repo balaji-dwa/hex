@@ -88,3 +88,29 @@ pub(super) fn leave_hidden_pane(ui: &mut Ui) -> bool {
     ui.open = None;
     true
 }
+
+pub(super) fn fullscreen_override(ui: &Ui, p: super::controls::Paint) -> Option<rune::El> {
+    #[cfg(target_os = "macos")]
+    if ui.pane == Pane::SkydiveLab && !ui.labs_open && ui.skydive_lab.is_fullscreen() {
+        return Some(super::skydive_lab::fullscreen_view(ui, p));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (ui, p);
+    None
+}
+
+pub(super) fn pane_view_switch(ui: &Ui, p: super::controls::Paint) -> Option<rune::El> {
+    if ui.labs_open {
+        return Some(super::labs::tabs(ui, p));
+    }
+    match ui.pane {
+        Pane::Meetings => super::meetings::view_switch(ui, p),
+        #[cfg(target_os = "macos")]
+        Pane::SkydiveLab => Some(super::skydive_lab::mode_switch(ui, p)),
+        #[cfg(hex_capture)]
+        Pane::Annotate => super::scrawl::view_switch(ui, p),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Pane::Screenshots => super::scrawl::view_switch(ui, p),
+        _ => None,
+    }
+}

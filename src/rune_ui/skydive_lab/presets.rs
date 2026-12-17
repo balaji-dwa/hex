@@ -2,12 +2,13 @@
 
 use crate::slippy::skydive_lab::WorkflowOption;
 
+#[allow(dead_code)]
 pub(super) const DEFAULT_RUN_MAX_STEPS: u32 = 15;
 
 pub(super) const MODES: [(&str, &str); 3] = [
-    ("sim", "Sim"),
     ("browser", "Browser"),
     ("macos-watch", "Mac Watch"),
+    ("sim", "Sim"),
 ];
 
 pub(super) const STRATEGIES: [(&str, &str); 5] = [
@@ -253,6 +254,7 @@ pub(super) fn workflow_title(
         .unwrap_or_else(|| SIM_SCENARIOS[0].1.to_owned())
 }
 
+#[allow(dead_code)]
 pub(super) fn workflow_field_label(mode: &str) -> &'static str {
     match normalize_mode(mode) {
         "browser" => "Workflow",

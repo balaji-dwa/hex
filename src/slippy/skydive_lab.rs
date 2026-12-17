@@ -120,6 +120,7 @@ pub struct SimElement {
     pub enabled: Option<bool>,
 }
 
+#[allow(dead_code)]
 impl SimElement {
     pub fn display_label(&self) -> &str {
         if !self.label.is_empty() {
@@ -675,6 +676,7 @@ impl Client {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) enum Command {
     Refresh,

@@ -1519,6 +1519,9 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
+    if let Some(full) = window_lifecycle::fullscreen_override(ui, p) {
+        return full;
+    }
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
@@ -1589,18 +1592,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
                     ui.pane.header_title(ui)
                 },
                 // A pane's views switch beside its title, in every pane.
-                if ui.labs_open {
-                    Some(labs::tabs(ui, p))
-                } else {
-                    match ui.pane {
-                        Pane::Meetings => meetings::view_switch(ui, p),
-                        #[cfg(hex_capture)]
-                        Pane::Annotate => scrawl::view_switch(ui, p),
-                        #[cfg(all(target_os = "macos", hex_capture))]
-                        Pane::Screenshots => scrawl::view_switch(ui, p),
-                        _ => None,
-                    }
-                },
+                window_lifecycle::pane_view_switch(ui, p),
                 actions,
             ))
             .children((!p.rows_v2).then(|| pane_header_rule(p)));

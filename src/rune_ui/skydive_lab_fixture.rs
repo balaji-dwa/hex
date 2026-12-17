@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use crate::slippy::skydive_lab::OverlayBox;
 use crate::slippy::skydive_lab::{
-    ActionTraceItem, CursorPoint, ElementBounds, OverlayBox, PendingConfirm, SimElement,
-    SkydiveLabSnapshot, StepTimings, WorkflowOption,
+    ActionTraceItem, CursorPoint, ElementBounds, PendingConfirm, SimElement, SkydiveLabSnapshot,
+    StepTimings, WorkflowOption,
 };
 
 pub(super) fn fixture_snapshot() -> SkydiveLabSnapshot {
@@ -245,6 +247,7 @@ fn synthetic_desktop_rgba(width: u32, height: u32) -> Vec<u8> {
     pixels
 }
 
+#[cfg(test)]
 pub(super) fn overlay_matches(
     element_box: OverlayBox,
     overlay: OverlayBox,
