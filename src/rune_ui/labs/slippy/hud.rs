@@ -43,8 +43,8 @@ fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
 #[path = "hud_input.rs"]
 mod input;
 pub(crate) use input::{
-    interrupt, is_active, observe_pointer, observing_pointer, revoke, shortcut_flags, tap_event,
-    tick,
+    interrupt, is_active, observe_command_held, observe_pointer, observing_pointer, revoke,
+    shortcut_flags, tap_event, tick,
 };
 #[path = "hud_capture.rs"]
 mod capture;
@@ -122,6 +122,7 @@ pub(in crate::rune_ui) struct SlippyHud {
     at_bottom: bool,
     pub(super) chat_hovered: bool,
     pub(super) close_focused: bool,
+    pub(super) cmd_held: bool,
     pub(super) snapshot: Snapshot,
 
     pub(super) decoded: HashMap<FileKey, Image>,
@@ -179,6 +180,15 @@ impl SlippyHud {
         true
     }
 
+    pub(super) fn set_cmd_held(&mut self, held: bool) -> bool {
+        let next = held && self.mode == HudMode::Interactive;
+        if self.cmd_held == next {
+            return false;
+        }
+        self.cmd_held = next;
+        true
+    }
+
     fn present(&mut self, mode: HudMode, tx: &mut Tx) -> bool {
         if self.mode == mode {
             return false;
@@ -189,6 +199,12 @@ impl SlippyHud {
             self.rail.collapse();
         }
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
+        if !self.fixture {
+            input::set_interactive_open(mode == HudMode::Interactive);
+            self.cmd_held = mode == HudMode::Interactive && input::command_held();
+        } else if mode != HudMode::Interactive {
+            self.cmd_held = false;
+        }
         if overlay.is_some() {
             slippy::set_hud_open(mode != HudMode::Hidden);
             hud_insets::set_watching(mode != HudMode::Hidden);
@@ -253,15 +269,20 @@ impl SlippyHud {
         }
         if !focused && (self.capture.phase.live() || self.capture.sending_inline()) {
             self.had_keys = false;
+            self.cmd_held = false;
             self.blur_draft();
             tx.blur();
             return;
         }
         if focused {
             self.had_keys = true;
+            if !self.fixture {
+                self.cmd_held = input::command_held();
+            }
             self.read_after_render();
             tx.focus(COMPOSER, false);
         } else if self.had_keys {
+            self.cmd_held = false;
             self.close(tx);
         }
     }

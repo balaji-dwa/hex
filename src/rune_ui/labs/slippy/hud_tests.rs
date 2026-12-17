@@ -852,3 +852,59 @@ fn empty_new_conversation_survives_cycling_in_session_and_drops_on_close() {
     assert_eq!(rt.state.snapshot.target, draft_target);
     assert_eq!(rt.state.local_targets(), vec![draft_target]);
 }
+
+#[test]
+fn holding_command_reveals_shortcuts_only_when_interactive_and_new_chords_work() {
+    let mut hud = fixture(false);
+    hud.snapshot.threads_capable = true;
+    hud.fixture_capture = true;
+    hud.snapshot.tasks.truncate(1);
+    let mut rt = single(hud);
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+
+    // Single-thread user hides the header pill at rest, and reveals it while holding Command.
+    assert!(rt.find("conversation-toggle").is_none());
+    rt.update(|h, _| {
+        assert!(h.set_cmd_held(true));
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-toggle").is_some());
+    assert!(rt.find("close").is_some());
+    assert!(rt.find("capture-record").is_some());
+
+    // Cmd+D starts a live walkthrough; Cmd+. cancels it; Cmd+D + Cmd+Enter sends it.
+    press(&mut rt, Key::Command('d'), cmd);
+    assert!(rt.state.capture.phase.live());
+    press(&mut rt, Key::Command('.'), cmd);
+    assert!(!rt.state.capture.phase.live());
+
+    press(&mut rt, Key::Command('d'), cmd);
+    assert!(rt.state.capture.phase.live());
+    press(&mut rt, Key::Enter, cmd);
+    assert!(!rt.state.capture.phase.live());
+    assert_eq!(
+        rt.state.capture.job,
+        crate::rune_ui::labs::slippy::hud_gesture::SettledJob::InFlight
+    );
+
+    // Releasing Command hides the single-thread header pill again.
+    rt.update(|h, _| {
+        assert!(h.set_cmd_held(false));
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-toggle").is_none());
+
+    // Cmd+W closes the HUD and clears cmd_held; set_cmd_held is ignored while hidden.
+    rt.update(|h, _| {
+        h.set_cmd_held(true);
+    });
+    press(&mut rt, Key::Command('w'), cmd);
+    assert_eq!(rt.state.mode, HudMode::Hidden);
+    assert!(!rt.state.cmd_held);
+    rt.update(|h, _| {
+        assert!(!h.set_cmd_held(true));
+    });
+}

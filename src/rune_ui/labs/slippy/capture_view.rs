@@ -262,7 +262,13 @@ fn live_note(p: Paint, c: &Capture) -> Option<El> {
 /// started from the chat: dot, clock, meter and note, then the controls. A
 /// Hold cancels on press, with Esc beside it; a walkthrough sends with ↑ and
 /// cancels with ✕.
-fn recording<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) -> El {
+fn recording<S: 'static>(
+    p: Paint,
+    dark: bool,
+    c: &Capture,
+    show_keys: bool,
+    state: HudState<S>,
+) -> El {
     let status = bar()
         .child(dot())
         .child(clock(p, c))
@@ -279,6 +285,7 @@ fn recording<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) 
         "capture-send",
         tr("Send to Slippy"),
         c.phase != InputPhase::Unlocking,
+        show_keys.then_some("⌘↵"),
         move |model: &mut S, tx: &mut Tx| state(model).control(Control::Send, tx),
     );
     let cancel = round_cancel(
@@ -286,6 +293,7 @@ fn recording<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) 
         dark,
         "capture-cancel",
         tr("Cancel capture"),
+        show_keys.then_some("⌘."),
         move |model: &mut S, tx: &mut Tx| state(model).control(Control::Cancel, tx),
     );
     status.child(row().gap(6.).center_y().child(send).child(cancel))
@@ -387,8 +395,9 @@ fn stopped<S: 'static>(p: Paint, dark: bool, c: &Capture, state: HudState<S>) ->
 /// keeps the pen off it.
 pub(super) fn panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
     let c = &hud.capture;
+    let show_keys = hud.cmd_held && hud.mode == super::hud_gesture::HudMode::Interactive;
     let (key, body) = if c.phase.live() {
-        ("recording", recording(p, dark, c, state))
+        ("recording", recording(p, dark, c, show_keys, state))
     } else {
         ("capture-panel", stopped(p, dark, c, state))
     };

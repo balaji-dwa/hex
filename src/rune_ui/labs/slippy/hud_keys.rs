@@ -242,11 +242,41 @@ impl SlippyHud {
             }
             return true;
         }
-        if !self.snapshot.threads_capable {
-            return false;
-        }
         let mods = event.mods;
         if mods.ctrl || mods.alt || mods.shift {
+            return false;
+        }
+        if mods.cmd {
+            if event.is_command('w') {
+                if !tx.key_repeat() {
+                    self.close(tx);
+                }
+                return true;
+            }
+            if event.is_command('d') && self.can_record() && !self.sending() {
+                if !tx.key_repeat() {
+                    self.control(Control::Record, tx);
+                }
+                return true;
+            }
+            if event.is_command('.') && self.capture.phase.live() {
+                if !tx.key_repeat() {
+                    self.control(Control::Cancel, tx);
+                }
+                return true;
+            }
+            if event.key == Key::Enter {
+                if !tx.key_repeat() {
+                    if self.capture.phase.live() && self.capture.phase != InputPhase::Unlocking {
+                        self.control(Control::Send, tx);
+                    } else if self.can_send() {
+                        self.send(tx);
+                    }
+                }
+                return true;
+            }
+        }
+        if !self.snapshot.threads_capable {
             return false;
         }
         if event.key == Key::Enter && !mods.cmd {

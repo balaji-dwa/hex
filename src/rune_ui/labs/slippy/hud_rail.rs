@@ -19,6 +19,29 @@ use rune_theme_opencode::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, PLUS_SMALL, SIDEBA
 const WIDTH: f32 = 222.;
 const GAP: f32 = 8.;
 
+fn key_badge(p: Paint, label: &str) -> El {
+    row()
+        .h(18.0)
+        .px(5.0)
+        .center()
+        .radius(p.k.radius.sm)
+        .fill(p.text().alpha(0.08))
+        .border(p.hair, p.text().alpha(0.16))
+        .a11y_hidden()
+        .child(text(label).font(p.tabular(p.meta())).color(p.text()))
+}
+
+fn inline_key(p: Paint, label: &str) -> El {
+    row()
+        .px(4.0)
+        .center()
+        .radius(p.k.radius.sm)
+        .fill(p.text().alpha(0.08))
+        .border(p.hair, p.text().alpha(0.14))
+        .a11y_hidden()
+        .child(text(label).font(p.tabular(p.meta())).color(p.text()))
+}
+
 pub(in crate::rune_ui::labs::slippy) fn visible(hud: &SlippyHud) -> bool {
     hud.snapshot.threads_capable
         && hud.rail.open
@@ -49,8 +72,10 @@ pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
     dark: bool,
     state: HudState<S>,
 ) -> Option<El> {
+    let show_keys = hud.cmd_held && hud.mode == HudMode::Interactive;
     if !hud.snapshot.threads_capable
-        || (!hud.rail.open
+        || (!show_keys
+            && !hud.rail.open
             && hud.snapshot.tasks.iter().filter(|t| !t.archived).count() < 2
             && hud.local_targets().is_empty())
     {
@@ -83,7 +108,11 @@ pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
         .label(format!("{} · {title}", tr("Conversations")))
         .cursor(Cursor::Pointer)
         .on_press(move |m: &mut S, tx: &mut Tx| state(m).toggle_rail(tx))
-        .child(icon(&SIDEBAR, 14.).color(p.muted()).a11y_hidden())
+        .child(if show_keys {
+            key_badge(p, "⌘K")
+        } else {
+            icon(&SIDEBAR, 14.).color(p.muted()).a11y_hidden()
+        })
         .children(hud.selected().and_then(|t| dot(hud, t, p, dark)))
         .child(
             text(title)
@@ -121,6 +150,26 @@ pub(in crate::rune_ui::labs::slippy) fn attach<S: 'static>(
     } else {
         -WIDTH - GAP
     };
+    let show_keys = hud.cmd_held && hud.mode == HudMode::Interactive;
+    let new_button = row()
+        .key("conversation-new")
+        .role("button")
+        .label(tr("New conversation"))
+        .cursor(Cursor::Pointer)
+        .h(24.)
+        .px(4.)
+        .gap(4.)
+        .center_y()
+        .radius(p.k.radius.md)
+        .hover(p.k.c.hover)
+        .on_press(move |m: &mut S, tx: &mut Tx| state(m).new_chat(tx));
+    let new_button = if show_keys {
+        new_button.child(key_badge(p, "⌘N"))
+    } else {
+        new_button
+            .child(icon(&PLUS_SMALL, 12.).color(p.text()).a11y_hidden())
+            .child(text(tr("New")).font(p.description()).color(p.text()))
+    };
     let rail = single_glass(p, dark, "conversation-rail", WIDTH)
         .pin(Some(x), Some(0.), None, Some(0.))
         .transition(
@@ -143,23 +192,7 @@ pub(in crate::rune_ui::labs::slippy) fn attach<S: 'static>(
                         .font(p.strong())
                         .color(p.text()),
                 )
-                .child(
-                    row()
-                        .key("conversation-new")
-                        .role("button")
-                        .label(tr("New conversation"))
-                        .cursor(Cursor::Pointer)
-                        .h(24.)
-                        .px(4.)
-                        .gap(4.)
-                        .center_y()
-                        .radius(p.k.radius.md)
-                        .hover(p.k.c.hover)
-                        .on_press(move |m: &mut S, tx: &mut Tx| state(m).new_chat(tx))
-                        .child(icon(&PLUS_SMALL, 12.).color(p.text()).a11y_hidden())
-                        .child(text(tr("New")).font(p.description()).color(p.text()))
-                        .child(text("⌘N").font(p.meta()).color(p.faint())),
-                ),
+                .child(new_button),
         )
         .child(input(hud, p, state, false))
         .child(directory(hud, p, dark, state))
@@ -279,6 +312,7 @@ fn directory<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<
         } else {
             tr("Draft")
         };
+        let show_keys = hud.cmd_held && hud.mode == HudMode::Interactive;
         let item = col()
             .key(format!("local-{id}"))
             .role("button")
@@ -295,7 +329,11 @@ fn directory<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<
                     .color(p.text())
                     .truncate(),
             )
-            .child(text(subtitle).font(p.meta()).color(p.muted()))
+            .child(if show_keys {
+                row().center_y().child(inline_key(p, "⌘↑↓"))
+            } else {
+                text(subtitle).font(p.meta()).color(p.muted())
+            })
             .on_press(move |m: &mut S, tx: &mut Tx| state(m).choose(target.clone(), tx));
         list = list.child(if active {
             item.fill(p.k.c.layer_02)
@@ -438,6 +476,30 @@ fn thread<S: 'static>(
             .cursor(Cursor::Pointer)
             .on_press(move |m: &mut S, tx: &mut Tx| state(m).rename(rename.clone(), tx));
     }
+    let show_keys = hud.cmd_held && hud.mode == HudMode::Interactive;
+    let footer = if show_keys {
+        let mut keys = row().gap(4.).center_y();
+        if index < 9 {
+            keys = keys.child(inline_key(p, &format!("⌘{}", index + 1)));
+        } else if !selected {
+            keys = keys.child(inline_key(p, "⌘↑↓"));
+        }
+        if selected {
+            keys = keys.child(inline_key(p, "⌘R"));
+            if task.ts != DEFAULT_TS {
+                keys = keys.child(inline_key(p, "⌘⌫"));
+            }
+        }
+        keys
+    } else {
+        row().gap(8.).center_y().child(
+            text(subtitle.clone())
+                .font(p.tabular(p.meta()))
+                .color(p.muted())
+                .shrink()
+                .truncate(),
+        )
+    };
     let mut item = col()
         .key(task_key(&task.ts))
         .label(task.title.clone())
@@ -454,23 +516,7 @@ fn thread<S: 'static>(
                 .child(title)
                 .children(dot(hud, task, p, dark)),
         )
-        .child(
-            row()
-                .gap(8.)
-                .center_y()
-                .children((index < 9).then(|| {
-                    text(format!("⌘{}", index + 1))
-                        .font(p.tabular(p.meta()))
-                        .color(p.faint())
-                }))
-                .child(
-                    text(subtitle)
-                        .font(p.tabular(p.meta()))
-                        .color(p.muted())
-                        .shrink()
-                        .truncate(),
-                ),
-        );
+        .child(footer);
     if selected {
         item = item.role("group").fill(p.k.c.layer_02);
     } else {
