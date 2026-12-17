@@ -131,6 +131,12 @@ impl Runtime for Fake {
             return Err(slippy::Error::Unavailable);
         }
         Ok(Task {
+            change_seq: 0,
+            meta_version: 0,
+            archived: false,
+            attention_seq: None,
+            latest_assistant_seq: None,
+            title_source: None,
             ts: "1700000000.000001".into(),
             origin: slippy::Origin::Annotate,
             title: String::new(),
@@ -236,7 +242,7 @@ fn voiced_boxes_submit_one_ordered_ctx_pack_without_disk() {
     let (session, mut rt) = fixture(true, 2);
     assert!(matches!(
         finish(session, &mut rt, 1000, false),
-        VisualOutcome::Sent
+        VisualOutcome::Sent(_)
     ));
     let [pack] = rt.sent.as_slice() else {
         panic!("expected one submission")
@@ -309,7 +315,7 @@ fn escalation_preserves_audio_and_identity_until_explicit_send() {
     assert!(rt.sent.is_empty());
     assert!(matches!(
         finish(session, &mut rt, 1000, false),
-        VisualOutcome::Sent
+        VisualOutcome::Sent(_)
     ));
     assert!(rt.sent[0].text.contains("Walk"));
 }
@@ -392,7 +398,7 @@ fn retry_reuses_identical_pack_and_expires_with_account_or_timer() {
         }
         let outcome = finish(session, &mut rt, 1000, false);
         if choice == 0 {
-            assert!(matches!(outcome, VisualOutcome::Sent));
+            assert!(matches!(outcome, VisualOutcome::Sent(_)));
             let [a, b] = rt.sent.as_slice() else { panic!() };
             assert_eq!(a.idempotency_key, b.idempotency_key);
             assert_eq!(a.text, b.text);
@@ -547,7 +553,7 @@ impl VisualHandle {
         session.spec.t0 = t(0);
         assert!(matches!(
             finish(session, &mut rt, 1000, false),
-            VisualOutcome::Sent
+            VisualOutcome::Sent(_)
         ));
         rt.sent.pop().unwrap()
     }
@@ -637,7 +643,7 @@ fn first_draw_after_long_idle_keeps_only_the_onset_scene_and_starts_a_full_walk(
     assert_eq!(session.source.calls.load(Ordering::Relaxed), calls + 1);
     assert!(matches!(
         finish(session, &mut rt, 46_000, false),
-        VisualOutcome::Sent
+        VisualOutcome::Sent(_)
     ));
     let text = &rt.sent[0].text;
     assert!(
@@ -845,4 +851,13 @@ fn hud_wakes_once_per_status_change_outside_the_snapshot_lock() {
             Status::Done
         ]
     );
+}
+
+#[test]
+fn capture_dispatch_uses_the_final_destination_and_returns_the_receipt_thread() {
+    let (session, mut rt) = fixture(true, 1);
+    *rt.shared.destination.lock().unwrap() = SubmitDestination::NewDraft("capture".into());
+    let result = finish(session, &mut rt, 1000, false);
+    assert!(matches!(result,VisualOutcome::Sent(ts) if ts=="1700000000.000001"));
+    assert!(matches!(&rt.sent[0].destination,SubmitDestination::NewDraft(id) if id=="capture"));
 }

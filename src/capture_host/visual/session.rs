@@ -509,6 +509,7 @@ impl<F: FrameSource> Session<F> {
             encode_hits: rendered.encode_hits,
             encode_misses: rendered.encode_misses,
         };
+        pack.payload.destination = shared.destination.lock().unwrap().clone();
         dispatch(runtime, shared, pack, metrics)
     }
 }
@@ -601,7 +602,7 @@ fn dispatch(
             return VisualOutcome::Cancelled;
         }
         match answer {
-            Ok(_) => return VisualOutcome::Sent,
+            Ok(task) => return VisualOutcome::Sent(task.ts),
             Err(
                 error @ (slippy::Error::Text
                 | slippy::Error::Image

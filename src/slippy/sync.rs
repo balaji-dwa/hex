@@ -7,12 +7,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 mod active;
+mod threads;
+pub(crate) use threads::{DEFAULT_TS, Target};
 mod media;
 mod polling;
 mod submission;
 use polling::{current, enqueue, run};
 pub(super) use polling::{remember, upsert};
-pub(crate) use submission::{SubmitDestination, SubmitPayload};
+pub(crate) use submission::{Receipt, SubmitDestination, SubmitPayload};
 
 use active::{has_active_tasks, selected_has_active_tasks};
 use media::{next_prewarm, preview, prewarm_one, thumbs};
@@ -106,6 +108,11 @@ pub(super) struct Shared {
 
 #[derive(Default)]
 pub(super) struct State {
+    target: Target,
+    selection_generation: u64,
+    threads_capable: bool,
+    progress: threads::Progress,
+    stream_cancel: Option<Arc<AtomicBool>>,
     version: u64,
     visual_writes: u64,
     /// The first locally acknowledged write can precede the initial GET.
@@ -151,6 +158,9 @@ impl ImageCache {
 
 #[derive(Default)]
 pub(crate) struct Snapshot {
+    pub target: Target,
+    pub selection_generation: u64,
+    pub threads_capable: bool,
     pub version: u64,
     /// The HUD can see the acknowledged write before the capture worker sees its reply.
     pub visual_writes: u64,
@@ -175,6 +185,8 @@ enum Command {
     /// The Refresh button: the selected thread is asked again regardless.
     Refresh,
     Select,
+    Persist,
+    Patch(String, u64, super::client::Patch),
     Preview,
     AfterWrite {
         refresh_detail: bool,
@@ -345,11 +357,14 @@ impl Handle {
         }
     }
 
-    pub(super) fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         let state = self.shared.state.lock().unwrap();
         let mut tasks: Vec<_> = state.tasks.values().cloned().collect();
         tasks.sort_by(|a, b| (&b.updated_at, &b.ts).cmp(&(&a.updated_at, &a.ts)));
         Snapshot {
+            target: state.target.clone(),
+            selection_generation: state.selection_generation,
+            threads_capable: state.threads_capable,
             version: state.version,
             visual_writes: state.visual_writes,
             tasks,
@@ -383,7 +398,9 @@ impl Handle {
         let detail_cached = cached.is_some();
         let thumbs_cached = local_thumbs.len();
         self.shared.update(|state| {
-            state.unread.remove(&ts);
+            if !self.shared.tasks_mode {
+                state.unread.remove(&ts);
+            }
             if let Some(detail) = &cached {
                 remember(state, detail.clone());
             }
@@ -392,9 +409,7 @@ impl Handle {
             }
             let same = state.selection.as_deref() == Some(&ts);
             if !same {
-                state.detail = state.details.get(&ts).cloned().map(Ok);
-                state.selection = Some(ts.clone());
-                state.preview = None;
+                state.switch(Target::server(&ts), Some(ts.clone()));
             } else if state.detail.is_none()
                 && let Some(detail) = state.details.get(&ts).cloned()
             {
@@ -483,6 +498,7 @@ impl Shared {
         if !self.cancelled.load(Ordering::Acquire) {
             f(&mut state);
             if self.hud_open.load(Ordering::Acquire)
+                && !state.threads_capable
                 && state.selection.is_none()
                 && let Some(ts) = state
                     .tasks
@@ -490,8 +506,7 @@ impl Shared {
                     .max_by_key(|task| (task.status.working(), task.updated_at, &task.ts))
                     .map(|task| task.ts.clone())
             {
-                state.detail = state.details.get(&ts).cloned().map(Ok);
-                state.selection = Some(ts);
+                state.switch(Target::server(&ts), Some(ts));
             }
             state.version = state.version.wrapping_add(1);
             drop(state);
@@ -599,6 +614,7 @@ impl Worker {
                 let _ = writer.join();
                 // Signed out, the lab off, or another account: nothing of
                 // this member's stays behind. Quitting Hex keeps both.
+                let _ = std::fs::remove_file(threads::path(&cursor_path));
                 let _ = std::fs::remove_file(cursor_path);
                 worker_shared.cache.clear();
             })?;
@@ -714,6 +730,12 @@ mod tests {
         state.tasks.insert(
             ts.clone(),
             Task {
+                change_seq: 0,
+                meta_version: 0,
+                archived: false,
+                attention_seq: None,
+                latest_assistant_seq: None,
+                title_source: None,
                 ts: ts.clone(),
                 origin: Origin::Dictation,
                 title: "Main".into(),

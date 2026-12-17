@@ -43,7 +43,7 @@ fn the_panels_leave_the_center_click_through_in_both_modes() {
         for peek in [true, false] {
             let runtime = runtime(peek, true, size);
             let regions = runtime.hit_regions();
-            assert_eq!(regions.len(), if peek { 2 } else { 3 });
+            assert_eq!(regions.len(), 1);
             assert!(
                 regions.iter().all(|&[left, top, right, bottom]| {
                     let (cx, cy) = (size.0 / 2.0, size.1 / 2.0);
@@ -65,6 +65,7 @@ fn the_panels_leave_the_center_click_through_in_both_modes() {
 #[test]
 fn clicking_peek_focuses_composer_and_drafts_follow_the_request() {
     let mut runtime = runtime(true, true, SIZE);
+    runtime.state.snapshot.threads_capable = true;
     let (x, y) = runtime.find("slippy-hud-thread").unwrap();
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
@@ -92,71 +93,40 @@ fn clicking_peek_focuses_composer_and_drafts_follow_the_request() {
     };
     press(&mut runtime, Key::Command('n'), cmd);
     press(&mut runtime, Key::Text("New draft".into()), Mods::default());
-    press(&mut runtime, Key::Command('n'), cmd);
+    let target = runtime.state.snapshot.target.clone();
+    press(&mut runtime, Key::Command('1'), cmd);
     assert_eq!(runtime.state.draft().unwrap().text, "Reply draft\n");
+    runtime.update(|h, tx| h.choose(target, tx));
+    assert_eq!(runtime.state.draft().unwrap().text, "New draft");
+    press(&mut runtime, Key::Escape, Mods::default());
+    assert!(!runtime.state.rail.open);
     press(&mut runtime, Key::Escape, Mods::default());
     assert_eq!(runtime.state.mode, HudMode::Hidden);
-    runtime.update(|hud, tx| hud.open(tx));
-    runtime.frame(0.0);
-    press(&mut runtime, Key::Command('n'), cmd);
-    assert_eq!(runtime.state.draft().unwrap().text, "New draft");
 }
 
 #[test]
-fn dock_insets_push_thread_right_of_left_dock_and_composer_above_bottom_dock() {
-    let mut base = runtime(false, true, SIZE);
-    let base_thread_x = base.find("slippy-hud-thread").unwrap().0;
-    let base_compose_y = base.find("slippy-hud-compose-panel").unwrap().1;
-
-    base.update(|hud, _| {
+fn dock_insets_keep_the_card_and_composer_inside_the_display() {
+    let mut rt = runtime(false, true, SIZE);
+    rt.update(|hud, _| {
         hud.insets = ScreenInsets {
-            top: 33.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 72.0,
-        };
+            top: 33.,
+            left: 72.,
+            right: 0.,
+            bottom: 78.,
+        }
     });
-    base.settle_all();
-    base.frame(0.0);
-    let left_dock_thread_x = base.find("slippy-hud-thread").unwrap().0;
+    rt.settle_all();
+    rt.frame(0.);
     assert!(
-        left_dock_thread_x >= base_thread_x + 71.0,
-        "left Dock inset should push thread panel right: base={base_thread_x}, shifted={left_dock_thread_x}"
-    );
-    assert!(
-        base.hit_regions()
+        rt.hit_regions()
             .iter()
-            .all(|&[left, ..]| left >= 72.0 + 23.0),
-        "no hit region should overlap a 72 pt left Dock"
-    );
-
-    base.update(|hud, _| {
-        hud.insets = ScreenInsets {
-            top: 33.0,
-            right: 0.0,
-            bottom: 78.0,
-            left: 0.0,
-        };
-    });
-    base.settle_all();
-    base.frame(0.0);
-    let bottom_dock_compose_y = base.find("slippy-hud-compose-panel").unwrap().1;
-    assert!(
-        bottom_dock_compose_y <= base_compose_y - 77.0,
-        "bottom Dock inset should push composer panel upward: base={base_compose_y}, shifted={bottom_dock_compose_y}"
-    );
-    assert!(
-        base.hit_regions()
-            .iter()
-            .all(|&[.., bottom]| bottom <= SIZE.1 - 78.0 - 23.0),
-        "no hit region should overlap a 78 pt bottom Dock"
+            .all(|[x, y, _, bottom]| *x >= 72. && *y >= 33. && *bottom <= SIZE.1 - 78.)
     );
 }
 
 #[test]
 fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_composer() {
-    let mut hud = fixture(false);
-    hud.single_conversation = true;
+    let hud = fixture(false);
     let mut rt = single(hud);
 
     // Exactly one right-anchored glass panel; left and center stay click-through.
@@ -173,7 +143,7 @@ fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_compose
     assert!(rt.find("close").is_some());
     assert!(rt.find(COMPOSER).is_some());
 
-    // Cmd+N must stay on the single conversation rather than toggling new_request.
+    // Cmd+N must stay on the single conversation on older servers.
     press(
         &mut rt,
         Key::Command('n'),
@@ -182,13 +152,12 @@ fn single_conversation_tasks_hud_renders_one_right_panel_with_integrated_compose
             ..Mods::default()
         },
     );
-    assert!(!rt.state.new_request);
+    assert_eq!(rt.state.snapshot.target, crate::slippy::Target::Default);
 }
 
 #[test]
 fn single_conversation_tasks_peek_sits_on_the_right_and_opens_on_click() {
-    let mut hud = fixture(true);
-    hud.single_conversation = true;
+    let hud = fixture(true);
     let mut rt = single(hud);
 
     let regions = rt.hit_regions();
@@ -223,7 +192,6 @@ fn bg_task(
 #[test]
 fn active_background_tasks_dedup_orders_running_first_and_prefers_live_stream() {
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     let ts = hud.snapshot.selection.clone().unwrap();
 
     // Fallback to task.active_tasks when detail and live_stream are empty.
@@ -265,7 +233,6 @@ fn active_background_tasks_dedup_orders_running_first_and_prefers_live_stream() 
 #[test]
 fn bg_activity_rotates_by_task_id_without_jumping_when_another_task_finishes() {
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
         detail.active_tasks = vec![
             bg_task("bg-1", "Research comps", Some("Reading"), "running", 100),
@@ -334,7 +301,6 @@ fn bg_activity_text_formats_distinct_phase_and_label() {
 #[test]
 fn pre_composer_bg_activity_strip_renders_when_done_and_hides_when_empty() {
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     hud.snapshot.tasks[0].status = Status::Done;
     if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
         detail.task.status = Status::Done;
@@ -401,7 +367,6 @@ fn pre_composer_bg_activity_strip_renders_when_done_and_hides_when_empty() {
 #[test]
 fn peek_panel_shows_bg_activity_when_idle_and_hides_when_active_phase_present() {
     let mut hud = fixture(true);
-    hud.single_conversation = true;
     hud.snapshot.tasks[0].status = Status::Done;
     if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
         detail.task.status = Status::Done;
@@ -435,14 +400,20 @@ fn slippy_hud_goldens() {
         return;
     };
     for dark in [true, false] {
-        for peek in [true, false] {
-            let mut runtime = runtime(peek, dark, SIZE);
+        for scene in [
+            "slippy-hud",
+            "slippy-hud-peek",
+            "slippy-hud-rail",
+            "slippy-hud-rail-flipped",
+            "slippy-hud-new",
+        ] {
+            let mut runtime = runtime(scene == "slippy-hud-peek", dark, SIZE);
+            if scene.starts_with("slippy-hud-rail") || scene == "slippy-hud-new" {
+                runtime.update(|hud, _| *hud = super::rail_fixture(scene));
+                runtime.settle_all();
+                runtime.frame(0.);
+            }
             let theme = if dark { "dark" } else { "light" };
-            let scene = if peek {
-                "slippy-hud-peek"
-            } else {
-                "slippy-hud"
-            };
             let name = format!("{scene}-{theme}");
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/golden")
@@ -483,7 +454,6 @@ fn rect(rt: &Runtime<SlippyHud>, key: &str) -> [f32; 4] {
 #[test]
 fn a_running_turn_shows_one_status_in_the_thread_and_no_strip_above_the_composer() {
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     hud.snapshot.tasks[0].status = Status::Running;
     if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
         detail.task.status = Status::Running;
@@ -526,12 +496,12 @@ fn a_long_unbroken_token_wraps_inside_its_bubble_and_short_ones_stay_compact() {
     let token = format!("https://example.com/{}", "a1b2c3d4e5".repeat(7));
     assert!(token.len() >= 90);
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     if let Some(Ok(detail)) = hud.snapshot.detail.as_mut() {
         detail.messages = [(Role::Assistant, token.as_str()), (Role::User, "Hi")]
             .into_iter()
             .enumerate()
             .map(|(index, (role, text))| Message {
+                seq: None,
                 ts: format!("long.{index}"),
                 role,
                 text: text.into(),
@@ -560,7 +530,6 @@ fn a_long_unbroken_token_wraps_inside_its_bubble_and_short_ones_stay_compact() {
 #[test]
 fn sending_takes_precedence_over_stream_and_background_status_even_before_detail_loads() {
     let mut hud = fixture(false);
-    hud.single_conversation = true;
     hud.snapshot.live_stream = Some(LiveStream {
         ts: hud.snapshot.selection.clone().unwrap(),
         status: Status::Running,
@@ -573,12 +542,14 @@ fn sending_takes_precedence_over_stream_and_background_status_even_before_detail
     assert!(rt.find("slippy-hud-bg-activity").is_none());
     assert!(rt.accessibility_json().to_string().contains("Review notes"));
     rt.update(|hud, _| {
-        hud.pending = Some(super::Submission {
-            target: None,
-            text: "Next message".into(),
-            visual: false,
-            response: std::sync::mpsc::channel().1,
-        });
+        hud.pending.insert(
+            hud.snapshot.target.clone(),
+            super::Submission {
+                text: "Next message".into(),
+                visual: false,
+                response: std::sync::mpsc::channel().1,
+            },
+        );
     });
     for loaded in [true, false] {
         if !loaded {
@@ -590,7 +561,7 @@ fn sending_takes_precedence_over_stream_and_background_status_even_before_detail
         assert!(rt.find("slippy-hud-bg-activity").is_none());
         assert!(rt.accessibility_json().to_string().contains("Sending…"));
     }
-    rt.update(|hud, _| hud.pending = None);
+    rt.update(|hud, _| hud.pending.clear());
     rt.frame(0.);
     assert!(rt.find("live-phase").is_none());
     assert!(rt.find("slippy-hud-bg-activity").is_some());
@@ -598,8 +569,7 @@ fn sending_takes_precedence_over_stream_and_background_status_even_before_detail
 
 #[test]
 fn long_drafts_scroll_inside_the_three_line_composer() {
-    let mut hud = fixture(false);
-    hud.single_conversation = true;
+    let hud = fixture(false);
     let mut rt = single(hud);
     let (x, y) = rt.find(COMPOSER).unwrap();
     rt.pointer_down(x, y);
@@ -624,4 +594,185 @@ fn long_drafts_scroll_inside_the_three_line_composer() {
     assert_ne!(edit.anchor, edit.focus);
     assert_eq!(rt.state.panel_width(), 368.);
     assert!(rt.state.scroll_height().is_none());
+}
+
+#[test]
+fn rail_flips_without_covering_the_card_or_the_top_resize_strip() {
+    for flipped in [true, false] {
+        let rt = single(super::rail_fixture(if flipped {
+            "slippy-hud-rail-flipped"
+        } else {
+            "slippy-hud-rail"
+        }));
+        let [x, y, w, h] = rect(&rt, "slippy-hud-thread");
+        let [rx, ry, rw, rh] = rect(&rt, "conversation-rail");
+        assert_eq!(rw, 222.);
+        assert_eq!((ry, rh), (y, h));
+        assert_eq!(if flipped { rx - x - w } else { x - rx - rw }, 8.);
+        let [tx, ty, tw, _] = rect(&rt, "conversation-toggle");
+        assert!(tx >= x + 44. && tx + tw <= x + w - 44.);
+        assert_eq!(ty - y, 8.);
+        assert!(rt.find("resize-n").is_some());
+    }
+}
+
+#[test]
+fn only_command_arrows_cycle_threads_and_bare_arrows_move_the_caret() {
+    let mut rt = single(super::rail_fixture("slippy-hud-rail"));
+    rt.update(|_, tx| tx.focus(COMPOSER, false));
+    rt.frame(0.);
+    press(&mut rt, Key::Text("one\ntwo".into()), Mods::default());
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    let first = rt.state.snapshot.target.clone();
+    press(&mut rt, Key::Up, Mods::default());
+    assert_eq!(rt.state.snapshot.target, first);
+    assert!(rt.state.draft().unwrap().focus <= 3);
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(rt.state.snapshot.target, first);
+    assert!(rt.state.draft().unwrap().focus >= 4);
+    for mods in [
+        Mods { shift: true, ..cmd },
+        Mods { alt: true, ..cmd },
+        Mods { ctrl: true, ..cmd },
+    ] {
+        for arrow in [Key::Up, Key::Down] {
+            press(&mut rt, arrow, mods);
+            assert_eq!(rt.state.snapshot.target, first);
+        }
+    }
+    for old in ['[', ']'] {
+        press(&mut rt, Key::Command(old), cmd);
+        assert_eq!(rt.state.snapshot.target, first);
+    }
+    press(&mut rt, Key::Up, cmd);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Summarize customer calls"
+    );
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(rt.state.snapshot.target, first);
+    assert_eq!(rt.state.draft().unwrap().text, "one\ntwo");
+}
+
+#[test]
+fn click_selects_a_thread_then_its_title_renames_in_place() {
+    let mut rt = single(super::rail_fixture("slippy-hud-rail"));
+    let key = hud_view::task_key(&rt.state.snapshot.tasks[1].ts);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Review onboarding notes"
+    );
+    assert!(rt.state.rail.rename.is_none());
+    let [left, top, ..] = rect(&rt, "thread-rename");
+    rt.pointer_down(left + 4., top + 4.);
+    rt.pointer_up(left + 4., top + 4.);
+    rt.frame(0.);
+    let [x, y, ..] = rect(&rt, super::keys::RENAME);
+    assert_eq!((x, y), (left, top));
+    press(&mut rt, Key::Text("Revised".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.selected().unwrap().title, "Revised");
+}
+
+#[test]
+fn commands_and_composer_keep_working_during_default_send() {
+    use crate::slippy::Target;
+    let mut hud = fixture(false);
+    hud.snapshot.threads_capable = true;
+    hud.pending.insert(
+        Target::Default,
+        super::Submission {
+            visual: false,
+            text: "Pending".into(),
+            response: std::sync::mpsc::channel().1,
+        },
+    );
+    let mut rt = single(hud);
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    rt.update(|_, tx| tx.focus(COMPOSER, false));
+    rt.frame(0.);
+    press(&mut rt, Key::Text("follow-up".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(!rt.state.can_send());
+    press(&mut rt, Key::Command('n'), cmd);
+    assert!(matches!(rt.state.snapshot.target, Target::Local(_)));
+    assert!(rt.state.rail.open);
+    press(&mut rt, Key::Text("side question".into()), Mods::default());
+    assert!(rt.state.can_send());
+    press(&mut rt, Key::Command('1'), cmd);
+    assert_eq!(rt.state.draft().unwrap().text, "follow-up");
+    for arrow in [Key::Up, Key::Down] {
+        press(&mut rt, arrow, Mods::default());
+        assert!(rt.state.sending());
+    }
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Review onboarding notes"
+    );
+    press(&mut rt, Key::Up, cmd);
+    assert!(rt.state.sending());
+}
+
+#[test]
+fn filter_rename_archive_and_undo_work_from_the_keyboard() {
+    let mut hud = fixture(false);
+    hud.snapshot.threads_capable = true;
+    let mut rt = single(hud);
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    press(&mut rt, Key::Backspace, cmd);
+    assert!(!rt.state.snapshot.tasks[0].archived);
+    press(&mut rt, Key::Command('k'), cmd);
+    press(&mut rt, Key::Text("pricing".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.selected().unwrap().title, "Compare pricing pages");
+    press(&mut rt, Key::Command('r'), cmd);
+    press(&mut rt, Key::Text("Revised".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.selected().unwrap().title, "Revised");
+    press(&mut rt, Key::Backspace, cmd);
+    assert!(rt.state.snapshot.tasks[2].archived);
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("archive-undo").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert!(!rt.state.snapshot.tasks[2].archived);
+}
+
+#[test]
+fn hidden_capture_starts_fresh_and_record_inside_chat_keeps_its_target() {
+    let mut hud = super::rail_fixture("slippy-hud-rail");
+    hud.fixture_capture = true;
+    let mut rt = single(hud);
+    rt.update(|h, tx| {
+        h.mode = HudMode::Hidden;
+        h.prepare_capture_target(tx);
+    });
+    assert!(matches!(
+        rt.state.snapshot.target,
+        crate::slippy::Target::Local(_)
+    ));
+    assert!(!rt.state.rail.open);
+    rt.update(|h, tx| {
+        h.mode = HudMode::Interactive;
+        let other = crate::slippy::Target::server(&h.snapshot.tasks[1].ts);
+        h.choose(other.clone(), tx);
+        h.control(super::Control::Record, tx);
+        assert_eq!(h.capture.target, other);
+    });
 }

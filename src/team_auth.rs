@@ -352,7 +352,7 @@ impl Client {
             self.agent(),
             member_sub,
             path,
-            body,
+            body.map(|(mime, data)| (ureq::http::Method::POST, mime, data)),
             cancelled,
             dispatch_cancel,
         )?;
@@ -420,12 +420,30 @@ impl Client {
         self.send_authorized_on_agent(agent, member_sub, path, None, cancelled, None)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn patch_authorized(
+        &self,
+        member: &str,
+        path: &str,
+        json: &[u8],
+        cancel: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
+        self.send_authorized_on_agent(
+            self.agent(),
+            member,
+            path,
+            Some((ureq::http::Method::PATCH, "application/json", json)),
+            cancel,
+            None,
+        )
+    }
+
     fn send_authorized_on_agent(
         &self,
         agent: &ureq::Agent,
         member_sub: &str,
         path: &str,
-        body: Option<(&str, &[u8])>,
+        body: Option<(ureq::http::Method, &str, &[u8])>,
         cancelled: &AtomicBool,
         dispatch_cancel: Option<&AtomicBool>,
     ) -> Result<ureq::http::Response<ureq::Body>, AuthError> {
@@ -449,13 +467,16 @@ impl Client {
             before_dispatch()?;
             let bearer = session.map(|session| format!("Bearer {}", session.access_token));
             match body {
-                Some((content_type, body)) => {
-                    let mut post = agent
-                        .post(url.as_str())
-                        .config()
-                        .timeout_global(Some(Duration::from_secs(45)))
-                        .build()
-                        .header("Content-Type", content_type);
+                Some((ref method, content_type, body)) => {
+                    let mut post = if method == ureq::http::Method::PATCH {
+                        agent.patch(url.as_str())
+                    } else {
+                        agent.post(url.as_str())
+                    }
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(45)))
+                    .build()
+                    .header("Content-Type", content_type);
                     if let Some(token) = bearer {
                         post = post.header("Authorization", token);
                     }

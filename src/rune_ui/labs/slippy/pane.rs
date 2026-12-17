@@ -28,10 +28,9 @@ const PREVIEW_MIN: f32 = 240.0;
 pub(in crate::rune_ui) struct Data {
     pub(super) snapshot: slippy::Snapshot,
     account: Option<String>,
-    draft: TextEdit,
-    reply: Option<Receiver<Result<Task, Error>>>,
-    reply_text: Option<String>,
-    reply_error: Option<Error>,
+    editor: Editor,
+    editors: HashMap<slippy::Target, Editor>,
+    archived: bool,
     pub(super) history: Option<(u64, Progress)>,
     link: Option<String>,
     /// Decodes fetched attachments off the window's thread.
@@ -44,12 +43,19 @@ pub(in crate::rune_ui) struct Data {
     pub(super) full: Option<(FileKey, rune::Image)>,
 }
 
+#[derive(Default)]
+struct Editor {
+    draft: TextEdit,
+    reply: Option<Receiver<Result<Task, Error>>>,
+    reply_text: Option<String>,
+    reply_error: Option<Error>,
+}
+
 impl Data {
     fn reset(&mut self) {
-        self.draft.clear();
-        self.reply = None;
-        self.reply_text = None;
-        self.reply_error = None;
+        self.editor = Editor::default();
+        self.editors.clear();
+        self.archived = false;
         self.history = None;
         self.decoded.clear();
         self.preview = None;
@@ -175,7 +181,16 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
         return true;
     }
     changed |= ui.lab_store.slippy.snapshot.version != snapshot.version;
-    ui.lab_store.slippy.snapshot = snapshot;
+    let data = &mut ui.lab_store.slippy;
+    if snapshot.target != data.snapshot.target {
+        data.editors.insert(
+            data.snapshot.target.clone(),
+            std::mem::take(&mut data.editor),
+        );
+        data.editor = data.editors.remove(&snapshot.target).unwrap_or_default();
+        data.preview = None;
+    }
+    data.snapshot = snapshot;
     let waker = ui.modes.waker.clone();
     changed |= ui.lab_store.slippy.sync_images(waker);
     if ui.lab_store.slippy.preview.is_none() && ui.lab_store.slippy.snapshot.preview_image.is_some()
@@ -196,20 +211,20 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     } else if ui.lab_store.team_auth.signed_out() {
         ui.lab_store.slippy.link = None;
     }
-    if let Some(receiver) = &ui.lab_store.slippy.reply {
+    if let Some(receiver) = &ui.lab_store.slippy.editor.reply {
         match result(receiver) {
             Some(result) => {
-                ui.lab_store.slippy.reply = None;
-                let sent_text = ui.lab_store.slippy.reply_text.take();
+                ui.lab_store.slippy.editor.reply = None;
+                let sent_text = ui.lab_store.slippy.editor.reply_text.take();
                 match result {
                     Ok(_) => {}
                     Err(error) => {
                         if let Some(text) = sent_text
-                            && ui.lab_store.slippy.draft.text.is_empty()
+                            && ui.lab_store.slippy.editor.draft.text.is_empty()
                         {
-                            ui.lab_store.slippy.draft = rune::TextEdit::new(text);
+                            ui.lab_store.slippy.editor.draft = rune::TextEdit::new(text);
                         }
-                        ui.lab_store.slippy.reply_error = Some(error);
+                        ui.lab_store.slippy.editor.reply_error = Some(error);
                     }
                 }
                 changed = true;
@@ -358,14 +373,73 @@ pub(in crate::rune_ui) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<E
             }
         },
     );
-    let list = col()
-        .key("slippy-tasks")
-        .children(ui.lab_store.slippy.snapshot.tasks.iter().map(|task| {
-            let selected =
-                ui.lab_store.slippy.snapshot.selection.as_deref() == Some(task.ts.as_str());
-            let unread = ui.lab_store.slippy.snapshot.unread.contains(&task.ts);
-            task_row(p, task, selected, unread)
-        }));
+    let data = &ui.lab_store.slippy;
+    let mut list = col().key("slippy-tasks").children(
+        ui.lab_store
+            .slippy
+            .snapshot
+            .tasks
+            .iter()
+            .filter(|t| !t.archived)
+            .map(|task| {
+                let selected =
+                    ui.lab_store.slippy.snapshot.selection.as_deref() == Some(task.ts.as_str());
+                let unread = ui.lab_store.slippy.snapshot.unread.contains(&task.ts);
+                let row = task_row(p, task, selected, unread);
+                if !data.snapshot.threads_capable || task.ts == slippy::DEFAULT_TS {
+                    return row;
+                }
+                let task = task.clone();
+                row.a11y_action("archive", tr("Archive"), move |_: &mut Ui, _| {
+                    if let Ok(handle) = slippy::handle() {
+                        handle.patch_thread(&task, slippy::Patch::Archived(true));
+                    }
+                })
+            }),
+    );
+    if data.snapshot.threads_capable && data.snapshot.tasks.iter().any(|t| t.archived) {
+        list = list.child(controls::button(
+            p,
+            "slippy-archived",
+            tr("Archived"),
+            ButtonKind::Secondary,
+            |ui, _| {
+                let data = &mut ui.lab_store.slippy;
+                data.archived = !data.archived;
+            },
+        ));
+        if data.archived {
+            for task in data.snapshot.tasks.iter().filter(|t| t.archived) {
+                let task = task.clone();
+                list = list.child(
+                    row()
+                        .center_y()
+                        .gap(8.)
+                        .px(METRICS.row_px)
+                        .child(
+                            text(task.title.clone())
+                                .font(p.description())
+                                .color(p.muted())
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .truncate(),
+                        )
+                        .child(controls::button(
+                            p,
+                            &format!("restore-{}", task.ts),
+                            tr("Restore"),
+                            ButtonKind::Secondary,
+                            move |_, _| {
+                                if let Ok(handle) = slippy::handle() {
+                                    handle.patch_thread(&task, slippy::Patch::Archived(false));
+                                }
+                            },
+                        )),
+                );
+            }
+        }
+    }
     let list = ld::list_column(p, el().key("slippy-list-top"), "slippy-task-scroll", list);
     let detail = match &ui.lab_store.slippy.snapshot.detail {
         Some(Ok(detail)) => thread(ui, p, detail),
@@ -403,15 +477,19 @@ fn select(ui: &mut Ui, ts: String) {
     if visible(ui)
         && let Ok(handle) = slippy::handle()
     {
-        if ui.lab_store.slippy.snapshot.selection.as_deref() != Some(&ts) {
-            ui.lab_store.slippy.draft.clear();
-            ui.lab_store.slippy.reply = None;
-            ui.lab_store.slippy.reply_text = None;
-            ui.lab_store.slippy.reply_error = None;
-        }
         close_preview(ui);
         handle.select(ts);
     }
+}
+
+fn data_title<'a>(ui: &'a Ui, detail: &'a Detail) -> &'a str {
+    ui.lab_store
+        .slippy
+        .snapshot
+        .tasks
+        .iter()
+        .find(|t| t.ts == detail.task.ts)
+        .map_or(&detail.task.title, |t| &t.title)
 }
 
 fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
@@ -422,12 +500,18 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
         .live_stream
         .as_ref()
         .filter(|live| live.ts == detail.task.ts);
-    let pending_reply = ui.lab_store.slippy.reply_text.as_deref().filter(|pending| {
-        detail
-            .messages
-            .last()
-            .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
-    });
+    let pending_reply = ui
+        .lab_store
+        .slippy
+        .editor
+        .reply_text
+        .as_deref()
+        .filter(|pending| {
+            detail
+                .messages
+                .last()
+                .is_none_or(|last| last.role != Role::User || last.text.trim() != *pending)
+        });
     let phase_label: Option<String> = if pending_reply.is_some() {
         Some(tr("Sending…").to_owned())
     } else if let Some(live) = live {
@@ -505,7 +589,7 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
                 .color(p.muted())
         }));
     let ts = detail.task.ts.clone();
-    let waiting = ui.lab_store.slippy.reply.is_some();
+    let waiting = ui.lab_store.slippy.editor.reply.is_some();
     let send = controls::button(
         p,
         "slippy-reply-send",
@@ -513,32 +597,32 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
         ButtonKind::Primary,
         move |ui, tx| {
             if !visible(ui)
-                || ui.lab_store.slippy.reply.is_some()
-                || ui.lab_store.slippy.draft.text.trim().is_empty()
+                || ui.lab_store.slippy.editor.reply.is_some()
+                || ui.lab_store.slippy.editor.draft.text.trim().is_empty()
             {
                 return;
             }
-            let text = ui.lab_store.slippy.draft.text.trim().to_owned();
-            ui.lab_store.slippy.reply_error = None;
+            let text = ui.lab_store.slippy.editor.draft.text.trim().to_owned();
+            ui.lab_store.slippy.editor.reply_error = None;
             match slippy::handle().and_then(|handle| handle.reply(ts.clone(), text.clone())) {
                 Ok(receiver) => {
-                    ui.lab_store.slippy.draft.clear();
-                    ui.lab_store.slippy.reply_text = Some(text);
-                    ui.lab_store.slippy.reply = Some(receiver);
+                    ui.lab_store.slippy.editor.draft.clear();
+                    ui.lab_store.slippy.editor.reply_text = Some(text);
+                    ui.lab_store.slippy.editor.reply = Some(receiver);
                     tx.wake_after(RESULT_TICK);
                 }
-                Err(error) => ui.lab_store.slippy.reply_error = Some(error),
+                Err(error) => ui.lab_store.slippy.editor.reply_error = Some(error),
             }
         },
     )
-    .disabled(waiting || ui.lab_store.slippy.draft.text.trim().is_empty());
+    .disabled(waiting || ui.lab_store.slippy.editor.draft.text.trim().is_empty());
     col()
         .key("slippy-thread")
         .grow(1.0)
         .shrink()
         .gap(12.0)
         .child(ld::card_header(
-            ld::card_title(p, &detail.task.title),
+            ld::card_title(p, data_title(ui, detail)),
             // A finished thread needs no status line over its answer.
             (detail.task.status != Status::Done)
                 .then(|| ld::meta_text(p, tr(detail.task.status.label())))
@@ -552,19 +636,19 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
             messages,
             true,
         ))
-        .children(ui.lab_store.slippy.reply_error.map(|error| {
+        .children(ui.lab_store.slippy.editor.reply_error.map(|error| {
             text(tr(error.message()))
                 .key("slippy-reply-error")
                 .font(p.description())
                 .color(p.danger())
         }))
         .child(
-            TextArea::new(&ui.lab_store.slippy.draft)
+            TextArea::new(&ui.lab_store.slippy.editor.draft)
                 .placeholder(tr("Follow up with Slippy…"))
                 .rows(2)
                 .width(None)
                 .disabled(waiting)
-                .on_edit(|ui: &mut Ui| &mut ui.lab_store.slippy.draft)
+                .on_edit(|ui: &mut Ui| &mut ui.lab_store.slippy.editor.draft)
                 .build(p.k)
                 .key("slippy-reply-input"),
         )

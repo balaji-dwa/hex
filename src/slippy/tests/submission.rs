@@ -43,6 +43,9 @@ fn prepared_write_finishes_during_blocked_initial_poll() {
     let (ready, started) = mpsc::channel();
     let (done, completed) = mpsc::channel();
     let server = thread::spawn(move || {
+        let (mut probe, _) = listener.accept().unwrap();
+        assert_eq!(read(&mut probe).unwrap().path, "/api/hex/tasks/threads");
+        respond(&mut probe, 404, &[], &json!({}));
         let (mut poll, _) = listener.accept().unwrap();
         assert_eq!(read(&mut poll).unwrap().method, "GET");
         let delayed = thread::spawn(move || {
@@ -278,7 +281,7 @@ fn keyed_create_and_reply_validate_before_http_and_reuse_json_keys() {
             Some(Error::Rejected(400))
         );
         assert_eq!(
-            client.reply_keyed(TS, "test", &[], invalid).err(),
+            client.reply_keyed(TS, "test", &[], invalid, None).err(),
             Some(Error::Rejected(400))
         );
     }
@@ -288,7 +291,7 @@ fn keyed_create_and_reply_validate_before_http_and_reuse_json_keys() {
         client
             .create_keyed(Origin::Annotate, "test", &[], &key)
             .unwrap();
-        client.reply_keyed(TS, "again", &[], "2").unwrap();
+        client.reply_keyed(TS, "again", &[], "2", None).unwrap();
     }
     let posts = server.requests();
     assert_eq!(posts.len(), 4);
@@ -425,6 +428,10 @@ fn tasks_write_without_message_id_loads_ram_preview_before_poll_and_streams_with
             let mut socket = socket.unwrap();
             let Some(r) = read(&mut socket) else { break };
             assert_eq!(r.query["mode"], "tasks");
+            if r.path.ends_with("/threads") {
+                respond(&mut socket, 404, &[], &json!({}));
+                continue;
+            }
             let terminal = done.load(Ordering::Acquire);
             let mut task = if terminal {
                 task(TS, "done", 2)

@@ -45,7 +45,7 @@ fn slippy_capture_goldens() {
         );
         return;
     };
-    for scene in SCENES {
+    for scene in SCENES.into_iter().chain(["mac-slippy-hold-thread"]) {
         for (dark, theme) in [(true, "dark"), (false, "light")] {
             let name = format!("{scene}-{theme}");
             let mut rt = runtime(scene, dark);
@@ -118,6 +118,42 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
     click(&mut rt, "capture-cancel");
     assert_eq!(rt.state.mode, HudMode::Hidden);
     assert_eq!(rt.state.capture.marks.len(), 5);
+}
+
+#[test]
+fn opening_a_live_walkthrough_focuses_the_composer_until_the_user_clicks_away() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, tx| {
+        hud.snapshot.threads_capable = true;
+        hud.present(HudMode::Hidden, tx);
+    });
+    rt.frame(0.);
+    rt.update(|hud, tx| {
+        assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::Off));
+        hud.present(HudMode::Interactive, tx);
+    });
+    rt.frame(0.);
+    assert_eq!(rt.presented_focus_key(), Some(COMPOSER));
+    rt.key(KeyEvent {
+        key: Key::Text("draft".into()),
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.draft().unwrap().text, "draft");
+    rt.key(KeyEvent {
+        key: Key::Command('k'),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-rail").is_some());
+    rt.update(|hud, tx| hud.on_focus(false, tx));
+    rt.frame(0.);
+    assert_eq!(rt.presented_focus_key(), None);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
 }
 
 #[test]
@@ -599,6 +635,7 @@ fn the_snapshot_can_replace_the_bubble_before_the_worker_finishes() {
         hud.snapshot.visual_writes += 1;
         let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
         detail.messages.push(slippy::Message {
+            seq: None,
             ts: "1800000003.000000".into(),
             role: slippy::Role::User,
             text: "Submitted walkthrough".into(),
@@ -642,12 +679,14 @@ fn resizing_a_long_chat_keeps_the_newest_message_visible_and_the_scrollbar_clear
 }
 
 fn send_pending(hud: &mut SlippyHud, text: &str, visual: bool) {
-    hud.pending = Some(Submission {
-        visual,
-        target: hud.draft_target().cloned(),
-        text: text.into(),
-        response: std::sync::mpsc::channel().1,
-    });
+    hud.pending.insert(
+        hud.snapshot.target.clone(),
+        Submission {
+            visual,
+            text: text.into(),
+            response: std::sync::mpsc::channel().1,
+        },
+    );
 }
 
 #[test]
@@ -736,6 +775,7 @@ fn a_visual_note_echoed_with_its_context_drops_the_optimistic_bubble() {
     rt.update(|hud, _| {
         let detail = hud.snapshot.detail.as_mut().unwrap().as_mut().unwrap();
         detail.messages.push(slippy::Message {
+            seq: None,
             ts: "1800000003.000000".into(),
             role: slippy::Role::User,
             text: "Check this\n\n[Hex · Hold 3.4s · ctx 1]\nInspect the images.".into(),

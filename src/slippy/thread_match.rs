@@ -189,6 +189,12 @@ mod tests {
 
     fn task(ts: &str, status: Status) -> Task {
         Task {
+            change_seq: 0,
+            meta_version: 0,
+            archived: false,
+            attention_seq: None,
+            latest_assistant_seq: None,
+            title_source: None,
             ts: ts.into(),
             origin: Origin::Annotate,
             title: "Edit".into(),

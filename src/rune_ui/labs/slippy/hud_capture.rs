@@ -104,6 +104,7 @@ pub(super) struct InlineSend {
 
 #[derive(Default)]
 pub(in crate::rune_ui::labs::slippy) struct Capture {
+    pub(super) target: Target,
     pub phase: InputPhase,
     pub job: SettledJob,
     pub display: Option<hud_insets::DisplayMetrics>,
@@ -126,7 +127,7 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     id: Option<SessionId>,
     epoch: Option<AccountEpoch>,
     generation: u64,
-    handle: Option<VisualHandle>,
+    pub(super) handle: Option<VisualHandle>,
     last_mark_at: Option<CaptureInstant>,
 }
 
@@ -150,19 +151,26 @@ impl Capture {
     pub(super) fn submit_note(
         &mut self,
         note: &str,
+        destination: SubmitDestination,
     ) -> Result<Receiver<Result<Task, Error>>, Error> {
-        self.try_submit_note(note).inspect_err(|_| {
+        self.try_submit_note(note, destination).inspect_err(|_| {
             tracing::warn!(target: "hex::slippy", "Cannot submit visual note");
         })
     }
 
-    fn try_submit_note(&mut self, note: &str) -> Result<Receiver<Result<Task, Error>>, Error> {
+    fn try_submit_note(
+        &mut self,
+        note: &str,
+        destination: SubmitDestination,
+    ) -> Result<Receiver<Result<Task, Error>>, Error> {
         let handle = slippy::handle()?;
         if !self.valid() || self.epoch != handle.visual_epoch() {
             return Err(Error::Unavailable);
         }
         let context = self.staged.as_mut().ok_or(Error::Unavailable)?;
-        handle.submit_prepared(context.payload(note)?, context.cancelled.clone())
+        let mut payload = context.payload(note)?;
+        payload.destination = destination;
+        handle.submit_prepared(payload, context.cancelled.clone())
     }
 
     fn global(&self, [x, y]: [f32; 2]) -> [f32; 2] {
@@ -321,7 +329,10 @@ impl Capture {
 impl SlippyHud {
     pub(in crate::rune_ui::labs::slippy) fn pending_visual(&self) -> Option<&str> {
         let inline = self.capture.inline.as_ref()?;
-        (self.capture.sending_inline() && inline.visual_writes == self.snapshot.visual_writes)
+        (self.mode == HudMode::Interactive
+            && self.capture.target == self.snapshot.target
+            && self.capture.sending_inline()
+            && inline.visual_writes == self.snapshot.visual_writes)
             .then_some(inline.summary.as_str())
     }
 
@@ -433,8 +444,10 @@ impl SlippyHud {
             self.finish_capture(None, tx);
             return;
         }
+        self.prepare_capture_target(tx);
         let id = SessionId::next();
         self.capture = Capture {
+            target: self.snapshot.target.clone(),
             id: Some(id),
             phase,
             ready: matches!(phase, InputPhase::Walk(_)),
@@ -483,7 +496,7 @@ impl SlippyHud {
                 } else {
                     VisualEntry::Chat
                 },
-                destination: SubmitDestination::Primary,
+                destination: hud.capture.target.destination(),
             };
             match visual::begin(spec) {
                 Ok(handle) => {
@@ -557,6 +570,7 @@ impl SlippyHud {
         }
         if self.fixture {
             let c = &mut self.capture;
+            c.target = self.snapshot.target.clone();
             c.phase = InputPhase::Walk(InkState::Off);
             c.job = SettledJob::None;
             c.ready = true;
@@ -568,8 +582,8 @@ impl SlippyHud {
         let Some(action) = gesture(HudGestureMachine::start_walkthrough) else {
             return;
         };
-        // Hand keys back to the app being narrated, as a walkthrough
-        // started from the chord does.
+        // Record starts inside an already open chat. Return keys to the
+        // narrated app until the user clicks back into the composer.
         self.had_keys = false;
         self.blur_draft();
         tx.blur();
@@ -746,10 +760,14 @@ impl SlippyHud {
                     tracing::warn!(target: "hex::slippy", "Visual submission failed");
                     self.finish_capture(Some(message), tx);
                 }
-                VisualOutcome::Sent if self.mode != HudMode::Interactive => {
-                    self.finish_capture(Some("Sent to Slippy"), tx)
+                VisualOutcome::Sent(ts) => {
+                    self.promote_draft(&self.capture.target.clone(), &ts);
+                    self.finish_capture(
+                        (self.mode != HudMode::Interactive).then_some("Sent to Slippy"),
+                        tx,
+                    );
                 }
-                VisualOutcome::Sent | VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
+                VisualOutcome::Cancelled | VisualOutcome::DroppedEmpty => {
                     self.finish_capture(None, tx)
                 }
             }

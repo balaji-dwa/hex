@@ -102,7 +102,7 @@ pub(super) fn composer_tray<S: 'static>(
     show_background: bool,
 ) -> El {
     let empty = TextEdit::default();
-    let mut field = text_input(hud.draft().unwrap_or(&empty), p.row_title())
+    let field = text_input(hud.draft().unwrap_or(&empty), p.row_title())
         .key(COMPOSER)
         .w_full()
         .min_w(0.0)
@@ -111,21 +111,17 @@ pub(super) fn composer_tray<S: 'static>(
         .placeholder(tr("Message Slippy…"), p.faint())
         .caret(p.text(), p.k.selection())
         .label(tr("Message Slippy"))
-        .disabled(hud.sending());
-    if !hud.sending() {
-        field = field
-            .on_edit(move |model| state(model).draft_mut())
-            .on_input_key(move |model, event: &KeyEvent, tx| {
-                let hud = state(model);
-                if event.key == Key::Enter && event.mods == rune::Mods::default() {
-                    if !tx.key_repeat() {
-                        hud.send(tx);
-                    }
-                    return true;
+        .on_edit(move |model| state(model).draft_mut())
+        .on_input_key(move |model, event: &KeyEvent, tx| {
+            let hud = state(model);
+            if event.key == Key::Enter && event.mods == rune::Mods::default() {
+                if !hud.sending() && !tx.key_repeat() {
+                    hud.send(tx);
                 }
-                hud.key(event, tx)
-            });
-    }
+                return true;
+            }
+            hud.key(event, tx)
+        });
     let input = col()
         .grow(1.0)
         .shrink()
@@ -176,7 +172,7 @@ pub(super) fn composer_tray<S: 'static>(
         .children(
             bg_activity.map(|(item, idx, total)| bg_activity_strip(&item, idx, total, p, dark)),
         )
-        .children(hud.capture.staged.as_ref().map(|_| {
+        .children(hud.staged_visible().then(|| {
             let (chip_fill, chip_border) = if dark {
                 (p.text().alpha(0.08), p.text().alpha(0.10))
             } else {

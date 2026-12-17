@@ -254,34 +254,37 @@ pub(super) fn send_with(
     wait: bool,
     timeout: Duration,
 ) -> Result<SlippySendReport, ControlError> {
-    let is_reply = thread.is_some();
-    let prev_reply_ts = thread.as_deref().and_then(|ts| {
-        let state = handle.shared.state.lock().unwrap();
-        state
-            .replies
-            .get(ts)
-            .cloned()
-            .or_else(|| {
-                state
-                    .details
-                    .get(ts)
-                    .and_then(|detail| last_assistant_ts(&detail.messages))
-            })
-            .or_else(|| {
-                handle
-                    .shared
-                    .cache
-                    .detail(ts)
-                    .and_then(|detail| last_assistant_ts(&detail.messages))
-            })
-    });
+    let is_reply = thread.is_some() || handle.shared.tasks_mode;
+    let prev_reply_ts = thread
+        .as_deref()
+        .or(handle.shared.tasks_mode.then_some(super::DEFAULT_TS))
+        .and_then(|ts| {
+            let state = handle.shared.state.lock().unwrap();
+            state
+                .replies
+                .get(ts)
+                .cloned()
+                .or_else(|| {
+                    state
+                        .details
+                        .get(ts)
+                        .and_then(|detail| last_assistant_ts(&detail.messages))
+                })
+                .or_else(|| {
+                    handle
+                        .shared
+                        .cache
+                        .detail(ts)
+                        .and_then(|detail| last_assistant_ts(&detail.messages))
+                })
+        });
 
     let submit_at = Instant::now();
-    let rx = match &thread {
-        Some(ts) => handle.reply(ts.clone(), prompt),
-        None => handle.dictation(prompt),
-    }
-    .map_err(map_error)?;
+    let receipt = Arc::new(std::sync::OnceLock::new());
+    let target = thread.map(super::Target::Existing).unwrap_or_default();
+    let rx = handle
+        .send_to(target, prompt, Some(receipt.clone()))
+        .map_err(map_error)?;
     let task = rx
         .recv()
         .unwrap_or(Err(Error::Unavailable))
@@ -303,26 +306,7 @@ pub(super) fn send_with(
         });
     }
 
-    let user_message_ts = if is_reply {
-        handle
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .details
-            .get(&task.ts)
-            .and_then(|detail| {
-                detail
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|msg| msg.role == Role::User)
-                    .map(|msg| msg.ts.clone())
-            })
-    } else {
-        Some(task.ts.clone())
-    };
-
+    let user_message_ts = receipt.get().cloned();
     wait_for_completion(
         handle,
         task,
@@ -340,7 +324,7 @@ fn wait_for_completion(
     handle: &Handle,
     submitted: Task,
     is_reply: bool,
-    user_message_ts: Option<String>,
+    user_message_ts: Option<super::sync::Receipt>,
     prev_reply_ts: Option<String>,
     submit_at: Instant,
     submit_ms: f64,
@@ -350,7 +334,7 @@ fn wait_for_completion(
     let submitted_seq = submitted.seq;
 
     // Fast path: a brand-new task that already arrived in a terminal state.
-    if !is_reply && !submitted.status.active() {
+    if !submitted.status.active() {
         let final_render_ms = Some(duration_ms(submit_at.elapsed()));
         let detail = fetch_detail_direct(handle, &ts).ok();
         return Ok(build_send_report(
@@ -362,7 +346,7 @@ fn wait_for_completion(
             None,
             final_render_ms,
             is_reply,
-            user_message_ts.as_deref(),
+            user_message_ts.as_ref(),
             prev_reply_ts.as_deref(),
         ));
     }
@@ -388,7 +372,7 @@ fn wait_for_completion(
         &ts,
         submitted_seq,
         is_reply,
-        user_message_ts.as_deref(),
+        user_message_ts.as_ref(),
         prev_reply_ts.as_deref(),
         submit_at,
         submit_ms,
@@ -433,11 +417,8 @@ fn wait_for_completion(
                 }
                 if is_reply && status != Status::Failed {
                     if let Some(msg) = &message {
-                        if !is_fresh_answer(
-                            msg,
-                            user_message_ts.as_deref(),
-                            prev_reply_ts.as_deref(),
-                        ) {
+                        if !is_fresh_answer(msg, user_message_ts.as_ref(), prev_reply_ts.as_deref())
+                        {
                             continue;
                         }
                     } else {
@@ -488,7 +469,7 @@ fn wait_for_completion(
                     first_token_ms,
                     final_render_ms,
                     is_reply,
-                    user_message_ts.as_deref(),
+                    user_message_ts.as_ref(),
                     prev_reply_ts.as_deref(),
                 ));
             }
@@ -500,7 +481,7 @@ fn wait_for_completion(
                     &ts,
                     submitted_seq,
                     is_reply,
-                    user_message_ts.as_deref(),
+                    user_message_ts.as_ref(),
                     prev_reply_ts.as_deref(),
                     submit_at,
                     submit_ms,
@@ -516,7 +497,7 @@ fn wait_for_completion(
                     &ts,
                     submitted_seq,
                     is_reply,
-                    user_message_ts.as_deref(),
+                    user_message_ts.as_ref(),
                     prev_reply_ts.as_deref(),
                     submit_at,
                     submit_ms,
@@ -543,7 +524,7 @@ fn wait_for_completion(
         &ts,
         submitted_seq,
         is_reply,
-        user_message_ts.as_deref(),
+        user_message_ts.as_ref(),
         prev_reply_ts.as_deref(),
         submit_at,
         submit_ms,
@@ -572,7 +553,8 @@ fn spawn_sse_waiter(
     let member = handle.shared.member.clone();
     let shared = Arc::clone(&handle.shared);
     let stream_ts = ts.to_owned();
-    let path = format!("/api/hex/tasks/{stream_ts}/stream");
+    let suffix = if shared.tasks_mode { "?mode=tasks" } else { "" };
+    let path = format!("/api/hex/tasks/{stream_ts}/stream{suffix}");
 
     let stream_tx = event_tx.clone();
     let spawned = thread::Builder::new()
@@ -616,7 +598,7 @@ fn check_settled_in_state(
     ts: &str,
     submitted_seq: u64,
     is_reply: bool,
-    user_message_ts: Option<&str>,
+    user_message_ts: Option<&super::sync::Receipt>,
     prev_reply_ts: Option<&str>,
     submit_at: Instant,
     submit_ms: f64,
@@ -673,15 +655,17 @@ fn build_send_report(
     first_token_ms: Option<f64>,
     final_render_ms: Option<f64>,
     is_reply: bool,
-    user_message_ts: Option<&str>,
+    user_message_ts: Option<&super::sync::Receipt>,
     prev_reply_ts: Option<&str>,
 ) -> SlippySendReport {
     let messages = detail.map(|d| d.messages).unwrap_or_default();
-    let (answer, answer_ts) = if let Some(msg) = done_message {
+    let (answer, answer_ts) = if let Some(msg) =
+        done_message.filter(|m| !is_reply || is_fresh_answer(m, user_message_ts, prev_reply_ts))
+    {
         (Some(msg.text), Some(msg.ts))
     } else if let Some(msg) = find_answer(&messages, is_reply, user_message_ts, prev_reply_ts) {
         (Some(msg.text.clone()), Some(msg.ts.clone()))
-    } else if let Some(text) = fallback_stream_text.filter(|t| !t.trim().is_empty()) {
+    } else if let Some(text) = fallback_stream_text.filter(|t| !is_reply && !t.trim().is_empty()) {
         (Some(text.to_owned()), None)
     } else {
         (None, None)
@@ -711,7 +695,7 @@ fn latest_assistant(messages: &[Message]) -> (Option<String>, Option<String>) {
 fn find_answer<'a>(
     messages: &'a [Message],
     is_reply: bool,
-    user_message_ts: Option<&str>,
+    user_message_ts: Option<&super::sync::Receipt>,
     prev_reply_ts: Option<&str>,
 ) -> Option<&'a Message> {
     messages.iter().rev().find(|msg| {
@@ -722,14 +706,20 @@ fn find_answer<'a>(
 
 fn is_fresh_answer(
     msg: &Message,
-    user_message_ts: Option<&str>,
+    user_message_ts: Option<&super::sync::Receipt>,
     prev_reply_ts: Option<&str>,
 ) -> bool {
     if prev_reply_ts == Some(msg.ts.as_str()) {
         return false;
     }
     match user_message_ts {
-        Some(baseline) => ts_newer(&msg.ts, baseline),
+        Some(receipt) => match (msg.seq, receipt.seq) {
+            (Some(seq), Some(boundary)) => seq > boundary,
+            _ => receipt
+                .ts
+                .as_deref()
+                .is_none_or(|baseline| ts_newer(&msg.ts, baseline)),
+        },
         None => true,
     }
 }
@@ -743,5 +733,30 @@ fn ts_newer(candidate: &str, baseline: &str) -> bool {
     match (parse_ts(candidate), parse_ts(baseline)) {
         (Some(a), Some(b)) => a > b,
         _ => candidate != baseline,
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    #[test]
+    fn freshness_uses_the_ack_even_when_the_default_thread_has_old_answers() {
+        let receipt = super::super::sync::Receipt {
+            seq: Some(7),
+            ts: Some("1200000000.000002".into()),
+        };
+        let mut msg = Message {
+            seq: Some(6),
+            ts: "1200000000.000003".into(),
+            role: Role::Assistant,
+            text: "old".into(),
+            files: vec![],
+        };
+        assert!(!is_fresh_answer(&msg, Some(&receipt), None));
+        msg.seq = Some(8);
+        assert!(is_fresh_answer(&msg, Some(&receipt), None));
+        msg.seq = None;
+        msg.ts = "1200000000.000001".into();
+        assert!(!is_fresh_answer(&msg, Some(&receipt), None));
     }
 }
