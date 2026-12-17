@@ -385,7 +385,16 @@ pub(in crate::rune_ui) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<E
                 let selected =
                     ui.lab_store.slippy.snapshot.selection.as_deref() == Some(task.ts.as_str());
                 let unread = ui.lab_store.slippy.snapshot.unread.contains(&task.ts);
-                task_row(p, task, selected, unread)
+                let row = task_row(p, task, selected, unread);
+                if !data.snapshot.threads_capable || task.ts == slippy::DEFAULT_TS {
+                    return row;
+                }
+                let task = task.clone();
+                row.a11y_action("archive", tr("Archive"), move |_: &mut Ui, _| {
+                    if let Ok(handle) = slippy::handle() {
+                        handle.patch_thread(&task, slippy::Patch::Archived(true));
+                    }
+                })
             }),
     );
     if data.snapshot.threads_capable && data.snapshot.tasks.iter().any(|t| t.archived) {

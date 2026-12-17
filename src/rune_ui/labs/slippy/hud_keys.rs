@@ -202,9 +202,9 @@ impl SlippyHud {
             let index = tasks
                 .iter()
                 .position(|t| Some(&t.ts) == self.snapshot.selection.as_ref());
-            let next = if event.is_command('[') {
+            let next = if event.key == Key::Up {
                 index.map_or(n - 1, |i| (i + n - 1) % n)
-            } else if event.is_command(']') {
+            } else if event.key == Key::Down {
                 index.map_or(0, |i| (i + 1) % n)
             } else if let Some(i) = ('1'..='9').position(|c| event.is_command(c)) {
                 i

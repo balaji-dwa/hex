@@ -1,8 +1,7 @@
 //! A pinned sibling leaves the card (including its resize hit regions) anchored.
 use super::super::{
-    hud_tasks_view::single_glass,
-    hud_view::{HudState, action_icon, age_for, task_key},
-    pane::row_status,
+    hud_tasks_view::{mini_pulsing_dot, single_glass, slate_accent},
+    hud_view::{HudState, age_for, task_key},
 };
 use super::{
     HudMode, InkState, InputPhase, SlippyHud, Target,
@@ -11,13 +10,11 @@ use super::{
 use crate::{
     desktop::i18n::tr,
     rune_ui::controls::{Paint, status_dot},
-    slippy::{DEFAULT_TS, Patch, Task},
+    slippy::{DEFAULT_TS, Patch, Status, Task},
 };
 use rune::{Cursor, El, KeyEvent, ScrollSpec, Transition, Tx, col, icon, row, text, text_input};
 use rune_kit::ScrollBar;
-use rune_theme_opencode::icons::{
-    ARCHIVE, CHEVRON_DOWN, CHEVRON_RIGHT, PENCIL_LINE, PLUS_SMALL, SIDEBAR,
-};
+use rune_theme_opencode::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, PLUS_SMALL, SIDEBAR};
 
 const WIDTH: f32 = 222.;
 const GAP: f32 = 8.;
@@ -33,22 +30,23 @@ pub(in crate::rune_ui::labs::slippy) fn visible(hud: &SlippyHud) -> bool {
         )
 }
 
-fn dot(hud: &SlippyHud, task: &Task, p: Paint) -> El {
-    let unread = hud.snapshot.unread.contains(&task.ts);
-    let (_, color) = row_status(p, task.status, unread);
-    status_dot(if unread {
-        p.accent()
-    } else {
-        color.unwrap_or(p.faint())
-    })
-    .size(6., 6.)
-    .radius(3.)
-    .a11y_hidden()
+fn dot(hud: &SlippyHud, task: &Task, p: Paint, dark: bool) -> Option<El> {
+    let color = match task.status {
+        Status::Running => return Some(mini_pulsing_dot(p, dark)),
+        Status::Waiting => p.warning(),
+        Status::Failed => p.danger(),
+        Status::Queued | Status::Done if hud.snapshot.unread.contains(&task.ts) => {
+            slate_accent(p, dark)
+        }
+        Status::Queued | Status::Done => return None,
+    };
+    Some(status_dot(color).size(6., 6.).radius(3.))
 }
 
 pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
     hud: &SlippyHud,
     p: Paint,
+    dark: bool,
     state: HudState<S>,
 ) -> Option<El> {
     if !hud.snapshot.threads_capable
@@ -87,7 +85,7 @@ pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
         .cursor(Cursor::Pointer)
         .on_press(move |m: &mut S, tx: &mut Tx| state(m).toggle_rail(tx))
         .child(icon(&SIDEBAR, 14.).color(p.muted()).a11y_hidden())
-        .children(hud.selected().map(|t| dot(hud, t, p)))
+        .children(hud.selected().and_then(|t| dot(hud, t, p, dark)))
         .child(
             text(title)
                 .font(p.k.ty.ui_medium)
@@ -99,10 +97,10 @@ pub(in crate::rune_ui::labs::slippy) fn header<S: 'static>(
         .children((unread > 0).then(|| {
             text(unread.to_string())
                 .font(p.meta())
-                .color(p.accent())
+                .color(slate_accent(p, dark))
                 .px(4.)
                 .radius(8.)
-                .fill(p.accent().alpha(0.12))
+                .fill(slate_accent(p, dark).alpha(0.12))
                 .label(format!("{} {unread}", tr("Unread")))
         }));
     Some(row().pt(8.).px(44.).justify_center().child(toggle))
@@ -165,7 +163,7 @@ pub(in crate::rune_ui::labs::slippy) fn attach<S: 'static>(
                 ),
         )
         .child(input(hud, p, state, false))
-        .child(directory(hud, p, state))
+        .child(directory(hud, p, dark, state))
         .children(hud.snapshot.error.map(|e| {
             text(tr(e.message()))
                 .font(p.meta())
@@ -222,23 +220,33 @@ fn input<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>, rename: bool
     } else {
         (FILTER, tr("Filter…"), &hud.rail.filter)
     };
-    let field = text_input(edit, p.description())
-        .key(key)
-        .label(label)
-        .placeholder(label, p.faint())
-        .w_full()
-        .min_w(0.)
-        .color(p.text())
-        .caret(p.text(), p.k.selection())
-        .on_edit(move |m: &mut S| {
-            let rail = &mut state(m).rail;
-            if rename {
-                &mut rail.rename.as_mut().unwrap().1
-            } else {
-                &mut rail.filter
-            }
-        })
-        .on_input_key(move |m: &mut S, event: &KeyEvent, tx| state(m).key(event, tx));
+    let field = text_input(
+        edit,
+        if rename {
+            p.k.ty.ui_medium
+        } else {
+            p.description()
+        },
+    )
+    .key(key)
+    .label(label)
+    .placeholder(label, p.faint())
+    .w_full()
+    .min_w(0.)
+    .color(p.text())
+    .caret(p.text(), p.k.selection())
+    .on_edit(move |m: &mut S| {
+        let rail = &mut state(m).rail;
+        if rename {
+            &mut rail.rename.as_mut().unwrap().1
+        } else {
+            &mut rail.filter
+        }
+    })
+    .on_input_key(move |m: &mut S, event: &KeyEvent, tx| state(m).key(event, tx));
+    if rename {
+        return field.shrink();
+    }
     row()
         .h(28.)
         .px(8.)
@@ -249,7 +257,7 @@ fn input<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>, rename: bool
         .child(field)
 }
 
-fn directory<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
+fn directory<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: HudState<S>) -> El {
     let query = hud.rail.filter.text.trim().to_lowercase();
     let matches = |t: &&Task| t.title.to_lowercase().contains(&query);
     let mut list = col().key("conversation-rows").gap(2.);
@@ -319,16 +327,7 @@ fn directory<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
         if !matches(&task) {
             continue;
         }
-        if hud
-            .rail
-            .rename
-            .as_ref()
-            .is_some_and(|(t, _)| t.ts == task.ts)
-        {
-            list = list.child(input(hud, p, state, true));
-        } else {
-            list = list.child(thread(hud, p, state, task, i));
-        }
+        list = list.child(thread(hud, p, dark, state, task, i));
     }
     let expanded = hud.rail.archived;
     list = list.child(
@@ -410,6 +409,7 @@ fn directory<S: 'static>(hud: &SlippyHud, p: Paint, state: HudState<S>) -> El {
 fn thread<S: 'static>(
     hud: &SlippyHud,
     p: Paint,
+    dark: bool,
     state: HudState<S>,
     task: &Task,
     index: usize,
@@ -427,77 +427,78 @@ fn thread<S: 'static>(
     } else {
         age_for(hud, task.updated_at)
     };
-    let select = row()
+    let editing = hud
+        .rail
+        .rename
+        .as_ref()
+        .is_some_and(|(t, _)| t.ts == task.ts);
+    let mut title = if editing {
+        input(hud, p, state, true)
+    } else {
+        text(task.title.clone())
+            .font(p.k.ty.ui_medium)
+            .color(p.text())
+            .shrink()
+            .min_w(0.)
+            .truncate()
+    };
+    if selected && !editing {
+        let rename = task.clone();
+        title = title
+            .key("thread-rename")
+            .role("button")
+            .label(format!("{} {}", tr("Rename"), task.title))
+            .shortcut_hint("⌘R")
+            .cursor(Cursor::Pointer)
+            .on_press(move |m: &mut S, tx: &mut Tx| state(m).rename(rename.clone(), tx));
+    }
+    let mut item = col()
         .key(task_key(&task.ts))
-        .role("button")
         .label(task.title.clone())
         .description(&subtitle)
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .center_y()
-        .gap(6.)
+        .px(8.)
         .py(6.)
-        .cursor(Cursor::Pointer)
-        .on_press(move |m: &mut S, tx: &mut Tx| state(m).choose(target.clone(), tx))
-        .child(dot(hud, task, p))
+        .gap(2.)
+        .radius(p.k.radius.md)
         .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .gap(2.)
+            row()
+                .center_y()
+                .justify_between()
+                .gap(8.)
+                .child(title)
+                .children(dot(hud, task, p, dark)),
+        )
+        .child(
+            row()
+                .gap(8.)
+                .center_y()
+                .children((index < 9).then(|| {
+                    text(format!("⌘{}", index + 1))
+                        .font(p.tabular(p.meta()))
+                        .color(p.faint())
+                }))
                 .child(
-                    text(task.title.clone())
-                        .font(p.k.ty.ui_medium)
-                        .color(p.text())
+                    text(subtitle)
+                        .font(p.tabular(p.meta()))
+                        .color(p.muted())
+                        .shrink()
                         .truncate(),
-                )
-                .child(
-                    row()
-                        .gap(6.)
-                        .center_y()
-                        .child(
-                            text(subtitle)
-                                .font(p.meta())
-                                .color(p.muted())
-                                .shrink()
-                                .truncate(),
-                        )
-                        .children((index < 9).then(|| {
-                            text(format!("⌘{}", index + 1))
-                                .font(p.meta())
-                                .color(p.faint())
-                        })),
                 ),
         );
-    let mut item = row()
-        .key(format!("thread-{}", task.ts))
-        .pl(8.)
-        .pr(4.)
-        .center_y()
-        .radius(p.k.radius.md)
-        .hover(p.k.c.hover)
-        .child(select);
     if selected {
-        let rename = task.clone();
-        item = item.fill(p.k.c.layer_02).child(action_icon(
-            p,
-            "thread-rename",
-            &PENCIL_LINE,
-            tr("Rename"),
-            move |m: &mut S, tx| state(m).rename(rename.clone(), tx),
-        ));
-        if task.ts != DEFAULT_TS {
-            let archive = task.clone();
-            item = item.child(action_icon(
-                p,
-                "thread-archive",
-                &ARCHIVE,
-                tr("Archive"),
-                move |m: &mut S, tx| state(m).patch(&archive, Patch::Archived(true), tx),
-            ));
-        }
+        item = item.role("group").fill(p.k.c.layer_02);
+    } else {
+        item = item
+            .role("button")
+            .hover(p.k.c.hover)
+            .cursor(Cursor::Pointer)
+            .on_press(move |m: &mut S, tx: &mut Tx| state(m).choose(target.clone(), tx));
+    }
+    if task.ts != DEFAULT_TS {
+        let archive = task.clone();
+        item = item.a11y_action("archive", tr("Archive"), move |m: &mut S, tx| {
+            state(m).patch(&archive, Patch::Archived(true), tx)
+        });
     }
     item
 }

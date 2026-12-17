@@ -617,6 +617,71 @@ fn rail_flips_without_covering_the_card_or_the_top_resize_strip() {
 }
 
 #[test]
+fn only_command_arrows_cycle_threads_and_bare_arrows_move_the_caret() {
+    let mut rt = single(super::rail_fixture("slippy-hud-rail"));
+    rt.update(|_, tx| tx.focus(COMPOSER, false));
+    rt.frame(0.);
+    press(&mut rt, Key::Text("one\ntwo".into()), Mods::default());
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    let first = rt.state.snapshot.target.clone();
+    press(&mut rt, Key::Up, Mods::default());
+    assert_eq!(rt.state.snapshot.target, first);
+    assert!(rt.state.draft().unwrap().focus <= 3);
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(rt.state.snapshot.target, first);
+    assert!(rt.state.draft().unwrap().focus >= 4);
+    for mods in [
+        Mods { shift: true, ..cmd },
+        Mods { alt: true, ..cmd },
+        Mods { ctrl: true, ..cmd },
+    ] {
+        for arrow in [Key::Up, Key::Down] {
+            press(&mut rt, arrow, mods);
+            assert_eq!(rt.state.snapshot.target, first);
+        }
+    }
+    for old in ['[', ']'] {
+        press(&mut rt, Key::Command(old), cmd);
+        assert_eq!(rt.state.snapshot.target, first);
+    }
+    press(&mut rt, Key::Up, cmd);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Summarize customer calls"
+    );
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(rt.state.snapshot.target, first);
+    assert_eq!(rt.state.draft().unwrap().text, "one\ntwo");
+}
+
+#[test]
+fn click_selects_a_thread_then_its_title_renames_in_place() {
+    let mut rt = single(super::rail_fixture("slippy-hud-rail"));
+    let key = hud_view::task_key(&rt.state.snapshot.tasks[1].ts);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Review onboarding notes"
+    );
+    assert!(rt.state.rail.rename.is_none());
+    let [left, top, ..] = rect(&rt, "thread-rename");
+    rt.pointer_down(left + 4., top + 4.);
+    rt.pointer_up(left + 4., top + 4.);
+    rt.frame(0.);
+    let [x, y, ..] = rect(&rt, super::keys::RENAME);
+    assert_eq!((x, y), (left, top));
+    press(&mut rt, Key::Text("Revised".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.selected().unwrap().title, "Revised");
+}
+
+#[test]
 fn commands_and_composer_keep_working_during_default_send() {
     use crate::slippy::Target;
     let mut hud = fixture(false);
@@ -646,12 +711,16 @@ fn commands_and_composer_keep_working_during_default_send() {
     assert!(rt.state.can_send());
     press(&mut rt, Key::Command('1'), cmd);
     assert_eq!(rt.state.draft().unwrap().text, "follow-up");
-    press(&mut rt, Key::Command(']'), cmd);
+    for arrow in [Key::Up, Key::Down] {
+        press(&mut rt, arrow, Mods::default());
+        assert!(rt.state.sending());
+    }
+    press(&mut rt, Key::Down, cmd);
     assert_eq!(
         rt.state.selected().unwrap().title,
         "Review onboarding notes"
     );
-    press(&mut rt, Key::Command('['), cmd);
+    press(&mut rt, Key::Up, cmd);
     assert!(rt.state.sending());
 }
 

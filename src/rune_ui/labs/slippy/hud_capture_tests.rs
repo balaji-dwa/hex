@@ -121,6 +121,42 @@ fn shield_drag_click_and_floating_cancel_are_separate_targets() {
 }
 
 #[test]
+fn opening_a_live_walkthrough_focuses_the_composer_until_the_user_clicks_away() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, tx| {
+        hud.snapshot.threads_capable = true;
+        hud.present(HudMode::Hidden, tx);
+    });
+    rt.frame(0.);
+    rt.update(|hud, tx| {
+        assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::Off));
+        hud.present(HudMode::Interactive, tx);
+    });
+    rt.frame(0.);
+    assert_eq!(rt.presented_focus_key(), Some(COMPOSER));
+    rt.key(KeyEvent {
+        key: Key::Text("draft".into()),
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.draft().unwrap().text, "draft");
+    rt.key(KeyEvent {
+        key: Key::Command('k'),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-rail").is_some());
+    rt.update(|hud, tx| hud.on_focus(false, tx));
+    rt.frame(0.);
+    assert_eq!(rt.presented_focus_key(), None);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.state.capture.phase, InputPhase::Walk(InkState::Off));
+}
+
+#[test]
 fn tap_records_under_the_chat_and_close_discards_it_with_the_chat() {
     let mut rt = runtime("mac-slippy-chat-show", false);
     rt.update(|hud, _| hud.draft_mut().text = "draft".into());

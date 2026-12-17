@@ -47,7 +47,7 @@ fn slate_hover() -> Color {
     rune::color::hex("#5A7894").unwrap_or_else(slate)
 }
 
-fn slate_accent(p: Paint, dark: bool) -> Color {
+pub(super) fn slate_accent(p: Paint, dark: bool) -> Color {
     if dark {
         rune::color::hex("#7EA1BF").unwrap_or_else(|| p.accent())
     } else {
@@ -321,7 +321,7 @@ fn interactive_panel<S: 'static>(hud: &SlippyHud, p: Paint, dark: bool, state: H
 
     single_glass(p, dark, "slippy-hud-thread", hud.panel_width())
         .on_hover_change(move |model: &mut S, inside, _| state(model).chat_hovered = inside)
-        .children(super::hud::rail::header(hud, p, state))
+        .children(super::hud::rail::header(hud, p, dark, state))
         .child(viewport)
         .child(divider(p, dark))
         .child(composer_tray(

@@ -234,13 +234,9 @@ impl SlippyHud {
                 self.refresh(tx);
                 if let Some(overlay) = overlay {
                     overlay.show();
-                    if !self.capture.phase.live() {
-                        overlay.request_keys();
-                    }
+                    overlay.request_keys();
                 }
-                if !self.capture.phase.live() {
-                    tx.focus_when_shown(COMPOSER, false);
-                }
+                tx.focus_when_shown(COMPOSER, false);
             }
         }
         true

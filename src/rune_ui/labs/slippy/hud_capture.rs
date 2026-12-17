@@ -582,8 +582,8 @@ impl SlippyHud {
         let Some(action) = gesture(HudGestureMachine::start_walkthrough) else {
             return;
         };
-        // Hand keys back to the app being narrated, as a walkthrough
-        // started from the chord does.
+        // Record starts inside an already open chat. Return keys to the
+        // narrated app until the user clicks back into the composer.
         self.had_keys = false;
         self.blur_draft();
         tx.blur();
