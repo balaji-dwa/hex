@@ -778,7 +778,7 @@ fn hidden_capture_starts_fresh_and_record_inside_chat_keeps_its_target() {
 }
 
 #[test]
-fn empty_new_conversation_is_not_saved_on_close_or_switch_and_cmd_arrows_reach_drafts() {
+fn empty_new_conversation_survives_cycling_in_session_and_drops_on_close() {
     use crate::slippy::Target;
 
     let mut rt = single(super::rail_fixture("slippy-hud-rail"));
@@ -787,25 +787,40 @@ fn empty_new_conversation_is_not_saved_on_close_or_switch_and_cmd_arrows_reach_d
         ..Default::default()
     };
 
-    // Open a new conversation, leave it empty, and close the HUD -> discarded.
+    // Open a new conversation, leave it empty, and cycle away -> stays alive during the session.
     press(&mut rt, Key::Command('n'), cmd);
-    assert!(matches!(rt.state.snapshot.target, Target::Local(_)));
+    let empty_target = rt.state.snapshot.target.clone();
+    assert!(matches!(empty_target, Target::Local(_)));
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(rt.state.selected().unwrap().title, "Draft the launch brief");
+    assert_eq!(rt.state.local_targets(), vec![empty_target.clone()]);
+
+    // Cmd+Up cycles right back to the empty draft tab in the same session.
+    press(&mut rt, Key::Up, cmd);
+    assert_eq!(rt.state.snapshot.target, empty_target);
+
+    // Closing the HUD from the empty draft drops it and restores a server thread.
     rt.update(|h, tx| h.close(tx));
     rt.frame(0.);
     assert_eq!(rt.state.mode, HudMode::Hidden);
     assert!(!matches!(rt.state.snapshot.target, Target::Local(_)));
     assert!(rt.state.local_targets().is_empty());
 
-    // Reopen, create an empty conversation, switch away -> empty tab is pruned.
+    // Reopen, create an empty conversation, cycle to a server thread, then close -> empty tab drops on close.
     rt.update(|h, tx| h.open(tx));
     rt.frame(0.);
     press(&mut rt, Key::Command('n'), cmd);
-    assert!(matches!(rt.state.snapshot.target, Target::Local(_)));
+    let second_empty = rt.state.snapshot.target.clone();
+    assert!(matches!(second_empty, Target::Local(_)));
     press(&mut rt, Key::Down, cmd);
-    assert!(!matches!(rt.state.snapshot.target, Target::Local(_)));
+    assert_eq!(rt.state.local_targets(), vec![second_empty]);
+    rt.update(|h, tx| h.close(tx));
+    rt.frame(0.);
     assert!(rt.state.local_targets().is_empty());
 
-    // Create a conversation with typed text -> kept on switch and close, reachable via Cmd+Up/Down.
+    // Reopen, create a conversation with typed text -> kept on switch and close, reachable via Cmd+Up/Down.
+    rt.update(|h, tx| h.open(tx));
+    rt.frame(0.);
     press(&mut rt, Key::Command('n'), cmd);
     press(
         &mut rt,

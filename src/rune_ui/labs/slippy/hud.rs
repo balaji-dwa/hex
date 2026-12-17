@@ -128,6 +128,7 @@ pub(in crate::rune_ui) struct SlippyHud {
     pub(super) insets: ScreenInsets,
     pub(super) size: resize::PanelSize,
     display_id: Option<u32>,
+    session_locals: Vec<String>,
     drafts: HashMap<Target, TextEdit>,
     pending: HashMap<Target, Submission>,
     errors: HashMap<Target, Error>,
@@ -312,6 +313,11 @@ impl SlippyHud {
         if snapshot.version != self.snapshot.version {
             let target = self.snapshot.target.clone();
             self.snapshot = snapshot;
+            if let Target::Local(id) = &target
+                && !matches!(self.snapshot.target, Target::Local(_))
+            {
+                self.session_locals.retain(|existing| existing != id);
+            }
             if self.mode == HudMode::Interactive && self.snapshot.target != target {
                 tx.focus(COMPOSER, false);
             }
@@ -367,10 +373,11 @@ impl SlippyHud {
     }
 
     fn promote_draft(&mut self, target: &Target, ts: &str) {
-        if matches!(target, Target::Local(_))
-            && let Some(draft) = self.drafts.remove(target)
-        {
-            self.drafts.entry(Target::server(ts)).or_insert(draft);
+        if let Target::Local(id) = target {
+            self.session_locals.retain(|existing| existing != id);
+            if let Some(draft) = self.drafts.remove(target) {
+                self.drafts.entry(Target::server(ts)).or_insert(draft);
+            }
         }
     }
 

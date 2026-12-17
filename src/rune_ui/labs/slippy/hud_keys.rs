@@ -39,12 +39,13 @@ impl SlippyHud {
 
     pub(super) fn local_targets(&self) -> Vec<Target> {
         let mut ids: Vec<String> = self
-            .drafts
+            .session_locals
             .iter()
-            .filter_map(|(t, d)| match t {
+            .cloned()
+            .chain(self.drafts.iter().filter_map(|(t, d)| match t {
                 Target::Local(id) if !d.text.trim().is_empty() => Some(id.clone()),
                 _ => None,
-            })
+            }))
             .chain(self.pending.keys().filter_map(|t| match t {
                 Target::Local(id) => Some(id.clone()),
                 _ => None,
@@ -78,6 +79,7 @@ impl SlippyHud {
     }
 
     pub(super) fn discard_empty_local_target(&mut self) {
+        self.session_locals.clear();
         self.prune_empty_local_drafts();
         let Target::Local(id) = self.snapshot.target.clone() else {
             return;
@@ -106,7 +108,11 @@ impl SlippyHud {
 
     pub(super) fn choose(&mut self, target: Target, tx: &mut Tx) {
         self.blur_draft();
-        self.prune_empty_local_drafts();
+        if let Target::Local(id) = &target
+            && !self.session_locals.iter().any(|existing| existing == id)
+        {
+            self.session_locals.push(id.clone());
+        }
         self.at_bottom = false;
         self.rail.rename = None;
         self.rail.filter = TextEdit::default();
@@ -138,6 +144,16 @@ impl SlippyHud {
     }
 
     pub(super) fn new_chat(&mut self, tx: &mut Tx) {
+        if let Some(existing) = self
+            .session_locals
+            .iter()
+            .find(|id| !self.local_has_entry(&Target::Local((*id).clone())))
+            .cloned()
+        {
+            self.choose(Target::Local(existing), tx);
+            self.rail.open = true;
+            return;
+        }
         if let Ok(id) = slippy::idempotency_key() {
             self.choose(Target::Local(id), tx);
             self.rail.open = true;
