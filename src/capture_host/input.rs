@@ -427,6 +427,36 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
     receive
 }
 
+/// Toggles independent screen recording from any thread: stops an active
+/// recording clip, or starts one on the display under the pointer. An
+/// Annotate capture or replay is refused rather than stopped, and the
+/// recording feature must be on. Returns whether the command reached the
+/// listener; the capture snapshot reports what happened next.
+pub fn toggle_screen_recording() -> bool {
+    if !crate::app_settings::screen_recording_on() {
+        return false;
+    }
+    let Some(control) = recording_toggle_control(&snapshot()) else {
+        return false;
+    };
+    send_to_listener(control).is_ok()
+}
+
+/// The control [`toggle_screen_recording`] sends for `current`: Stop for a
+/// recording clip, a new clip when nothing records, and nothing while
+/// Annotate or a replay owns the active recording.
+pub(super) fn recording_toggle_control(current: &CaptureSnapshot) -> Option<CaptureControl> {
+    match &current.recording {
+        Some(recording) if recording.clip => {
+            Some(CaptureControl::Scrawl(ScrawlCaptureAction::Stop))
+        }
+        Some(_) => None,
+        None => Some(CaptureControl::Command(CaptureCommand::Clip(
+            CaptureTarget::Pointer,
+        ))),
+    }
+}
+
 impl ShortcutActivity {
     /// What a press asks for on Linux and Windows while nothing records: it
     /// records at once. A press while recording is a tap or a hold, decided

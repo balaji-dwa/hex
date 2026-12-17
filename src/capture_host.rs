@@ -12,8 +12,9 @@
 //! `SealedCapture::finish` ([`AudioIn::External`]), and its words come from
 //! the dictation engine's loaded model as foreground work. The engine runs
 //! with [`SharedResources::none`]: no ingest server, delivery retries, or
-//! global shortcuts. [`CaptureHost::start`] does nothing unless the
-//! experiment is on and the person turned captures on (`capture.enabled`).
+//! global shortcuts. [`CaptureHost::start`] runs while either Annotate
+//! (`capture.enabled`) or screen recording (`screen_recording_on`) is on,
+//! and each feature authorizes only its own commands and services.
 //!
 //! Slippy visual sessions share the microphone lease and model, bypassing
 //! the standalone bundle, recording, and clipboard paths.
@@ -66,6 +67,8 @@ use collector::collect;
 pub(crate) mod context_probe;
 pub(crate) mod drawing;
 mod engine;
+mod features;
+use features::Features;
 mod handoff;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
@@ -76,15 +79,20 @@ mod log_privacy_tests;
 mod microphone;
 mod outcomes;
 mod own_windows;
+#[cfg(test)]
+mod recording_tests;
 pub(crate) use microphone::recording_level;
 #[cfg(target_os = "macos")]
 pub(crate) mod paste_source;
 mod permissions;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod portable_delivery;
 mod replay;
 pub(crate) mod routing;
 #[cfg(target_os = "macos")]
 mod screen_access;
 mod sink;
+pub(crate) mod staging;
 mod timeline;
 #[cfg(target_os = "macos")]
 pub(crate) mod visual;
@@ -104,7 +112,6 @@ pub use drawing::{
 };
 #[cfg(test)]
 use outcomes::Feed;
-#[cfg(target_os = "macos")]
 pub use outcomes::snapshot;
 use outcomes::{CaptureEnd, LIVE_OUTCOMES, Outcomes, SharedOutcomes, lock};
 pub use outcomes::{CaptureSnapshot, SettledCapture, watch};
@@ -120,6 +127,8 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use own_windows::sync_screenshot_pin_windows;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
     DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
@@ -332,8 +341,8 @@ pub enum CaptureCommand {
     /// Starts an Annotate capture triggered by holding Shift in Labs › Unified capture.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     StartShift(CaptureTarget),
-    /// Labs › Screenshots' recording: goes to [`on_clip_written`] instead of clipboard/router.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A screen recording: delivered to the screenshots card on macOS or
+    /// `portable_delivery::written` elsewhere, never copied or routed.
     Clip(CaptureTarget),
     /// Looks for a cabled iPhone off the listener's thread ([`CaptureSnapshot::phone`]).
     FindPhone,
@@ -620,6 +629,8 @@ use finish::{
     corrected_words, finish_captures, join_by, log_events, new_bundle_dir, remove_bundle, word_lag,
 };
 use input::LiveInput;
+#[cfg(test)]
+use input::recording_toggle_control;
 pub use input::*;
 #[cfg(target_os = "macos")]
 pub use lifecycle::quit_scrawl;
@@ -736,8 +747,13 @@ pub struct CaptureHost {
     retention: Option<(SyncSender<()>, JoinHandle<()>)>,
     outcomes: SharedOutcomes,
     finisher: Option<(SyncSender<FinishJob>, JoinHandle<()>)>,
-    /// The `capture-route` thread.
+    /// Which features may start or steer a capture.
+    features: Features,
+    /// The `capture-route` thread, only while Annotate is on.
     routes: Option<routing::Routes>,
+    /// The live routing sender shared with `capture-finish`; `None` while
+    /// Annotate is off, so recording-only hosts never route.
+    route_jobs: Arc<Mutex<Option<SyncSender<routing::Job>>>>,
     /// Collectors of ended captures, until they exit.
     ended: Vec<JoinHandle<()>>,
     /// A `capture-phone` thread is looking for an iPhone.
@@ -959,7 +975,7 @@ mod tests {
         CaptureInstant::from_nanos(90_000_000_000 + ms * 1_000_000)
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1183,7 +1199,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeTimeline {
+    pub(super) struct FakeTimeline {
         open: Mutex<Option<SyncSender<CaptureAudio>>>,
         /// The end of the audio fed so far.
         fed: Mutex<Option<CaptureInstant>>,
@@ -1221,7 +1237,7 @@ mod tests {
     }
 
     impl FakeTimeline {
-        fn feed(&self, samples: usize, through: CaptureInstant) {
+        pub(super) fn feed(&self, samples: usize, through: CaptureInstant) {
             *self.fed.lock().unwrap() = Some(through);
             let open = self.open.lock().unwrap();
             open.as_ref()
@@ -1235,7 +1251,7 @@ mod tests {
         }
     }
 
-    struct FakeTranscriber;
+    pub(super) struct FakeTranscriber;
 
     impl Transcriber for FakeTranscriber {
         fn transcribe(&self, audio: &RecordedAudio) -> anyhow::Result<Option<TranscriptData>> {
@@ -1269,9 +1285,9 @@ mod tests {
 
     /// Scrawl's engine minus the screen: it writes the bundle with Scrawl's
     /// own writer from the audio Hex hands it and no frames.
-    struct FakeEngine {
+    pub(super) struct FakeEngine {
         transcriber: Arc<dyn Transcriber>,
-        starts: Mutex<Vec<Start>>,
+        pub(super) starts: Mutex<Vec<Start>>,
         steps: Steps,
         refuse: bool,
         phones: Vec<String>,
@@ -1282,7 +1298,7 @@ mod tests {
     type Steps = Arc<Mutex<Vec<(&'static str, PathBuf)>>>;
 
     impl FakeEngine {
-        fn new(transcriber: Arc<dyn Transcriber>) -> Arc<Self> {
+        pub(super) fn new(transcriber: Arc<dyn Transcriber>) -> Arc<Self> {
             Arc::new(Self {
                 transcriber,
                 starts: Mutex::default(),
@@ -1405,14 +1421,14 @@ mod tests {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
-    fn report(reply: ControlReply) -> ScrawlCaptureReport {
+    pub(super) fn report(reply: ControlReply) -> ScrawlCaptureReport {
         match reply {
             ControlReply::ScrawlCapture(report) => *report,
             other => panic!("unexpected reply {other:?}"),
         }
     }
 
-    fn wait_for_last(
+    pub(super) fn wait_for_last(
         host: &mut CaptureHost,
         audio: &FakeTimeline,
         bundle: &Path,

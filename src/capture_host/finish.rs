@@ -226,7 +226,7 @@ pub(super) fn log_events(events: Receiver<Event>) {
 pub(super) fn finish_captures(
     jobs: Receiver<FinishJob>,
     outcomes: &Mutex<Outcomes>,
-    routes: &SyncSender<routing::Job>,
+    route_jobs: &Mutex<Option<SyncSender<routing::Job>>>,
 ) {
     for FinishJob {
         bundle,
@@ -250,9 +250,12 @@ pub(super) fn finish_captures(
                         route: None,
                     },
                 );
+                #[cfg(target_os = "macos")]
                 if let Some(written) = CLIP_WRITTEN.get() {
                     written(bundle);
                 }
+                #[cfg(not(target_os = "macos"))]
+                portable_delivery::written(bundle);
             }
             Ok(written) => {
                 tracing::info!(
@@ -263,9 +266,20 @@ pub(super) fn finish_captures(
                     "capture finished"
                 );
                 let copy_error = copy_bundle(&bundle).err().map(|error| format!("{error:#}"));
-                let route = look.as_ref().map(|_| CaptureRoute::looking());
+                // Routing exists only while Annotate is on; if it was
+                // turned off while this capture finished, leave it unrouted
+                // rather than starting or waking a router.
+                let jobs = route_jobs
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                let annotate_on = jobs.is_some();
+                let routed = look.is_some() && annotate_on;
+                let route = routed.then(CaptureRoute::looking);
                 #[cfg(target_os = "macos")]
-                if let Err(error) = paste_source::mark_ready(&bundle, crate::history::now_ms()) {
+                if annotate_on
+                    && let Err(error) = paste_source::mark_ready(&bundle, crate::history::now_ms())
+                {
                     tracing::warn!(%error, "capture written without Paste Last provenance");
                 }
                 lock(outcomes).settle(
@@ -276,12 +290,12 @@ pub(super) fn finish_captures(
                         route,
                     },
                 );
-                if let Some(look) = look {
+                if let (Some(look), Some(jobs)) = (look, jobs) {
                     let job = routing::Job::Written {
                         bundle: bundle.clone(),
                         look,
                     };
-                    if !routing::send(routes, job) {
+                    if !routing::send(&jobs, job) {
                         lock(outcomes).routed(&bundle, routing::unrouted());
                     }
                 }
