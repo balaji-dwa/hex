@@ -187,6 +187,24 @@ pub(crate) fn observe_command_held(held: bool) {
     }
 }
 
+pub(crate) fn close_if_open() -> bool {
+    if !INTERACTIVE_OPEN.load(Acquire) {
+        return false;
+    }
+    let Some(overlay) = OVERLAY.get() else {
+        return false;
+    };
+    overlay.update_if(|hud, tx| {
+        if hud.mode != HudMode::Interactive {
+            return false;
+        }
+        hud.close(tx);
+        true
+    });
+    crate::macos_rune::wake_pump();
+    true
+}
+
 pub(super) fn buttons() -> ButtonLedger {
     let bits = BUTTONS.load(Acquire);
     ButtonLedger {

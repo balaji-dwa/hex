@@ -43,8 +43,8 @@ fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
 #[path = "hud_input.rs"]
 mod input;
 pub(crate) use input::{
-    interrupt, is_active, observe_command_held, observe_pointer, observing_pointer, revoke,
-    shortcut_flags, tap_event, tick,
+    close_if_open, interrupt, is_active, observe_command_held, observe_pointer, observing_pointer,
+    revoke, shortcut_flags, tap_event, tick,
 };
 #[path = "hud_capture.rs"]
 mod capture;
