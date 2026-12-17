@@ -262,6 +262,9 @@ impl Feature {
             Self::SlippyVisualCapture => {
                 "Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only."
             }
+            Self::SkydiveLab => {
+                "Connects strictly to the local loopback Skydive Lab backend to step through simulated computer-use scenarios, steer with Hex speech, and approve gated actions without touching OS input (macOS)"
+            }
             Self::AnnotateArrowSuggestions => {
                 "When a capture finishes and Hex has sessions to offer, the capsule opens with up to five of them, most likely first and the best one highlighted. Up and Down move the highlight, Return sends the capture there, Shift-Return also saves a rule, and Escape or a click elsewhere folds the list. While the list is open those keys go to Hex and not to the app in front; everything else you type still reaches the app (macOS)"
             }

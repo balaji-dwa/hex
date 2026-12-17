@@ -97,6 +97,7 @@ impl Feature {
             Self::AnnotateLastSession => "Suggest the last session",
             Self::AnnotateRepeatSend => "Repeat the last send",
             Self::SlippyVisualCapture => "Show Slippy your screen",
+            Self::SkydiveLab => "Skydive Lab",
             Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
@@ -397,6 +398,9 @@ impl Feature {
             }
             Self::SlippyVisualCapture => {
                 "Hold Fn + Option to talk and draw boxes. Use the floating Cancel button to stop. Or tap Fn + Option and hold Shift to draw hands-free. Hex keeps temporary captures in memory only."
+            }
+            Self::SkydiveLab => {
+                "Simulated local computer-use lab with voice steering and safety gating"
             }
             Self::AnnotateArrowSuggestions => {
                 "Opens a finished capture's top five sessions so the arrow keys and Return send it"

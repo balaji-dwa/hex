@@ -55,9 +55,11 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     if Pane::Planner.shown(ui) {
         panes.push(Pane::Planner);
     }
-    #[cfg(target_os = "macos")]
-    panes.extend([Pane::Slippy].into_iter().filter(|pane| pane.shown(ui)));
     let optional = [
+        #[cfg(target_os = "macos")]
+        Pane::Slippy,
+        #[cfg(target_os = "macos")]
+        Pane::SkydiveLab,
         Pane::Meetings,
         #[cfg(hex_capture)]
         Pane::Annotate,
@@ -868,6 +870,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS's AppKit URL opener and CoreGraphics pixel scroll wheel
             // drive silent navigation with a companion HUD echo.
             rows.push(row(Feature::VoiceRemote, Some(&WAVE)));
+            // Local loopback computer-use simulator console (Dev, macOS).
+            rows.push(row(Feature::SkydiveLab, Some(&PANEL)));
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));

@@ -134,6 +134,8 @@ impl AppearanceTheme {
 pub struct LabsSettings {
     /// Temporary in-memory screen and voice context for Slippy (macOS).
     pub slippy_visual_capture: bool,
+    /// Local simulated computer-use lab with voice steering and safety gating (macOS, Dev).
+    pub skydive_lab: bool,
     /// Daily and weekly planning, macOS only.
     pub planner: bool,
     /// Live text beside the HUD while dictating.
@@ -745,6 +747,7 @@ impl Default for LabsSettings {
     fn default() -> Self {
         Self {
             slippy_visual_capture: false,
+            skydive_lab: false,
             planner: false,
             live_text: false,
             faster_live_text: false,

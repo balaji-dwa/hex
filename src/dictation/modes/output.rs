@@ -154,6 +154,17 @@ pub(crate) fn prepare_transcript(
     stop_phrase: Option<&str>,
     target: OutputTarget,
 ) -> PreparedTranscript {
+    prepare_transcript_with_latency(raw_text, stop_phrase, target, None)
+}
+
+/// Variant of [`prepare_transcript`] that carries measured ASR transcription
+/// latency (in milliseconds) for local voice-steered labs.
+pub(crate) fn prepare_transcript_with_latency(
+    raw_text: String,
+    stop_phrase: Option<&str>,
+    target: OutputTarget,
+    asr_latency_ms: Option<f64>,
+) -> PreparedTranscript {
     let stripped = crate::dictation::stop_phrase::strip_finished(raw_text, stop_phrase);
     if matches!(target, OutputTarget::Service) {
         return PreparedTranscript::Ready(stripped);
@@ -165,6 +176,14 @@ pub(crate) fn prepare_transcript(
         }
         return PreparedTranscript::Empty;
     }
+    #[cfg(target_os = "macos")]
+    if matches!(target, OutputTarget::Paste | OutputTarget::RawPaste)
+        && crate::slippy::skydive_lab::forward_dictation_if_active(trimmed, asr_latency_ms)
+    {
+        return PreparedTranscript::StopPhraseOnly;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = asr_latency_ms;
     if matches!(target, OutputTarget::Paste | OutputTarget::RawPaste)
         && crate::labs::voice_remote()
         && crate::voice_remote::try_dispatch(trimmed)

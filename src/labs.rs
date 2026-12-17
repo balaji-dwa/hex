@@ -892,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn the_skydive_lab_is_a_dev_macos_annotate_lab_off_by_default() {
+        let feature = Feature::SkydiveLab;
+        assert_eq!(feature.name(), "skydive-lab");
+        assert_eq!(feature.settings_key(), "labs.skydive_lab");
+        assert_eq!(feature.title(), "Skydive Lab");
+        assert_eq!(feature.group(), Group::Annotate);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261217);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
+        assert_eq!(Feature::from_name("skydive-lab"), Some(feature));
+    }
+
+    #[test]
     fn the_meeting_microphone_mute_lab_is_a_macos_meetings_lab_off_by_default() {
         let feature = Feature::MeetingMicrophoneMute;
         assert_eq!(feature.name(), "meeting-microphone-mute");

@@ -47,6 +47,18 @@ pub(crate) fn slippy_visual_capture_permitted() -> bool {
     feature_on(Feature::SlippyVisualCapture)
 }
 
+/// Local simulated computer-use lab (macOS, Dev).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn skydive_lab() -> bool {
+    feature_on(Feature::SkydiveLab)
+}
+
+/// Whether `settings` enable Labs › Skydive Lab on this OS and build.
+#[cfg(target_os = "macos")]
+pub(crate) fn skydive_lab_enabled(settings: &AppSettings) -> bool {
+    Feature::SkydiveLab.enabled_under(settings, crate::policy::Policy::current())
+}
+
 /// Live text: provisional words beside the HUD (read as each dictation starts).
 pub fn live_text() -> bool {
     feature_on(Feature::LiveText)

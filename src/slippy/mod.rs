@@ -8,6 +8,7 @@ pub(crate) mod headless;
 mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
+pub(crate) mod skydive_lab;
 mod stream;
 mod sync;
 mod telemetry;

@@ -963,10 +963,16 @@ fn run_inference_worker(
             // Labs › Stop phrase: the words that finished this capture never
             // reach the text, and a capture that was only the phrase reads as
             // empty.
-            let corrected = match crate::dictation::modes::output::prepare_transcript(
+            let measured_asr_ms = if transcribed.finish_ms > 0 {
+                transcribed.finish_ms as f64
+            } else {
+                inference_started.elapsed().as_secs_f64() * 1000.0
+            };
+            let corrected = match crate::dictation::modes::output::prepare_transcript_with_latency(
                 raw.clone(),
                 job.stop_phrase.as_deref(),
                 job.target,
+                Some(measured_asr_ms),
             ) {
                 crate::dictation::modes::output::PreparedTranscript::Ready(text) => text,
                 crate::dictation::modes::output::PreparedTranscript::StopPhraseOnly

@@ -71,6 +71,9 @@ pub(super) enum Pane {
     Planner,
     #[cfg(target_os = "macos")]
     Slippy,
+    /// Local simulated computer-use lab (macOS, Dev, behind Labs › Skydive Lab).
+    #[cfg(target_os = "macos")]
+    SkydiveLab,
     /// Annotate (Scrawl's captures inside Hex): past annotations (or captures
     /// when Labs › Screenshots is on) and its settings, switched in the header.
     #[cfg(hex_capture)]
@@ -113,6 +116,13 @@ impl Pane {
             Pane::Planner => ui.platform.caps.os == platform::Os::Macos && ui.settings.labs.planner,
             #[cfg(target_os = "macos")]
             Pane::Slippy => super::labs::slippy::visible(ui),
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => {
+                ui.platform.caps.os == platform::Os::Macos
+                    && crate::labs::Feature::SkydiveLab.shipped()
+                    && crate::labs::Feature::SkydiveLab.on(&ui.settings)
+                    && crate::labs::Feature::SkydiveLab.managed().is_none()
+            }
             // An ordinary item on every OS even while off: the pane itself
             // offers to turn it on. Hidden only when an organization locks it.
             Pane::Meetings => {
@@ -155,6 +165,8 @@ impl Pane {
             Pane::Planner => tr("Planner"),
             #[cfg(target_os = "macos")]
             Pane::Slippy => "Slippy",
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => "Skydive Lab",
             Pane::Meetings => tr("Meetings"),
             #[cfg(hex_capture)]
             Pane::Annotate => tr("Annotate"),
@@ -178,6 +190,8 @@ impl Pane {
             Pane::Planner => "Planner",
             #[cfg(target_os = "macos")]
             Pane::Slippy => "Slippy",
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => "Skydive Lab",
             Pane::Meetings => "Meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "Annotate",
@@ -199,6 +213,8 @@ impl Pane {
             Pane::Planner => "nav-planner",
             #[cfg(target_os = "macos")]
             Pane::Slippy => "nav-slippy",
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => "nav-skydive-lab",
             Pane::Meetings => "nav-meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "nav-annotate",
@@ -220,6 +236,8 @@ impl Pane {
             Pane::Planner => &icons::PLAIN_BOOK,
             #[cfg(target_os = "macos")]
             Pane::Slippy => &icons::SPARKLES,
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => &icons::PANEL,
             Pane::Meetings => &MEETINGS_ICON,
             #[cfg(hex_capture)]
             Pane::Annotate => &SCRAWL_ICON,

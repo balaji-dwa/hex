@@ -312,6 +312,14 @@ const PANES: &[Scene] = &[
         ui.platform.developer = true;
         ui.pane = Pane::HudLab;
     }),
+    #[cfg(target_os = "macos")]
+    ("mac-skydive-lab", |ui| {
+        *ui = mac_fixture();
+        ui.platform.developer = true;
+        ui.settings.labs.skydive_lab = true;
+        ui.pane = Pane::SkydiveLab;
+        ui.skydive_lab = skydive_lab::SkydiveLabPane::fixture();
+    }),
     ("mac-labs", labs_with_some_on),
     #[cfg(target_os = "macos")]
     ("slippy-hud", |ui| {

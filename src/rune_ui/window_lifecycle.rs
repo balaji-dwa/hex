@@ -10,6 +10,9 @@ pub(super) fn on_visibility(ui: &mut Ui, visible: bool, tx: &mut Tx) {
     if visible {
         ui.tick_at = 0.0;
         tx.wake_after(Duration::ZERO);
+    } else {
+        #[cfg(target_os = "macos")]
+        ui.skydive_lab.on_hide();
     }
 }
 
@@ -36,6 +39,35 @@ pub(super) fn on_close(ui: &mut Ui, tx: &mut Tx) {
     crate::macos_rune::window_closed();
     #[cfg(not(target_os = "windows"))]
     let _ = tx;
+}
+
+/// End just the interactions that belong to the outgoing view. Labs
+/// shares General's pane value, but it still leaves General's controls.
+pub(super) fn leave_pane(ui: &mut Ui) {
+    ui.flush_drafts();
+    settings::cancel_capture(ui);
+    ui.open = None;
+    models::close(ui);
+    ui.close_dialogs();
+    ui.output.prompt_copied = false;
+    ui.output.fix_copied = None;
+    ui.history.clear_armed = false;
+    ui.history.delete_armed = None;
+    ui.history.selection.delete_armed = false;
+    ui.meetings.delete_armed = None;
+    ui.meetings.selection.delete_armed = false;
+    ui.modes.delete_armed = None;
+    #[cfg(hex_capture)]
+    {
+        ui.captures.confirm_trash = None;
+    }
+    if ui.pane == Pane::HudLab {
+        ui.ask(platform::PlatformRequest::EndHudDemo);
+    }
+    #[cfg(target_os = "macos")]
+    if ui.pane == Pane::SkydiveLab {
+        ui.skydive_lab.on_leave();
+    }
 }
 
 /// Adopted settings may hide the pane on screen: the Hex Microphone turned off

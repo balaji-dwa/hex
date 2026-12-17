@@ -836,6 +836,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: show Slippy your screen with Fn + Option. Hex keeps temporary captures in memory only (macOS)",
     ),
     key(
+        "labs.skydive_lab",
+        Kind::Bool,
+        "Labs: local simulated computer-use lab with voice steering and safety gating (macOS, dev)",
+    ),
+    key(
         "labs.annotate_arrow_suggestions",
         Kind::Bool,
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",

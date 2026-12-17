@@ -74,6 +74,10 @@ mod lists;
 pub(crate) mod live_text;
 pub(crate) mod meeting_capsules;
 mod meetings;
+#[cfg(target_os = "macos")]
+mod skydive_lab;
+#[cfg(target_os = "macos")]
+mod skydive_lab_fixture;
 pub(crate) use self::meetings::meeting_import_failed;
 #[cfg(hex_capture)]
 mod captures;
@@ -603,6 +607,8 @@ pub(crate) struct Ui {
     host: platform::PlatformHost,
     meetings: meetings::MeetingsPane,
     activity: activity::ActivityPane,
+    #[cfg(target_os = "macos")]
+    skydive_lab: skydive_lab::SkydiveLabPane,
     /// HUD Lab's preset was copied since it last changed.
     hud_copied: bool,
     /// HUD Lab saved Dot scope's tuning, until the next change.
@@ -756,6 +762,8 @@ impl Ui {
             host: platform::PlatformHost::Local(Default::default()),
             meetings,
             activity: activity::ActivityPane::default(),
+            #[cfg(target_os = "macos")]
+            skydive_lab: skydive_lab::SkydiveLabPane::default(),
             hud_copied: false,
             hud_saved: false,
             saved: 0,
@@ -1171,29 +1179,8 @@ impl Ui {
         self.close_modal();
     }
 
-    /// End just the interactions that belong to the outgoing view. Labs
-    /// shares General's pane value, but it still leaves General's controls.
     fn leave_pane(&mut self) {
-        self.flush_drafts();
-        settings::cancel_capture(self);
-        self.open = None;
-        models::close(self);
-        self.close_dialogs();
-        self.output.prompt_copied = false;
-        self.output.fix_copied = None;
-        self.history.clear_armed = false;
-        self.history.delete_armed = None;
-        self.history.selection.delete_armed = false;
-        self.meetings.delete_armed = None;
-        self.meetings.selection.delete_armed = false;
-        self.modes.delete_armed = None;
-        #[cfg(hex_capture)]
-        {
-            self.captures.confirm_trash = None;
-        }
-        if self.pane == Pane::HudLab {
-            self.ask(platform::PlatformRequest::EndHudDemo);
-        }
+        window_lifecycle::leave_pane(self);
     }
 
     /// Switches panes at once: the new pane replaces the old without a fade,
@@ -1210,6 +1197,8 @@ impl Ui {
             Pane::General => self.host.refresh_login_item(&mut self.platform),
             Pane::History => self.history.reload(self.settings.labs.history_stats),
             Pane::HudLab => self.ask(platform::PlatformRequest::ConfigureHud(self.platform.hud)),
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => skydive_lab::refresh_if_live(self),
             #[cfg(hex_capture)]
             Pane::Annotate => {
                 self.ask(platform::PlatformRequest::Scrawl(
@@ -1298,6 +1287,11 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
             Pane::History => ui.history.cancel_delete(tx),
             Pane::Modes => modes::cancel_delete(ui, tx),
             Pane::Meetings => meetings::cancel_edit(ui),
+            #[cfg(target_os = "macos")]
+            Pane::SkydiveLab => {
+                skydive_lab::trigger_takeover(ui, "escape_key");
+                true
+            }
             _ => false,
         }
     }
@@ -1333,6 +1327,8 @@ fn local_meetings(ui: &mut Ui) -> bool {
 fn setup(ui: &mut Ui, waker: Waker) {
     ui.modes.waker = Some(waker.clone());
     ui.modes.icon_cache = Some(rune::ImageCache::new(waker.clone()));
+    #[cfg(target_os = "macos")]
+    ui.skydive_lab.set_waker(waker.clone());
     #[cfg(hex_capture)]
     ui.captures.set_cache(rune::ImageCache::new(waker.clone()));
     if let Service::Pending(connect) = &mut ui.service {
@@ -1458,6 +1454,10 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui
         .activity
         .poll(ui.platform.activity_log.as_ref(), ui.pane == Pane::Activity);
+    #[cfg(target_os = "macos")]
+    {
+        changed |= skydive_lab::poll(ui, clock, on_screen);
+    }
     if let Service::Live(backend) = &mut ui.service {
         backend.refresh();
         let error = backend.error();
@@ -1541,6 +1541,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::Planner => (Vec::new(), planner::pane(ui, p)),
         #[cfg(target_os = "macos")]
         Pane::Slippy => labs::slippy::view(ui, p, &mut layer),
+        #[cfg(target_os = "macos")]
+        Pane::SkydiveLab => skydive_lab::pane(ui, p, &mut layer),
         Pane::Meetings => meetings::pane(ui, p, &mut layer),
         #[cfg(hex_capture)]
         Pane::Annotate => (
