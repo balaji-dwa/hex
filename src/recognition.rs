@@ -445,7 +445,7 @@ pub fn listen(
         shortcut_events::drain(
             &input_monitor,
             hotkey_capture_suspended,
-            sessions.active.is_some(),
+            &mut sessions,
             &mut hotkeys,
             &input,
             &dictation_worker,
@@ -539,7 +539,7 @@ pub fn listen(
         // During a programmatic capture the listener ignores every key, so the
         // policy claims nothing.
         input_monitor.set_tap_policy(TapPolicy::for_listener(
-            sessions.active.is_some(),
+            sessions.has_blocking_programmatic(),
             capture_escape || (crate::labs::translate() && crate::translate::wants_escape()),
             hotkeys.takes_escape(CaptureInstant::now()),
             crate::dictation::yolo_mode::return_pending(),

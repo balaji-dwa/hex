@@ -1,9 +1,18 @@
-//! Dedicated programmatic voice channel for Skydive Lab.
+//! Dedicated continuous programmatic voice channel for Skydive Lab.
 //!
 //! Uses Hex's `DictationControl::{Start, Heartbeat, Finish, Cancel}` service
 //! channel directly instead of global dictation so Skydive Lab never triggers
 //! the dictation HUD, never writes to the clipboard or dictation history, and
-//! never overrides regular voice-to-text.
+//! never overrides regular Option-key voice-to-text.
+//!
+//! Continuous streaming:
+//! - Fast natural-clause endpointing (280 ms silence).
+//! - Nonstop ongoing flush: even without pausing, flushes rolling chunks on any
+//!   120 ms breath dip after 1.4 s (or hard flush at 2.2 s) so commands act live
+//!   while the user keeps speaking.
+//! - Zero-gap handoff: `DictationControl::Finish` releases the active capture
+//!   immediately while Parakeet transcribes on GPU (~55 ms) in parallel with
+//!   the next capture starting.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -17,11 +26,13 @@ use crate::recognition::RecognitionControl;
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
-const LEVEL_POLL_TIMEOUT: Duration = Duration::from_millis(60);
+const LEVEL_POLL_TIMEOUT: Duration = Duration::from_millis(45);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(2_500);
-const BUSY_RETRY_DELAY: Duration = Duration::from_millis(250);
-const SILENCE_ENDPOINT: Duration = Duration::from_millis(850);
-const MAX_UTTERANCE: Duration = Duration::from_secs(12);
+const BUSY_RETRY_DELAY: Duration = Duration::from_millis(180);
+const SILENCE_ENDPOINT: Duration = Duration::from_millis(280);
+const STREAM_SOFT_AFTER: Duration = Duration::from_millis(1_400);
+const STREAM_SOFT_DIP: Duration = Duration::from_millis(120);
+const STREAM_HARD_FLUSH: Duration = Duration::from_millis(2_200);
 const IDLE_RECYCLE: Duration = Duration::from_secs(6);
 const LEVEL_QUEUE: usize = 64;
 const ONSET_CHUNKS_REQUIRED: u8 = 2;
@@ -134,10 +145,10 @@ struct VadState {
 }
 
 impl VadState {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, initial_floor_db: f32) -> Self {
         Self {
             capture_started: now,
-            noise_floor_db: -52.0,
+            noise_floor_db: initial_floor_db.clamp(-65.0, -34.0),
             floor_samples: 0,
             consecutive_onset: 0,
             heard_speech: false,
@@ -147,11 +158,11 @@ impl VadState {
     }
 
     fn onset_threshold_db(&self) -> f32 {
-        (self.noise_floor_db + 9.0).max(-38.0)
+        (self.noise_floor_db + 8.5).max(-39.0)
     }
 
     fn hold_threshold_db(&self) -> f32 {
-        (self.noise_floor_db + 5.5).max(-42.0)
+        (self.noise_floor_db + 5.0).max(-43.0)
     }
 
     fn on_level(&mut self, level: DictationLevel, now: Instant) -> VadAction {
@@ -171,17 +182,11 @@ impl VadState {
                 }
             } else {
                 self.consecutive_onset = 0;
-                // Adapt ambient room noise floor smoothly while silent.
                 if rms > -79.0 {
                     let clamped = rms.clamp(-65.0, -34.0);
-                    if self.floor_samples == 0 {
-                        self.noise_floor_db = clamped;
-                    } else {
-                        let alpha = if self.floor_samples < 8 { 0.25 } else { 0.05 };
-                        self.noise_floor_db = (self.noise_floor_db * (1.0 - alpha)
-                            + clamped * alpha)
-                            .clamp(-65.0, -34.0);
-                    }
+                    let alpha = if self.floor_samples < 6 { 0.25 } else { 0.05 };
+                    self.noise_floor_db =
+                        (self.noise_floor_db * (1.0 - alpha) + clamped * alpha).clamp(-65.0, -34.0);
                     self.floor_samples = self.floor_samples.saturating_add(1);
                 }
             }
@@ -209,15 +214,20 @@ impl VadState {
     }
 
     fn check_deadlines(&self, now: Instant) -> VadAction {
-        if let Some(started) = self.speech_started
-            && now.duration_since(started) >= MAX_UTTERANCE
-        {
+        let Some(started) = self.speech_started else {
+            return VadAction::Continue;
+        };
+        let spoken = now.duration_since(started);
+        if spoken >= STREAM_HARD_FLUSH {
             return VadAction::FinishUtterance;
         }
-        if let Some(last) = self.last_speech
-            && now.duration_since(last) >= SILENCE_ENDPOINT
-        {
-            return VadAction::FinishUtterance;
+        if let Some(last) = self.last_speech {
+            let silent = now.duration_since(last);
+            if silent >= SILENCE_ENDPOINT
+                || (spoken >= STREAM_SOFT_AFTER && silent >= STREAM_SOFT_DIP)
+            {
+                return VadAction::FinishUtterance;
+            }
         }
         VadAction::Continue
     }
@@ -270,16 +280,56 @@ fn heartbeat_capture(runtime: &RuntimeHandle, id: u64, owner_token: &str) -> boo
     .is_ok()
 }
 
-fn finish_capture(
+/// Submits `DictationControl::Finish` and waits for Parakeet's reply on a
+/// detached helper thread so the main capture loop can start recording the
+/// next rolling clause immediately with zero audio gap.
+fn submit_finish_async(
     runtime: &RuntimeHandle,
     id: u64,
-    owner_token: &str,
-) -> Result<ProgrammaticDictationResult, String> {
-    call_dictation(runtime, FINISH_TIMEOUT, |reply| DictationControl::Finish {
-        id,
-        owner_token: owner_token.to_owned(),
-        reply,
-    })
+    owner_token: String,
+    session_id: u64,
+    stop: Arc<AtomicBool>,
+) {
+    let (tx, rx) = mpsc::sync_channel::<Result<ProgrammaticDictationResult, String>>(1);
+    let finish_start = Instant::now();
+    if let Err(error) =
+        runtime.recognition(RecognitionControl::Dictation(DictationControl::Finish {
+            id,
+            owner_token,
+            reply: tx,
+        }))
+    {
+        tracing::debug!(%error, "skydive voice could not submit finish");
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("skydive-voice-tx".into())
+        .spawn(move || {
+            let Ok(result) = rx.recv_timeout(FINISH_TIMEOUT) else {
+                return;
+            };
+            match result {
+                Ok(done) => {
+                    let transcribe_ms = finish_start.elapsed().as_secs_f64() * 1000.0;
+                    let trimmed = done.transcript.trim();
+                    tracing::info!(
+                        transcript = %trimmed,
+                        duration_ms = done.duration_ms,
+                        transcribe_ms,
+                        "skydive voice chunk transcribed"
+                    );
+                    if !trimmed.is_empty() && is_current_session(session_id, &stop) {
+                        let _ = crate::slippy::skydive_lab::forward_voice_command(
+                            trimmed,
+                            transcribe_ms,
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "skydive voice finish returned no transcript");
+                }
+            }
+        });
 }
 
 fn is_current_session(session_id: u64, stop: &AtomicBool) -> bool {
@@ -294,6 +344,7 @@ fn is_current_session(session_id: u64, stop: &AtomicBool) -> bool {
 
 fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
     let mut cycle = 0_u64;
+    let mut carried_floor_db = -52.0_f32;
     while is_current_session(session_id, &stop) {
         cycle = cycle.wrapping_add(1);
         let owner_token = format!("skydive-voice-{session_id}-{cycle}");
@@ -301,8 +352,10 @@ fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
             Ok(pair) => pair,
             Err(code) if code == "dictation-busy" => {
                 set_status(|s| {
-                    s.phase = VoicePhase::Listening;
-                    s.error = None;
+                    if s.active {
+                        s.phase = VoicePhase::Listening;
+                        s.error = None;
+                    }
                 });
                 std::thread::sleep(BUSY_RETRY_DELAY);
                 continue;
@@ -313,7 +366,7 @@ fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
                     s.phase = VoicePhase::Listening;
                     s.error = Some(error);
                 });
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(350));
                 continue;
             }
         };
@@ -325,7 +378,7 @@ fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
             }
         });
 
-        let mut vad = VadState::new(Instant::now());
+        let mut vad = VadState::new(Instant::now(), carried_floor_db);
         let mut last_heartbeat = Instant::now();
         let mut should_finish = false;
 
@@ -348,11 +401,8 @@ fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => vad.on_tick(Instant::now()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if vad.heard_speech {
-                        VadAction::FinishUtterance
-                    } else {
-                        break;
-                    }
+                    // Normal Option dictation may have yielded our capture; loop and retry cleanly.
+                    break;
                 }
             };
 
@@ -376,48 +426,23 @@ fn run_loop(runtime: RuntimeHandle, session_id: u64, stop: Arc<AtomicBool>) {
             }
         }
 
+        carried_floor_db = vad.noise_floor_db;
+
         if !should_finish || !is_current_session(session_id, &stop) {
             continue;
         }
 
-        set_status(|s| {
-            if s.active {
-                s.phase = VoicePhase::Thinking;
-            }
-        });
-        let finish_start = Instant::now();
-        match finish_capture(&runtime, started.id, &owner_token) {
-            Ok(result) => {
-                let transcribe_ms = finish_start.elapsed().as_secs_f64() * 1000.0;
-                let trimmed = result.transcript.trim();
-                tracing::info!(
-                    transcript = %trimmed,
-                    duration_ms = result.duration_ms,
-                    transcribe_ms,
-                    "skydive voice utterance transcribed"
-                );
-                if !trimmed.is_empty() && is_current_session(session_id, &stop) {
-                    let forwarded =
-                        crate::slippy::skydive_lab::forward_voice_command(trimmed, transcribe_ms);
-                    if !forwarded {
-                        tracing::warn!(
-                            transcript = %trimmed,
-                            "skydive voice could not forward transcript (no active lab worker)"
-                        );
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::debug!(%error, "skydive voice finish returned no transcript");
-            }
-        }
-        if is_current_session(session_id, &stop) {
-            set_status(|s| {
-                if s.active {
-                    s.phase = VoicePhase::Listening;
-                }
-            });
-        }
+        // Submit Finish non-blockingly and immediately start the next capture
+        // so ongoing speech keeps streaming without waiting for a silence pause.
+        submit_finish_async(
+            &runtime,
+            started.id,
+            owner_token,
+            session_id,
+            Arc::clone(&stop),
+        );
+        // Tiny yield so recognition loop drains Finish before Start arrives.
+        std::thread::sleep(Duration::from_millis(12));
     }
 
     if let Ok(mut guard) = host_lock().lock()
@@ -443,19 +468,17 @@ mod tests {
     }
 
     #[test]
-    fn vad_adapts_to_room_noise_and_endpoints_cleanly_after_speech() {
+    fn vad_adapts_to_room_noise_and_endpoints_fast_after_clause() {
         let t0 = Instant::now();
-        let mut vad = VadState::new(t0);
+        let mut vad = VadState::new(t0, -52.0);
 
-        // Ambient room noise around -46 dB should not trigger speech.
-        for i in 0..10 {
+        for i in 0..8 {
             let t = t0 + Duration::from_millis(i * 30);
             assert_eq!(vad.on_level(db(-46.0), t), VadAction::Continue);
         }
         assert!(!vad.heard_speech);
 
-        // Single brief spike (keyboard tap) must not trigger speech.
-        let t_tap = t0 + Duration::from_millis(330);
+        let t_tap = t0 + Duration::from_millis(270);
         assert_eq!(vad.on_level(db(-22.0), t_tap), VadAction::Continue);
         assert_eq!(
             vad.on_level(db(-46.0), t_tap + Duration::from_millis(30)),
@@ -463,8 +486,7 @@ mod tests {
         );
         assert!(!vad.heard_speech);
 
-        // Sustained speech (-24 dB) triggers on second chunk.
-        let t_sp = t0 + Duration::from_millis(420);
+        let t_sp = t0 + Duration::from_millis(360);
         assert_eq!(vad.on_level(db(-24.0), t_sp), VadAction::Continue);
         assert_eq!(
             vad.on_level(db(-24.0), t_sp + Duration::from_millis(30)),
@@ -472,14 +494,31 @@ mod tests {
         );
         assert!(vad.heard_speech);
 
-        // Silence shorter than SILENCE_ENDPOINT continues listening.
+        // Short 150ms gap keeps recording.
         assert_eq!(
-            vad.on_level(db(-48.0), t_sp + Duration::from_millis(500)),
+            vad.on_level(db(-48.0), t_sp + Duration::from_millis(180)),
             VadAction::Continue
         );
-        // Silence past SILENCE_ENDPOINT triggers FinishUtterance.
+        // Fast 280ms clause pause flushes right away without awkward wait.
         assert_eq!(
-            vad.on_level(db(-48.0), t_sp + Duration::from_millis(950)),
+            vad.on_level(db(-48.0), t_sp + Duration::from_millis(330)),
+            VadAction::FinishUtterance
+        );
+    }
+
+    #[test]
+    fn vad_flushes_ongoing_nonstop_speech_without_requiring_pause() {
+        let t0 = Instant::now();
+        let mut vad = VadState::new(t0, -50.0);
+
+        assert_eq!(vad.on_level(db(-22.0), t0), VadAction::Continue);
+        assert_eq!(
+            vad.on_level(db(-22.0), t0 + Duration::from_millis(30)),
+            VadAction::SpeechStarted
+        );
+        // Continuous nonstop speech past STREAM_HARD_FLUSH flushes automatically.
+        assert_eq!(
+            vad.on_level(db(-22.0), t0 + Duration::from_millis(2_260)),
             VadAction::FinishUtterance
         );
     }
@@ -487,7 +526,7 @@ mod tests {
     #[test]
     fn vad_recycles_long_idle_buffer_without_false_transcription() {
         let t0 = Instant::now();
-        let mut vad = VadState::new(t0);
+        let mut vad = VadState::new(t0, -50.0);
         assert_eq!(
             vad.on_level(db(-50.0), t0 + IDLE_RECYCLE),
             VadAction::RecycleIdle

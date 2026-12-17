@@ -8,6 +8,8 @@ pub(crate) mod headless;
 mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
+#[cfg(target_os = "macos")]
+pub(crate) mod skydive_frames;
 pub(crate) mod skydive_lab;
 #[cfg(target_os = "macos")]
 pub(crate) mod skydive_voice;

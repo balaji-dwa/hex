@@ -18,6 +18,7 @@ use super::platform::PlatformRequest;
 use super::skydive_lab_fixture::overlay_matches;
 use super::skydive_lab_fixture::{fixture_preview_image, fixture_snapshot};
 use super::{Menu, Ui};
+use crate::slippy::skydive_frames::FrameStream;
 use crate::slippy::skydive_lab::{self, BackgroundWorker, Command, SkydiveLabSnapshot};
 #[cfg(test)]
 use crate::slippy::skydive_lab::{OverlayBox, SimElement};
@@ -33,6 +34,9 @@ const IDLE_POLL_INTERVAL_SECS: f64 = 1.5;
 
 pub(super) struct SkydiveLabPane {
     worker: Option<BackgroundWorker>,
+    frame_stream: Option<FrameStream>,
+    live_pixels: Option<rune::Pixels>,
+    live_frame_seq: u64,
     waker: Option<Waker>,
     images: Option<rune::ImageCache>,
     frame_image: Option<rune::Image>,
@@ -58,6 +62,9 @@ impl Default for SkydiveLabPane {
     fn default() -> Self {
         Self {
             worker: None,
+            frame_stream: None,
+            live_pixels: None,
+            live_frame_seq: 0,
             waker: None,
             images: None,
             frame_image: None,
@@ -115,6 +122,7 @@ impl SkydiveLabPane {
         self.fullscreen = false;
         skydive_voice::stop();
         skydive_lab::set_voice_capture_active(false);
+        self.frame_stream = None;
         self.worker = None;
         self.busy = false;
     }
@@ -127,8 +135,11 @@ impl SkydiveLabPane {
             let f: Arc<dyn Fn() + Send + Sync> = Arc::new(move || waker());
             f
         });
-        let worker = BackgroundWorker::start(wake);
+        let worker = BackgroundWorker::start(wake.clone());
         worker.dispatch(Command::Refresh);
+        if let Ok(origin) = skydive_lab::configured_origin() {
+            self.frame_stream = Some(FrameStream::start(origin, wake));
+        }
         self.voice_steering = true;
         skydive_lab::set_voice_capture_active(true);
         self.busy = true;
@@ -267,11 +278,25 @@ impl SkydiveLabPane {
     }
 
     fn sync_from_worker(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(frame) = self
+            .frame_stream
+            .as_ref()
+            .and_then(|stream| stream.take_newer(self.live_frame_seq))
+        {
+            self.live_frame_seq = frame.seq;
+            self.live_pixels = Some(rune::Pixels::from_rgba(
+                frame.width,
+                frame.height,
+                frame.rgba,
+            ));
+            changed = true;
+        }
         let Some(worker) = &self.worker else {
-            return false;
+            return changed;
         };
         if worker.revision() == self.last_revision {
-            return false;
+            return changed;
         }
         let update = worker.latest();
         self.last_revision = update.revision;
@@ -284,6 +309,9 @@ impl SkydiveLabPane {
     }
 
     fn sync_frame_image(&mut self) {
+        if self.live_pixels.is_some() {
+            return;
+        }
         let Some(b64) = self.snapshot.frame_png_base64.as_deref() else {
             return;
         };
@@ -307,6 +335,9 @@ impl SkydiveLabPane {
         let snapshot = fixture_snapshot();
         Self {
             worker: None,
+            frame_stream: None,
+            live_pixels: None,
+            live_frame_seq: 0,
             waker: None,
             images: Some(cache),
             frame_image: Some(preview),
@@ -710,7 +741,9 @@ fn hero_viewport(lab: &SkydiveLabPane, p: Paint) -> El {
         .border(p.hair, p.k.c.border_weak)
         .clip_soft(0.0);
 
-    if let Some(image) = lab
+    if let Some(pixels) = lab.live_pixels.as_ref() {
+        canvas = canvas.pixels_fit(pixels, SurfaceFit::Fit);
+    } else if let Some(image) = lab
         .frame_image
         .as_ref()
         .filter(|img| img.is_ready() && img.error().is_none())
@@ -740,15 +773,15 @@ fn minimal_footer(ui: &Ui, p: Paint, layer: Option<&mut Vec<El>>) -> El {
     let prompt_text = if let Some(err) = lab.voice_error.as_deref() {
         format!("Mic: {err}")
     } else if lab.live_voice && lab.voice_phase == VoicePhase::Hearing {
-        "Hearing you… pause to run".to_owned()
+        "Hearing you live…".to_owned()
     } else if lab.live_voice && lab.voice_phase == VoicePhase::Thinking {
         "Transcribing…".to_owned()
     } else if !snap.live_transcript.is_empty() {
         format!("\"{}\"", snap.live_transcript)
     } else if lab.live_voice {
-        "Listening… say a website or task".to_owned()
+        "Listening live… just talk".to_owned()
     } else {
-        "Click Talk and say what to do".to_owned()
+        "Click Talk and just speak".to_owned()
     };
 
     let last_step = snap.action_trace.last().map(|item| {

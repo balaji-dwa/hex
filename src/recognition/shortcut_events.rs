@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn drain(
     input_monitor: &InputMonitor,
     hotkey_capture_suspended: bool,
-    programmatic: bool,
+    sessions: &mut controls::Sessions,
     hotkeys: &mut Hotkeys,
     input: &DictationAudio,
     dictation_worker: &DictationWorker,
@@ -17,6 +17,7 @@ pub(super) fn drain(
     #[cfg(hex_capture)] capture_shortcut: &mut crate::capture_host::CaptureShortcut,
     #[cfg(hex_capture)] paste_lab: &mut paste_picker::Lab,
 ) -> Result<()> {
+    let programmatic = sessions.has_blocking_programmatic();
     // Caps Lock presses arrive from the tap, off the audio and input
     // threads, with the physical press's own timestamp. Never start one
     // while a shortcut is recorded or a programmatic dictation owns the
@@ -30,6 +31,9 @@ pub(super) fn drain(
         let Some(action) = hotkeys.caps_lock_press() else {
             continue;
         };
+        if action == HotkeyAction::Start {
+            sessions.yield_skydive_for_hotkey(input)?;
+        }
         let (raw, print) = if action == HotkeyAction::Start {
             (false, None)
         } else {
@@ -68,6 +72,9 @@ pub(super) fn drain(
         && let Some((shortcut, action)) = hotkeys.middle_mouse_press()
     {
         tracing::info!(action = ?action, "middle mouse long press");
+        if action == HotkeyAction::Start {
+            sessions.yield_skydive_for_hotkey(input)?;
+        }
         let (raw, print) = if action == HotkeyAction::Start {
             (false, None)
         } else {
@@ -188,6 +195,9 @@ pub(super) fn drain(
         // dictates as usual while the capture records, the capture's own
         // narration hearing the same microphone timeline.
         for (shortcut, action) in hotkeys.process(input_event, capture_at) {
+            if action == HotkeyAction::Start {
+                sessions.yield_skydive_for_hotkey(input)?;
+            }
             let (raw, print) = hotkeys.resolve_action(shortcut, action);
             // Only a physical edge from the owner of a shortcut recording.
             // Control requests also use CancelShortcut, but never come here.

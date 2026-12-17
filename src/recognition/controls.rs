@@ -436,6 +436,28 @@ impl Sessions {
         }
         Ok(())
     }
+
+    pub(super) fn has_blocking_programmatic(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.source != "skydive-lab")
+    }
+
+    pub(super) fn yield_skydive_for_hotkey(&mut self, input: &DictationAudio) -> Result<()> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.source == "skydive-lab")
+        {
+            let active = self.active.take().expect("skydive capture was checked");
+            tracing::info!(
+                dictation_id = active.id,
+                "yielding skydive-lab voice capture to regular dictation hotkey"
+            );
+            cancel_programmatic_capture(active, input, &mut self.completions)?;
+        }
+        Ok(())
+    }
 }
 
 fn cancel_programmatic_capture(
