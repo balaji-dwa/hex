@@ -796,6 +796,8 @@ impl Ui {
         );
         #[cfg(hex_capture)]
         let live_pane = live_pane || self.pane == Pane::Annotate;
+        #[cfg(target_os = "macos")]
+        let live_pane = live_pane || skydive_lab::needs_fast_tick(self);
         self.preparing.is_some()
             || self.microphones_listing.is_some()
             || self.platform.login_item.is_none()

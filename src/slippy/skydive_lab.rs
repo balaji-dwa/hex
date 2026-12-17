@@ -142,8 +142,107 @@ impl SimElement {
     }
 }
 
+fn default_mode() -> String {
+    "sim".to_owned()
+}
+
+fn de_default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?.unwrap_or_default();
+    if raw.trim().is_empty() {
+        Ok(default_mode())
+    } else {
+        Ok(raw)
+    }
+}
+
+fn de_string_or_number<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        Some(serde_json::Value::String(s)) => Ok(s),
+        Some(serde_json::Value::Number(n)) => Ok(n.to_string()),
+        _ => Ok(String::new()),
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct ActionTraceItem {
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_string_or_number")]
+    pub timestamp: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub mode: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub step: u64,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub app: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub goal: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub strategy: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub action_kind: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub target_label: String,
+    #[serde(default)]
+    pub overlay_box: Option<OverlayBox>,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub confidence: f32,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub irreversible: bool,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub executed: bool,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub read_only: bool,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub decision_ms: f64,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub total_ms: f64,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct WorkflowOption {
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub title: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub goal: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SkydiveLabSnapshot {
+    #[serde(default = "default_mode", deserialize_with = "de_mode")]
+    pub mode: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub available_modes: Vec<String>,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub running: bool,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub read_only: bool,
+    #[serde(default)]
+    pub browser_url: Option<String>,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub action_trace: Vec<ActionTraceItem>,
+    #[serde(default, deserialize_with = "de_default_on_null")]
+    pub workflows: Vec<WorkflowOption>,
     #[serde(default)]
     pub scenario_id: String,
     #[serde(default)]
@@ -182,6 +281,53 @@ pub struct SkydiveLabSnapshot {
     pub goal_met: bool,
     #[serde(default)]
     pub frame_png_base64: Option<String>,
+}
+
+impl Default for SkydiveLabSnapshot {
+    fn default() -> Self {
+        Self {
+            mode: default_mode(),
+            available_modes: Vec::new(),
+            running: false,
+            read_only: false,
+            browser_url: None,
+            action_trace: Vec::new(),
+            workflows: Vec::new(),
+            scenario_id: String::new(),
+            scenario_title: String::new(),
+            goal: String::new(),
+            strategy: String::new(),
+            resolution: String::new(),
+            status: String::new(),
+            active_app: None,
+            frame_gen: 0,
+            preemption_epoch: 0,
+            speech_epoch: 0,
+            cursor: CursorPoint::default(),
+            overlay_box: None,
+            pending_confirm: None,
+            live_transcript: String::new(),
+            last_timings: None,
+            elements: Vec::new(),
+            step_count: 0,
+            goal_met: false,
+            frame_png_base64: None,
+        }
+    }
+}
+
+impl SkydiveLabSnapshot {
+    pub fn effective_mode(&self) -> &str {
+        match self.mode.as_str() {
+            "browser" => "browser",
+            "macos-watch" => "macos-watch",
+            _ => "sim",
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only || self.effective_mode() == "macos-watch"
+    }
 }
 
 #[derive(Deserialize)]
@@ -480,6 +626,53 @@ impl Client {
             },
         )
     }
+
+    pub(crate) fn run(&self, max_steps: u32) -> Result<ResponsePayload, String> {
+        #[derive(Serialize)]
+        struct Body {
+            max_steps: u32,
+        }
+        self.post_response("/api/skydive-lab/run", &Body { max_steps })
+    }
+
+    pub(crate) fn pause(&self) -> Result<ResponsePayload, String> {
+        #[derive(Serialize)]
+        struct Body {}
+        self.post_response("/api/skydive-lab/pause", &Body {})
+    }
+
+    pub(crate) fn set_mode(
+        &self,
+        mode: &str,
+        workflow_id: Option<&str>,
+        goal: Option<&str>,
+    ) -> Result<ResponsePayload, String> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            mode: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            workflow_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            goal: Option<&'a str>,
+        }
+        self.post_response(
+            "/api/skydive-lab/mode",
+            &Body {
+                mode,
+                workflow_id,
+                goal,
+            },
+        )
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_goal(&self, goal: &str) -> Result<ResponsePayload, String> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            goal: &'a str,
+        }
+        self.post_response("/api/skydive-lab/goal", &Body { goal })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -491,6 +684,19 @@ pub(crate) enum Command {
         resolution: String,
     },
     Step,
+    Run {
+        max_steps: u32,
+    },
+    Pause,
+    SetMode {
+        mode: String,
+        workflow_id: Option<String>,
+        goal: Option<String>,
+    },
+    #[allow(dead_code)]
+    SetGoal {
+        goal: String,
+    },
     SendVoice {
         text: String,
         is_final: bool,
@@ -513,9 +719,12 @@ pub(crate) enum Command {
 
 impl Command {
     /// Commands that must bypass the serial worker queue immediately so Escape,
-    /// Take Over, and voice redirects preempt an in-flight `step`.
+    /// Stop, Pause, and voice redirects preempt an in-flight `step`.
     fn is_interrupt(&self) -> bool {
-        matches!(self, Self::Takeover { .. } | Self::SendVoice { .. })
+        matches!(
+            self,
+            Self::Takeover { .. } | Self::SendVoice { .. } | Self::Pause
+        )
     }
 
     /// Commands that supersede older in-flight responses (stale step/refresh
@@ -523,8 +732,20 @@ impl Command {
     fn bumps_epoch(&self) -> bool {
         matches!(
             self,
-            Self::Takeover { .. } | Self::SendVoice { .. } | Self::Reset { .. }
+            Self::Takeover { .. }
+                | Self::SendVoice { .. }
+                | Self::Pause
+                | Self::Reset { .. }
+                | Self::SetMode { .. }
         )
+    }
+
+    /// Only read-only polls and queued step/run requests may be skipped when
+    /// an out-of-band interrupt advances the epoch; state-changing commands
+    /// (`Reset`, `SetMode`, `SetConfig`, `SetGoal`, `Confirm`, `Resume`) must
+    /// always execute once queued.
+    fn skippable_when_stale(&self) -> bool {
+        matches!(self, Self::Refresh | Self::Step | Self::Run { .. })
     }
 }
 
@@ -587,6 +808,18 @@ impl WorkerShared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         req_epoch < guard.epoch || req_seq < guard.last_published_seq
+    }
+
+    /// Re-stamps a queued state-changing command right before it executes so
+    /// its post-interrupt HTTP response is not discarded as stale, while still
+    /// allowing any newer interrupt during execution to preempt it.
+    fn refresh_ticket(&self) -> (u64, u64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.next_seq = guard.next_seq.saturating_add(1);
+        (guard.epoch, guard.next_seq)
     }
 
     /// Atomically decrements `in_flight`, enforces monotonic publication order
@@ -699,7 +932,20 @@ impl BackgroundWorker {
                         continue;
                     }
                     if worker_shared.is_stale(req_epoch, req_seq) {
-                        worker_shared.apply_result(req_epoch, req_seq, Err("superseded".into()));
+                        if command.skippable_when_stale() {
+                            worker_shared.apply_result(
+                                req_epoch,
+                                req_seq,
+                                Err("superseded".into()),
+                            );
+                            continue;
+                        }
+                        let (fresh_epoch, fresh_seq) = worker_shared.refresh_ticket();
+                        let result = match worker_shared.client(false) {
+                            Ok(client) => execute(&client, command),
+                            Err(error) => Err(error),
+                        };
+                        worker_shared.apply_result(fresh_epoch, fresh_seq, result);
                         continue;
                     }
                     let result = match worker_shared.client(false) {
@@ -722,6 +968,14 @@ impl BackgroundWorker {
         }
         let (req_epoch, req_seq) = self.shared.begin_request(command.bumps_epoch());
         let _ = self.tx.send((req_epoch, req_seq, command));
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.shared
+            .inner
+            .lock()
+            .map(|guard| guard.state.revision)
+            .unwrap_or(0)
     }
 
     pub(crate) fn latest(&self) -> WorkerState {
@@ -755,6 +1009,14 @@ fn execute(client: &Client, command: Command) -> Result<ResponsePayload, String>
             resolution,
         } => client.reset(&scenario_id, &strategy, &resolution),
         Command::Step => client.step(),
+        Command::Run { max_steps } => client.run(max_steps),
+        Command::Pause => client.pause(),
+        Command::SetMode {
+            mode,
+            workflow_id,
+            goal,
+        } => client.set_mode(&mode, workflow_id.as_deref(), goal.as_deref()),
+        Command::SetGoal { goal } => client.set_goal(&goal),
         Command::SendVoice {
             text,
             is_final,
@@ -1315,6 +1577,316 @@ mod tests {
         assert!(!forward_dictation_if_active("click approve", Some(32.0)));
         // Even calling the inner helper with no live worker must never claim text.
         assert!(!forward_to_active_worker("click approve", Some(32.0)));
+    }
+
+    #[test]
+    fn parses_phase2_snapshot_and_defaults_phase1_payloads() {
+        // Phase 1 payload without any Phase 2 fields must deserialize cleanly.
+        let phase1 = parse_snapshot(r#"{"scenario_id":"finder-archive","status":"idle"}"#).unwrap();
+        assert_eq!(phase1.mode, "sim");
+        assert!(phase1.available_modes.is_empty());
+        assert!(!phase1.running);
+        assert!(!phase1.read_only);
+        assert_eq!(phase1.browser_url, None);
+        assert!(phase1.action_trace.is_empty());
+        assert!(phase1.workflows.is_empty());
+
+        let phase2_json = r#"{
+            "mode": "macos-watch",
+            "available_modes": ["sim", "macos-watch"],
+            "running": true,
+            "read_only": true,
+            "browser_url": "http://127.0.0.1:8794/browser",
+            "scenario_id": "mac-watch-pdf-edit",
+            "goal": "Locate PDF annotation control",
+            "status": "sensing",
+            "action_trace": [
+                {
+                    "id": "tr-1",
+                    "timestamp": 1734460000123,
+                    "mode": "macos-watch",
+                    "step": 2,
+                    "app": "Preview",
+                    "goal": "Locate PDF annotation control",
+                    "strategy": "hybrid-planner",
+                    "action_kind": "click",
+                    "target_label": "Markup Toolbar",
+                    "overlay_box": { "top": 0.1, "bottom": 0.2, "left": 0.3, "right": 0.5 },
+                    "confidence": 0.94,
+                    "irreversible": false,
+                    "executed": false,
+                    "read_only": true,
+                    "decision_ms": 84.5,
+                    "total_ms": 112.0,
+                    "reason": "read_only_watch"
+                }
+            ],
+            "workflows": [
+                {
+                    "id": "browser-pdf-annotate",
+                    "title": "PDF Annotate",
+                    "goal": "Annotate PDF",
+                    "mode": "browser"
+                }
+            ]
+        }"#;
+        let phase2 = parse_snapshot(phase2_json).unwrap();
+        assert_eq!(phase2.mode, "macos-watch");
+        assert_eq!(phase2.available_modes, vec!["sim", "macos-watch"]);
+        assert!(phase2.running);
+        assert!(phase2.read_only);
+        assert!(phase2.is_read_only());
+        assert_eq!(
+            phase2.browser_url.as_deref(),
+            Some("http://127.0.0.1:8794/browser")
+        );
+        assert_eq!(phase2.action_trace.len(), 1);
+        assert_eq!(phase2.action_trace[0].timestamp, "1734460000123");
+        assert_eq!(phase2.action_trace[0].target_label, "Markup Toolbar");
+        assert!(phase2.action_trace[0].read_only);
+        assert!(!phase2.action_trace[0].executed);
+        assert_eq!(phase2.workflows.len(), 1);
+        assert_eq!(phase2.workflows[0].id, "browser-pdf-annotate");
+    }
+
+    #[test]
+    fn client_executes_phase2_run_pause_mode_and_goal_routes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let recorded_srv = Arc::clone(&recorded);
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (req_line, body_str) = read_http_request(&mut stream);
+                recorded_srv.lock().unwrap().push((req_line, body_str));
+                write_http_json(
+                    &mut stream,
+                    r#"{"state":{"mode":"browser","running":true,"read_only":false,"status":"running","goal":"Annotate PDF"}}"#,
+                );
+            }
+        });
+
+        let client = Client::new(&format!("http://{addr}")).unwrap();
+        assert!(client.run(15).unwrap().snapshot.running);
+        assert_eq!(client.pause().unwrap().snapshot.mode, "browser");
+        assert_eq!(
+            client
+                .set_mode(
+                    "browser",
+                    Some("browser-pdf-annotate"),
+                    Some("Annotate PDF")
+                )
+                .unwrap()
+                .snapshot
+                .mode,
+            "browser"
+        );
+        assert_eq!(
+            client
+                .set_goal("Find Q4-Forecast.pdf")
+                .unwrap()
+                .snapshot
+                .goal,
+            "Annotate PDF"
+        );
+        server.join().unwrap();
+
+        let requests = recorded.lock().unwrap();
+        let paths: Vec<&str> = requests.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "POST /api/skydive-lab/run HTTP/1.1",
+                "POST /api/skydive-lab/pause HTTP/1.1",
+                "POST /api/skydive-lab/mode HTTP/1.1",
+                "POST /api/skydive-lab/goal HTTP/1.1",
+            ]
+        );
+        assert!(requests[0].1.contains("\"max_steps\":15"));
+        assert!(requests[2].1.contains("\"mode\":\"browser\""));
+        assert!(
+            requests[2]
+                .1
+                .contains("\"workflow_id\":\"browser-pdf-annotate\"")
+        );
+        assert!(requests[2].1.contains("\"goal\":\"Annotate PDF\""));
+        assert!(requests[3].1.contains("\"goal\":\"Find Q4-Forecast.pdf\""));
+    }
+
+    #[test]
+    fn pause_bypasses_in_flight_step_and_discards_stale_step_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let step_started = Arc::new(Barrier::new(2));
+        let release_step = Arc::new(Barrier::new(2));
+        let step_started_srv = Arc::clone(&step_started);
+        let release_step_srv = Arc::clone(&release_step);
+
+        let server = std::thread::spawn(move || {
+            let mut handlers = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let step_started = Arc::clone(&step_started_srv);
+                let release_step = Arc::clone(&release_step_srv);
+                handlers.push(std::thread::spawn(move || {
+                    let (req_line, _) = read_http_request(&mut stream);
+                    if req_line.contains("/step") {
+                        step_started.wait();
+                        release_step.wait();
+                        write_http_json(
+                            &mut stream,
+                            r#"{"state":{"mode":"sim","running":true,"status":"running","frame_gen":1,"step_count":1}}"#,
+                        );
+                    } else if req_line.contains("/pause") {
+                        write_http_json(
+                            &mut stream,
+                            r#"{"state":{"mode":"sim","running":false,"status":"idle","frame_gen":2,"step_count":1}}"#,
+                        );
+                    }
+                }));
+            }
+            for handle in handlers {
+                handle.join().unwrap();
+            }
+        });
+
+        let worker = BackgroundWorker::start_with_origin(Some(format!("http://{addr}")), None);
+        worker.dispatch(Command::Step);
+        step_started.wait();
+
+        // Dispatch Pause while Step is blocked on the server.
+        worker.dispatch(Command::Pause);
+
+        let mut paused_seen = false;
+        for _ in 0..100 {
+            if worker
+                .latest()
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.running && s.frame_gen == 2)
+            {
+                paused_seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            paused_seen,
+            "pause must complete out-of-band while step is still in flight"
+        );
+
+        // Release stale Step; monotonic epoch+seq ordering must discard it.
+        release_step.wait();
+        server.join().unwrap();
+        for _ in 0..50 {
+            if !worker.latest().busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let latest = worker.latest();
+        let snap = latest.snapshot.unwrap();
+        assert!(!snap.running);
+        assert_eq!(snap.frame_gen, 2);
+        assert!(!latest.busy);
+    }
+
+    #[test]
+    fn queued_set_config_executes_after_pause_interrupt() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let step_started = Arc::new(Barrier::new(2));
+        let release_step = Arc::new(Barrier::new(2));
+        let step_started_srv = Arc::clone(&step_started);
+        let release_step_srv = Arc::clone(&release_step);
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+
+        let server = std::thread::spawn(move || {
+            let mut handlers = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let step_started = Arc::clone(&step_started_srv);
+                let release_step = Arc::clone(&release_step_srv);
+                let seen = Arc::clone(&seen_srv);
+                handlers.push(std::thread::spawn(move || {
+                    let (req_line, _) = read_http_request(&mut stream);
+                    seen.lock().unwrap().push(req_line.clone());
+                    if req_line.contains("/step") {
+                        step_started.wait();
+                        release_step.wait();
+                        write_http_json(
+                            &mut stream,
+                            r#"{"state":{"mode":"sim","running":true,"strategy":"hybrid","status":"running","frame_gen":1}}"#,
+                        );
+                    } else if req_line.contains("/pause") {
+                        write_http_json(
+                            &mut stream,
+                            r#"{"state":{"mode":"sim","running":false,"strategy":"hybrid","status":"idle","frame_gen":2}}"#,
+                        );
+                    } else if req_line.contains("/config") {
+                        write_http_json(
+                            &mut stream,
+                            r#"{"state":{"mode":"sim","running":false,"strategy":"jev-ax","status":"idle","frame_gen":3}}"#,
+                        );
+                    }
+                }));
+            }
+            for handle in handlers {
+                handle.join().unwrap();
+            }
+        });
+
+        let worker = BackgroundWorker::start_with_origin(Some(format!("http://{addr}")), None);
+        worker.dispatch(Command::Step);
+        step_started.wait();
+
+        // Queue a state-changing SetConfig and a skippable Refresh behind the blocked Step.
+        worker.dispatch(Command::SetConfig {
+            strategy: "jev-ax".into(),
+            resolution: "1280x800".into(),
+        });
+        worker.dispatch(Command::Refresh);
+
+        // Interrupt with Pause; Pause completes immediately out-of-band.
+        worker.dispatch(Command::Pause);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if worker
+                .latest()
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.running && s.frame_gen == 2)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(worker.latest().snapshot.as_ref().unwrap().frame_gen, 2);
+        let rev_after_pause = worker.revision();
+
+        // Release blocked Step: Refresh must be skipped, while queued SetConfig MUST still execute.
+        release_step.wait();
+        server.join().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && worker.latest().busy {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.revision() > rev_after_pause);
+        let latest = worker.latest();
+        assert!(!latest.busy);
+        let snap = latest.snapshot.unwrap();
+        assert_eq!(snap.strategy, "jev-ax");
+        assert!(!snap.running);
+        assert_eq!(snap.frame_gen, 3);
+        let routes = seen.lock().unwrap().clone();
+        assert_eq!(routes.len(), 3);
+        assert!(routes.iter().any(|r| r.contains("/step")));
+        assert!(routes.iter().any(|r| r.contains("/pause")));
+        assert!(routes.iter().any(|r| r.contains("/config")));
+        assert!(!routes.iter().any(|r| r.contains("/state")));
     }
 
     fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
