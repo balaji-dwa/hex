@@ -75,6 +75,10 @@ impl State {
         if matches!(self.target, Target::Local(_)) {
             return;
         }
+        self.select_fallback();
+    }
+
+    fn select_fallback(&mut self) {
         let preferred = self.selection.as_ref().or(self.progress.selected.as_ref());
         let selected = preferred
             .and_then(|ts| self.tasks.get(ts))
@@ -99,6 +103,19 @@ impl Handle {
             }
         });
         let _ = self.send(Command::Select);
+    }
+
+    pub(crate) fn discard_draft(&self, id: &str) {
+        let mut changed = false;
+        self.shared.update(|s| {
+            if matches!(&s.target, Target::Local(current) if current == id) {
+                s.select_fallback();
+                changed = true;
+            }
+        });
+        if changed {
+            let _ = self.send(Command::Select);
+        }
     }
 
     pub(crate) fn mark_read(&self, ts: &str, generation: u64, rendered_seq: u64) {

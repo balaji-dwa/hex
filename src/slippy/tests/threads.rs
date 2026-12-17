@@ -189,3 +189,31 @@ fn restart_reloads_sticky_selection_without_reusing_a_v1_cursor() {
     );
     worker.stop_and_join();
 }
+
+#[test]
+fn discarding_empty_local_draft_restores_previous_server_selection() {
+    let dir = TempDir::new();
+    let server = Mock::start(|_| {
+        ok(
+            json!({"threadsVersion":1,"cursor":2,"through":2,"hasMore":false,"tasks":[summary(DEFAULT_TS,1),summary(SECOND,2)]}),
+        )
+    });
+    let worker =
+        Worker::start_for_mode(server.client(&dir.0), MEMBER, false, true, Arc::new(|| {}))
+            .unwrap();
+    let h = &worker.handle;
+    h.barrier();
+    h.select(SECOND.into());
+    assert_eq!(h.snapshot().target, Target::Existing(SECOND.into()));
+
+    h.new_draft("unused".into());
+    assert_eq!(h.snapshot().target, Target::Local("unused".into()));
+
+    // Mismatched draft id is ignored; matching draft restores the prior server selection.
+    h.discard_draft("other");
+    assert_eq!(h.snapshot().target, Target::Local("unused".into()));
+    h.discard_draft("unused");
+    assert_eq!(h.snapshot().target, Target::Existing(SECOND.into()));
+    assert_eq!(h.snapshot().selection.as_deref(), Some(SECOND));
+    worker.stop_and_join();
+}

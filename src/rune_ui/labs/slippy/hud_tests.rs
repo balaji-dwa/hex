@@ -776,3 +776,64 @@ fn hidden_capture_starts_fresh_and_record_inside_chat_keeps_its_target() {
         assert_eq!(h.capture.target, other);
     });
 }
+
+#[test]
+fn empty_new_conversation_is_not_saved_on_close_or_switch_and_cmd_arrows_reach_drafts() {
+    use crate::slippy::Target;
+
+    let mut rt = single(super::rail_fixture("slippy-hud-rail"));
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+
+    // Open a new conversation, leave it empty, and close the HUD -> discarded.
+    press(&mut rt, Key::Command('n'), cmd);
+    assert!(matches!(rt.state.snapshot.target, Target::Local(_)));
+    rt.update(|h, tx| h.close(tx));
+    rt.frame(0.);
+    assert_eq!(rt.state.mode, HudMode::Hidden);
+    assert!(!matches!(rt.state.snapshot.target, Target::Local(_)));
+    assert!(rt.state.local_targets().is_empty());
+
+    // Reopen, create an empty conversation, switch away -> empty tab is pruned.
+    rt.update(|h, tx| h.open(tx));
+    rt.frame(0.);
+    press(&mut rt, Key::Command('n'), cmd);
+    assert!(matches!(rt.state.snapshot.target, Target::Local(_)));
+    press(&mut rt, Key::Down, cmd);
+    assert!(!matches!(rt.state.snapshot.target, Target::Local(_)));
+    assert!(rt.state.local_targets().is_empty());
+
+    // Create a conversation with typed text -> kept on switch and close, reachable via Cmd+Up/Down.
+    press(&mut rt, Key::Command('n'), cmd);
+    press(
+        &mut rt,
+        Key::Text("Follow up on launch".into()),
+        Mods::default(),
+    );
+    let draft_target = rt.state.snapshot.target.clone();
+    assert!(matches!(draft_target, Target::Local(_)));
+
+    // Cmd+Down moves from draft tab to first server thread; Cmd+Up moves back to draft tab.
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(rt.state.selected().unwrap().title, "Draft the launch brief");
+    press(&mut rt, Key::Up, cmd);
+    assert_eq!(rt.state.snapshot.target, draft_target);
+    assert_eq!(rt.state.draft().unwrap().text, "Follow up on launch");
+
+    // Cmd+Up from the top draft tab wraps to the last active server thread, and Cmd+Down returns.
+    press(&mut rt, Key::Up, cmd);
+    assert_eq!(
+        rt.state.selected().unwrap().title,
+        "Summarize customer calls"
+    );
+    press(&mut rt, Key::Down, cmd);
+    assert_eq!(rt.state.snapshot.target, draft_target);
+
+    // Closing the HUD with typed text preserves the draft tab.
+    rt.update(|h, tx| h.close(tx));
+    rt.frame(0.);
+    assert_eq!(rt.state.snapshot.target, draft_target);
+    assert_eq!(rt.state.local_targets(), vec![draft_target]);
+}

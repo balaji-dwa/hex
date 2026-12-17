@@ -21,8 +21,92 @@ impl Rail {
 }
 
 impl SlippyHud {
+    fn capture_active(&self) -> bool {
+        self.capture.phase.live()
+            || self.capture.job != SettledJob::None
+            || self.capture.staged.is_some()
+            || self.capture.sending_inline()
+    }
+
+    pub(super) fn local_has_entry(&self, target: &Target) -> bool {
+        self.drafts
+            .get(target)
+            .is_some_and(|draft| !draft.text.trim().is_empty())
+            || self.pending.contains_key(target)
+            || self.errors.contains_key(target)
+            || (self.capture_active() && self.capture.target == *target)
+    }
+
+    pub(super) fn local_targets(&self) -> Vec<Target> {
+        let mut ids: Vec<String> = self
+            .drafts
+            .iter()
+            .filter_map(|(t, d)| match t {
+                Target::Local(id) if !d.text.trim().is_empty() => Some(id.clone()),
+                _ => None,
+            })
+            .chain(self.pending.keys().filter_map(|t| match t {
+                Target::Local(id) => Some(id.clone()),
+                _ => None,
+            }))
+            .chain(self.errors.keys().filter_map(|t| match t {
+                Target::Local(id) => Some(id.clone()),
+                _ => None,
+            }))
+            .chain(
+                self.capture_active()
+                    .then_some(&self.capture.target)
+                    .into_iter()
+                    .filter_map(|t| match t {
+                        Target::Local(id) => Some(id.clone()),
+                        _ => None,
+                    }),
+            )
+            .chain(match &self.snapshot.target {
+                Target::Local(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids.into_iter().map(Target::Local).collect()
+    }
+
+    pub(super) fn prune_empty_local_drafts(&mut self) {
+        self.drafts
+            .retain(|t, d| !matches!(t, Target::Local(_)) || !d.text.trim().is_empty());
+    }
+
+    pub(super) fn discard_empty_local_target(&mut self) {
+        self.prune_empty_local_drafts();
+        let Target::Local(id) = self.snapshot.target.clone() else {
+            return;
+        };
+        if self.local_has_entry(&self.snapshot.target) {
+            return;
+        }
+        if self.fixture {
+            if let Some(next) = self.snapshot.tasks.iter().find(|t| !t.archived) {
+                let ts = next.ts.clone();
+                self.snapshot.target = Target::server(&ts);
+                self.snapshot.selection = Some(ts);
+            } else {
+                self.snapshot.target = Target::Default;
+                self.snapshot.selection = None;
+            }
+            self.snapshot.selection_generation += 1;
+            self.snapshot.detail = None;
+            self.snapshot.live_stream = None;
+        } else if let Ok(handle) = slippy::handle() {
+            handle.discard_draft(&id);
+            self.snapshot = handle.snapshot();
+            self.sync_thumbs();
+        }
+    }
+
     pub(super) fn choose(&mut self, target: Target, tx: &mut Tx) {
         self.blur_draft();
+        self.prune_empty_local_drafts();
         self.at_bottom = false;
         self.rail.rename = None;
         self.rail.filter = TextEdit::default();
@@ -193,27 +277,37 @@ impl SlippyHud {
             {
                 self.patch(&task, Patch::Archived(true), tx)
             }
-        } else {
-            let tasks: Vec<_> = self.snapshot.tasks.iter().filter(|t| !t.archived).collect();
-            let n = tasks.len();
+        } else if matches!(event.key, Key::Up | Key::Down) {
+            let mut targets = self.local_targets();
+            targets.extend(
+                self.snapshot
+                    .tasks
+                    .iter()
+                    .filter(|t| !t.archived)
+                    .map(|t| Target::server(&t.ts)),
+            );
+            let n = targets.len();
             if n == 0 {
                 return false;
             }
-            let index = tasks
-                .iter()
-                .position(|t| Some(&t.ts) == self.snapshot.selection.as_ref());
+            let index = targets.iter().position(|t| *t == self.snapshot.target);
             let next = if event.key == Key::Up {
                 index.map_or(n - 1, |i| (i + n - 1) % n)
-            } else if event.key == Key::Down {
-                index.map_or(0, |i| (i + 1) % n)
-            } else if let Some(i) = ('1'..='9').position(|c| event.is_command(c)) {
-                i
             } else {
-                return false;
+                index.map_or(0, |i| (i + 1) % n)
             };
-            if let Some(task) = tasks.get(next) {
+            if let Some(target) = targets.get(next)
+                && *target != self.snapshot.target
+            {
+                self.choose(target.clone(), tx)
+            }
+        } else if let Some(i) = ('1'..='9').position(|c| event.is_command(c)) {
+            let tasks: Vec<_> = self.snapshot.tasks.iter().filter(|t| !t.archived).collect();
+            if let Some(task) = tasks.get(i) {
                 self.choose(Target::server(&task.ts), tx)
             }
+        } else {
+            return false;
         }
         true
     }

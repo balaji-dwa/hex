@@ -199,6 +199,7 @@ impl SlippyHud {
                 self.insets = ScreenInsets::default();
                 self.bg_activity_rotated_at = None;
                 self.blur_draft();
+                self.discard_empty_local_target();
                 tx.blur();
                 if let Some(overlay) = overlay {
                     overlay.hide();
