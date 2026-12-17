@@ -1,14 +1,17 @@
 use super::*;
 
 impl CaptureHost {
-    /// The host when captures are on (the `capture` experiment and
-    /// `capture.enabled`); otherwise `None`, and no engine, thread, sink, or
-    /// folder is created.
+    /// The host when either Annotate (`capture.enabled`) or screen
+    /// recording (`screen_recording_on`) is on; otherwise `None`, and no
+    /// engine, thread, sink, or folder is created.
     pub fn start(
         engine: Option<Arc<TranscriptionEngine>>,
         environment: &Environment,
     ) -> Option<Self> {
-        if !crate::app_settings::capture_on() {
+        #[cfg(not(target_os = "macos"))]
+        staging::startup();
+        let features = Features::current();
+        if !features.any() {
             // Slippy leases the listener independently of standalone Annotate.
             #[cfg(target_os = "macos")]
             if let Some(engine) = engine.as_ref() {
@@ -18,20 +21,26 @@ impl CaptureHost {
         }
         #[cfg(target_os = "macos")]
         let _ = screen_access();
-        tracing::info!("Annotate is on: `hex annotate` is available");
+        if features.annotate {
+            tracing::info!("Annotate is on: `hex annotate` is available");
+        }
+        if features.recording {
+            tracing::info!("screen recording is on");
+        }
         let host = shared_engine(engine.as_ref()).and_then(|engine| {
             let outcomes = Arc::new(Mutex::new(Outcomes::owned_by_host(&outcomes::FEED)));
-            let mut host = Self::with_outcomes(engine, None, outcomes)?;
+            let mut host = Self::with_outcomes(engine, None, outcomes, features)?;
             host.environment = Some(environment.clone());
-            host.start_retention()?;
+            host.sync_annotate_services()?;
             Ok(host)
         });
         host.inspect_err(|error| tracing::warn!(%error, "could not start the capture host"))
             .ok()
     }
 
-    /// Starts or stops the host as captures are turned on and off. Turning
-    /// them off cancels a recording capture and stops every capture thread.
+    /// Starts or stops the host as Annotate and screen recording are turned
+    /// on and off, and updates which feature may steer an active capture.
+    /// Turning both off cancels the active capture and stops every thread.
     pub fn reconcile(
         host: &mut Option<Self>,
         engine: Option<&Arc<TranscriptionEngine>>,
@@ -40,7 +49,8 @@ impl CaptureHost {
     ) {
         static RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
         watch_scrawl();
-        match (host.is_some(), crate::app_settings::capture_on()) {
+        let features = Features::current();
+        match (host.is_some(), features.any()) {
             (false, true) => {
                 let mut retry_at = RETRY_AT.lock().unwrap_or_else(|error| error.into_inner());
                 if retry_at.is_some_and(|at| Instant::now() < at) {
@@ -63,6 +73,12 @@ impl CaptureHost {
             }
             (true, true) => {
                 if let Some(host) = host {
+                    if host.features != features {
+                        host.set_features(features, audio);
+                        if let Err(error) = host.sync_annotate_services() {
+                            tracing::warn!(%error, "could not update capture services");
+                        }
+                    }
                     host.reap(CaptureInstant::now(), audio);
                     host.replay.reconcile(audio, &host.outcomes);
                 }
@@ -78,26 +94,37 @@ impl CaptureHost {
         engine: Arc<dyn CaptureEngine>,
         captures_dir: Option<PathBuf>,
     ) -> Result<Self> {
-        Self::with_outcomes(engine, captures_dir, SharedOutcomes::default())
+        let mut host = Self::with_outcomes(
+            engine,
+            captures_dir,
+            SharedOutcomes::default(),
+            Features {
+                annotate: true,
+                recording: true,
+            },
+        )?;
+        host.start_routes()?;
+        Ok(host)
     }
 
     pub(super) fn with_outcomes(
         engine: Arc<dyn CaptureEngine>,
         captures_dir: Option<PathBuf>,
         outcomes: SharedOutcomes,
+        features: Features,
     ) -> Result<Self> {
         scrawl_capture::capture::set_clock(|| CaptureInstant::now().as_nanos());
         *LIVE_OUTCOMES
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Arc::downgrade(&outcomes);
-        let routes = routing::Routes::start(outcomes.clone())?;
+        let route_jobs = Arc::new(Mutex::new(None));
         let (jobs, queued) = mpsc::sync_channel(MAX_FINISHING);
         let finisher = {
             let outcomes = outcomes.clone();
-            let routes = routes.jobs();
+            let route_jobs = route_jobs.clone();
             thread::Builder::new()
                 .name("capture-finish".into())
-                .spawn(move || finish_captures(queued, &outcomes, &routes))?
+                .spawn(move || finish_captures(queued, &outcomes, &route_jobs))?
         };
         Ok(Self {
             engine,
@@ -107,7 +134,9 @@ impl CaptureHost {
             retention: None,
             outcomes,
             finisher: Some((jobs, finisher)),
-            routes: Some(routes),
+            features,
+            routes: None,
+            route_jobs,
             ended: Vec::new(),
             looking: Arc::default(),
             environment: None,
@@ -174,6 +203,14 @@ impl CaptureHost {
     ) -> ControlReply {
         #[cfg(not(target_os = "macos"))]
         let _ = at;
+        // Every capture-shortcut action is Annotate's (record, finish, pick,
+        // replay). Recording uses Stop/Cancel or its own shortcut; when only
+        // recording is on, an Annotate chord starts or stops nothing.
+        if !self.features.annotate
+            && !matches!(action, ShortcutAction::None | ShortcutAction::Cancel)
+        {
+            return Self::feature_off("Annotate");
+        }
         let action = match action {
             ShortcutAction::Record => ScrawlCaptureAction::Start,
             ShortcutAction::Finish => ScrawlCaptureAction::Stop,
@@ -241,6 +278,9 @@ impl CaptureHost {
     /// attaches.
     #[cfg(target_os = "linux")]
     pub fn draw_shortcut(&mut self, audio: &impl AudioTimeline) {
+        if !self.features.annotate {
+            return;
+        }
         if self.recording_since(audio).is_some() {
             toggle_pen();
             return;
@@ -259,6 +299,9 @@ impl CaptureHost {
     /// hold ([`Self::annotate_up`]).
     #[cfg(not(target_os = "macos"))]
     pub fn annotate_down(&mut self, audio: &impl AudioTimeline) {
+        if !self.features.annotate {
+            return;
+        }
         match self.shortcut_activity(CaptureInstant::now(), audio) {
             ShortcutActivity::Recording { elapsed } if elapsed < SHORTCUT_DEBOUNCE => {}
             ShortcutActivity::Recording { .. } => annotate_key_down(),
@@ -272,7 +315,8 @@ impl CaptureHost {
     /// stops drawing.
     #[cfg(not(target_os = "macos"))]
     pub fn annotate_up(&mut self, audio: &impl AudioTimeline) {
-        if annotate_key_up() == KeyUp::Tap {
+        let tap = annotate_key_up() == KeyUp::Tap;
+        if tap && self.features.annotate {
             self.shortcut(ShortcutAction::Finish, audio);
         }
     }
@@ -336,6 +380,9 @@ impl CaptureHost {
         self.reap(now, audio);
         let result = match action {
             ScrawlCaptureAction::Start => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
             }
             ScrawlCaptureAction::Stop => self.end(now, audio, End::Finish),
@@ -344,10 +391,16 @@ impl CaptureHost {
                 self.end(now, audio, End::Finish)
             }
             ScrawlCaptureAction::Toggle => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
             }
             ScrawlCaptureAction::Status => Ok(self.report(false, None)),
             ScrawlCaptureAction::Replay => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 let busy = self.active.is_some();
                 let refusal = self.refuse_start();
                 let finisher = self.finisher.as_ref().map(|(jobs, _)| jobs);
@@ -367,31 +420,100 @@ impl CaptureHost {
         result.unwrap_or_else(|error| ControlReply::error("failed", format!("{error:#}")))
     }
 
-    /// Carries out the capture capsule's [`CaptureCommand`].
+    /// Carries out the capture capsule's [`CaptureCommand`]. Annotate and
+    /// recording commands are authorized separately; Stop, Cancel and
+    /// Discard remain available so an active recording can always end.
     pub fn command(&mut self, command: CaptureCommand, audio: &impl AudioTimeline) -> ControlReply {
         let now = CaptureInstant::now();
         self.reap(now, audio);
         let result = match command {
-            CaptureCommand::Start(target) => self.begin(now, audio, target, None, false, false),
-            CaptureCommand::StartShift(target) => self.begin(now, audio, target, None, false, true),
-            CaptureCommand::Clip(target) => self.begin(now, audio, target, None, true, false),
+            CaptureCommand::Start(target) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                self.begin(now, audio, target, None, false, false)
+            }
+            CaptureCommand::StartShift(target) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                self.begin(now, audio, target, None, false, true)
+            }
+            CaptureCommand::Clip(target) => {
+                if let Err(reply) = self.require_recording() {
+                    return reply;
+                }
+                #[cfg(not(target_os = "macos"))]
+                if !crate::app_settings::screenshot_settings().record_save_file {
+                    return ControlReply::error(
+                        "disabled",
+                        "Enable Save file to record the screen",
+                    );
+                }
+                self.begin(now, audio, target, None, true, false)
+            }
             CaptureCommand::FindPhone => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 self.find_phone();
                 Ok(self.report(false, None))
             }
             CaptureCommand::Discard => self.end(now, audio, End::Discard),
-            CaptureCommand::Switch(target) => self.switch(now, audio, target),
+            CaptureCommand::Switch(target) => {
+                let switching_clip = self.active.as_ref().is_some_and(|active| active.clip);
+                let allowed = if switching_clip {
+                    self.require_recording()
+                } else {
+                    self.require_annotate()
+                };
+                if let Err(reply) = allowed {
+                    return reply;
+                }
+                self.switch(now, audio, target)
+            }
             CaptureCommand::Send { to, always } => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 Ok(self.route(routing::Job::Send { to, always }))
             }
             CaptureCommand::SaveRule(kind, key, target) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
                 Ok(self.route(routing::Job::SaveRule { kind, key, target }))
             }
-            CaptureCommand::Undo => Ok(self.route(routing::Job::Undo)),
-            CaptureCommand::Hold(on) => Ok(self.route(routing::Job::Hold(on))),
-            CaptureCommand::Copy(bundle) => self.hand_off(HandOff::Copy, Some(bundle)),
-            CaptureCommand::Paste(bundle) => self.hand_off(HandOff::Paste, Some(bundle)),
-            CaptureCommand::Inspect => self.hand_off(HandOff::Inspect, None),
+            CaptureCommand::Undo => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                Ok(self.route(routing::Job::Undo))
+            }
+            CaptureCommand::Hold(on) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                Ok(self.route(routing::Job::Hold(on)))
+            }
+            CaptureCommand::Copy(bundle) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                self.hand_off(HandOff::Copy, Some(bundle))
+            }
+            CaptureCommand::Paste(bundle) => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                self.hand_off(HandOff::Paste, Some(bundle))
+            }
+            CaptureCommand::Inspect => {
+                if let Err(reply) = self.require_annotate() {
+                    return reply;
+                }
+                self.hand_off(HandOff::Inspect, None)
+            }
         };
         result.unwrap_or_else(|error| ControlReply::error("failed", format!("{error:#}")))
     }
@@ -459,8 +581,8 @@ impl CaptureHost {
             drop(jobs);
             join_by(finisher, deadline, "capture-finish");
         }
-        if let Some(routes) = self.routes.take() {
-            routes.stop(deadline);
+        if self.routes.is_some() {
+            self.stop_routes(deadline);
         }
         if let Some((nudge, retention)) = self.retention.take() {
             // Dropping the nudge disconnects the thread at once. Give it a

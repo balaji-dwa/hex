@@ -58,6 +58,7 @@ use crate::rune_ui::{Destination, Ui};
 
 mod activation;
 mod control;
+mod developer;
 mod launch;
 mod main_menu;
 mod request;
@@ -621,6 +622,8 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // will-terminate notification finishes there instead.
     DRAIN.set(move || {
         shutdown.store(true, Ordering::Relaxed);
+        #[cfg(hex_capture)]
+        crate::screenshots::shutdown();
         crate::meeting::watcher::wake();
         // The staged bundle swap is atomic and touches no meeting files, so
         // it goes first: it must never wait on a slow controller. A recording
@@ -1344,60 +1347,6 @@ impl Pump {
                 self.window
                     .update(move |ui, _| crate::rune_ui::meeting_edit_failed(ui, message));
                 show(&self.window, Destination::Meetings(None));
-            }
-        }
-    }
-
-    fn developer(
-        &mut self,
-        command: crate::control::developer_control::DeveloperCommand,
-        indicator: &mut DictationIndicatorUi,
-    ) -> crate::control::developer_control::DeveloperReply {
-        use crate::control::developer_control::{
-            DeveloperCommand, DeveloperHudState, DeveloperPane, DeveloperReply,
-        };
-        match command {
-            DeveloperCommand::Status => DeveloperReply::State {
-                window_open: window_visible(),
-                pane: None,
-            },
-            DeveloperCommand::Hud { state } => {
-                indicator.handle(DictationIndicatorEvent::Reset);
-                match state {
-                    DeveloperHudState::Reset => {}
-                    DeveloperHudState::Recording => {
-                        indicator.handle(DictationIndicatorEvent::Started);
-                        indicator.handle(DictationIndicatorEvent::Meter {
-                            average: 0.08,
-                            peak: 0.42,
-                        });
-                    }
-                    DeveloperHudState::Transcribing => {
-                        indicator.handle(DictationIndicatorEvent::Submitted { job_id: 0 });
-                        indicator.handle(DictationIndicatorEvent::Transcribing { job_id: 0 });
-                    }
-                    DeveloperHudState::Processing => {
-                        indicator.handle(DictationIndicatorEvent::Submitted { job_id: 0 });
-                        indicator.handle(DictationIndicatorEvent::Processing { job_id: 0 });
-                    }
-                }
-                DeveloperReply::Ok
-            }
-            DeveloperCommand::ShowPane { pane } => {
-                let destination = match pane {
-                    DeveloperPane::Settings => Destination::Settings,
-                    DeveloperPane::Modes => Destination::Modes,
-                    DeveloperPane::History => Destination::History,
-                    DeveloperPane::Meetings => Destination::Meetings(None),
-                    other => {
-                        return DeveloperReply::error(
-                            "pane-unavailable",
-                            format!("the Rune window has no {other:?} pane"),
-                        );
-                    }
-                };
-                show(&self.window, destination);
-                DeveloperReply::Ok
             }
         }
     }

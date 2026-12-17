@@ -526,7 +526,9 @@ pub fn listen(
         // drawing); otherwise only the capture shortcut's press before it
         // starts, and the capsule's picker.
         #[cfg(hex_capture)]
-        let capture_escape = capture_host.is_some() && capture_shortcut.takes_escape();
+        let capture_escape = capture_host.is_some()
+            && crate::app_settings::capture_on()
+            && capture_shortcut.takes_escape();
         #[cfg(not(hex_capture))]
         let capture_escape = false;
         // A held Hold capture takes Escape once it is past the hold threshold;

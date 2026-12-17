@@ -18,11 +18,9 @@ impl CaptureHost {
             let _ = self.end(now, audio, End::Finish);
             return;
         }
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.collector.is_finished())
-            && let Some(active) = self.active.take()
+        if self.active.as_ref().is_some_and(|active| {
+            active.collector.is_finished() || lock(&self.outcomes).is_settled(&active.bundle)
+        }) && let Some(active) = self.active.take()
         {
             self.input.recording(None);
             microphone::hide_level();
@@ -143,14 +141,14 @@ impl CaptureHost {
             return Ok(ControlReply::error("busy", "Hex is stopping"));
         };
         self.ended.retain(|collector| !collector.is_finished());
-        let captures_dir = self
-            .captures_dir
-            .clone()
-            .unwrap_or_else(|| crate::app_settings::capture_settings().captures_dir());
+        // Recordings stage independently of Annotate's capture folder; only
+        // Annotate captures write into the annotations root.
         let bundle_parent = if clip {
-            captures_dir.join(".clip-staging")
+            self.clip_staging_dir()?
         } else {
-            captures_dir
+            self.captures_dir
+                .clone()
+                .unwrap_or_else(|| crate::app_settings::capture_settings().captures_dir())
         };
         let bundle = new_bundle_dir(&bundle_parent)?;
         let (sink, chunks) = mpsc::sync_channel(SINK_CAPACITY);
@@ -233,7 +231,9 @@ impl CaptureHost {
             clip,
             microphone,
         });
-        self.find_phone();
+        if !clip && self.features.annotate {
+            self.find_phone();
+        }
         Ok(self.report(true, None))
     }
 
