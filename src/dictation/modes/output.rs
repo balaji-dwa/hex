@@ -176,13 +176,6 @@ pub(crate) fn prepare_transcript_with_latency(
         }
         return PreparedTranscript::Empty;
     }
-    #[cfg(target_os = "macos")]
-    if matches!(target, OutputTarget::Paste | OutputTarget::RawPaste)
-        && crate::slippy::skydive_lab::forward_dictation_if_active(trimmed, asr_latency_ms)
-    {
-        return PreparedTranscript::StopPhraseOnly;
-    }
-    #[cfg(not(target_os = "macos"))]
     let _ = asr_latency_ms;
     if matches!(target, OutputTarget::Paste | OutputTarget::RawPaste)
         && crate::labs::voice_remote()

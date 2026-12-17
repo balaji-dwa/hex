@@ -742,9 +742,9 @@ pub(super) enum PlatformRequest {
     SaveDotScope(crate::rune_hud::dot_scope::Tuning),
     #[cfg(hex_capture)]
     Scrawl(ScrawlRequest),
-    /// Hands-free dictation start/stop/cancel for Skydive Lab (macOS, Dev).
+    /// Toggle Skydive Lab's dedicated programmatic voice channel (macOS, Dev).
     #[cfg(target_os = "macos")]
-    SkydiveCapture(crate::control::CaptureAction),
+    SkydiveVoice(bool),
 }
 
 /// Performs a Voice Filter request on the Hex Microphone in this process.

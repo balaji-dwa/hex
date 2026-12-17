@@ -18,11 +18,10 @@ use super::platform::PlatformRequest;
 use super::skydive_lab_fixture::overlay_matches;
 use super::skydive_lab_fixture::{fixture_preview_image, fixture_snapshot};
 use super::{Menu, Ui};
-use crate::control::CaptureAction;
-use crate::desktop::host::ListenerStatus;
 use crate::slippy::skydive_lab::{self, BackgroundWorker, Command, SkydiveLabSnapshot};
 #[cfg(test)]
 use crate::slippy::skydive_lab::{OverlayBox, SimElement};
+use crate::slippy::skydive_voice::{self, VoicePhase};
 use panels::{connection_banner, hairline, is_halted, safety_banner};
 use presets::{
     MODES, RESOLUTIONS, SIM_SCENARIOS, STRATEGIES, default_workflow_for_mode, normalize_mode,
@@ -31,8 +30,6 @@ use presets::{
 
 const RUNNING_POLL_INTERVAL_SECS: f64 = 0.3;
 const IDLE_POLL_INTERVAL_SECS: f64 = 1.5;
-const LIVE_VOICE_SILENCE_SECS: f64 = 1.05;
-const LIVE_VOICE_SPEECH_PEAK: f32 = 0.032;
 
 pub(super) struct SkydiveLabPane {
     worker: Option<BackgroundWorker>,
@@ -47,10 +44,8 @@ pub(super) struct SkydiveLabPane {
     selected_resolution: String,
     voice_steering: bool,
     live_voice: bool,
-    heard_speech: bool,
-    last_speech_clock: f64,
-    rearm_voice_after: f64,
-    last_clock: f64,
+    voice_phase: VoicePhase,
+    voice_error: Option<String>,
     fullscreen: bool,
     busy: bool,
     last_revision: u64,
@@ -82,10 +77,8 @@ impl Default for SkydiveLabPane {
             selected_resolution: RESOLUTIONS[2].to_owned(),
             voice_steering: false,
             live_voice: false,
-            heard_speech: false,
-            last_speech_clock: 0.0,
-            rearm_voice_after: 0.0,
-            last_clock: 0.0,
+            voice_phase: VoicePhase::Off,
+            voice_error: None,
             fullscreen: false,
             busy: false,
             last_revision: 0,
@@ -117,8 +110,10 @@ impl SkydiveLabPane {
     fn disarm_and_stop(&mut self) {
         self.voice_steering = false;
         self.live_voice = false;
-        self.heard_speech = false;
+        self.voice_phase = VoicePhase::Off;
+        self.voice_error = None;
         self.fullscreen = false;
+        skydive_voice::stop();
         skydive_lab::set_voice_capture_active(false);
         self.worker = None;
         self.busy = false;
@@ -323,10 +318,8 @@ impl SkydiveLabPane {
             snapshot,
             voice_steering: true,
             live_voice: false,
-            heard_speech: false,
-            last_speech_clock: 0.0,
-            rearm_voice_after: 0.0,
-            last_clock: 0.0,
+            voice_phase: VoicePhase::Off,
+            voice_error: None,
             fullscreen: false,
             busy: false,
             last_revision: 0,
@@ -368,25 +361,18 @@ fn start_live_voice(ui: &mut Ui) {
     ui.skydive_lab.ensure_worker();
     ui.skydive_lab.voice_steering = true;
     ui.skydive_lab.live_voice = true;
-    ui.skydive_lab.heard_speech = false;
-    ui.skydive_lab.rearm_voice_after = ui.skydive_lab.last_clock + 0.8;
+    ui.skydive_lab.voice_phase = VoicePhase::Listening;
+    ui.skydive_lab.voice_error = None;
     skydive_lab::set_voice_capture_active(true);
-    ui.ask(PlatformRequest::SkydiveCapture(CaptureAction::Start));
-}
-
-fn listener_status(ui: &Ui) -> ListenerStatus {
-    ui.view
-        .as_ref()
-        .map(|view| view.listener.status)
-        .unwrap_or(ListenerStatus::Stopped)
+    ui.ask(PlatformRequest::SkydiveVoice(true));
 }
 
 fn stop_live_voice(ui: &mut Ui) {
     ui.skydive_lab.live_voice = false;
-    ui.skydive_lab.heard_speech = false;
-    if listener_status(ui) == ListenerStatus::Recording {
-        ui.ask(PlatformRequest::SkydiveCapture(CaptureAction::Cancel));
-    }
+    ui.skydive_lab.voice_phase = VoicePhase::Off;
+    ui.skydive_lab.voice_error = None;
+    skydive_voice::stop();
+    ui.ask(PlatformRequest::SkydiveVoice(false));
 }
 
 fn toggle_live_voice(ui: &mut Ui) {
@@ -420,34 +406,23 @@ pub(super) fn poll(ui: &mut Ui, clock: f64, on_screen: bool) -> bool {
     if ui.skydive_lab.fixture_mode || !ui.live() {
         return false;
     }
-    ui.skydive_lab.last_clock = clock;
     ui.skydive_lab.ensure_worker();
     let mut changed = ui.skydive_lab.sync_from_worker();
 
-    if ui.skydive_lab.live_voice {
-        match listener_status(ui) {
-            ListenerStatus::Recording => {
-                let peak = crate::audio::input_level::recent().unwrap_or(0.0);
-                if peak > LIVE_VOICE_SPEECH_PEAK {
-                    ui.skydive_lab.heard_speech = true;
-                    ui.skydive_lab.last_speech_clock = clock;
-                } else if ui.skydive_lab.heard_speech
-                    && clock >= ui.skydive_lab.last_speech_clock + LIVE_VOICE_SILENCE_SECS
-                {
-                    ui.skydive_lab.heard_speech = false;
-                    ui.skydive_lab.rearm_voice_after = clock + 0.35;
-                    ui.ask(PlatformRequest::SkydiveCapture(CaptureAction::Stop));
-                    changed = true;
-                }
-            }
-            ListenerStatus::Enabled if clock >= ui.skydive_lab.rearm_voice_after => {
-                ui.skydive_lab.heard_speech = false;
-                ui.skydive_lab.rearm_voice_after = clock + 0.5;
-                ui.ask(PlatformRequest::SkydiveCapture(CaptureAction::Start));
-                changed = true;
-            }
-            _ => {}
+    let voice = skydive_voice::status();
+    if voice.active {
+        if ui.skydive_lab.voice_phase != voice.phase {
+            ui.skydive_lab.voice_phase = voice.phase;
+            changed = true;
         }
+        if ui.skydive_lab.voice_error != voice.error {
+            ui.skydive_lab.voice_error = voice.error;
+            changed = true;
+        }
+    } else if !ui.skydive_lab.live_voice && ui.skydive_lab.voice_phase != VoicePhase::Off {
+        ui.skydive_lab.voice_phase = VoicePhase::Off;
+        ui.skydive_lab.voice_error = None;
+        changed = true;
     }
 
     let interval = poll_interval_secs(ui.skydive_lab.snapshot.running);
@@ -563,17 +538,14 @@ fn site_picker(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 
 fn talk_button(ui: &Ui, p: Paint) -> El {
     let live = ui.skydive_lab.live_voice;
-    let status = listener_status(ui);
-    let recording = status == ListenerStatus::Recording;
-    let transcribing = status == ListenerStatus::Transcribing;
-    let label = if transcribing {
-        "Thinking…"
-    } else if live && recording {
-        "Listening…"
-    } else if live {
-        "Live Voice"
-    } else {
+    let label = if !live {
         "Talk"
+    } else {
+        match ui.skydive_lab.voice_phase {
+            VoicePhase::Hearing => "Hearing you…",
+            VoicePhase::Thinking => "Thinking…",
+            VoicePhase::Listening | VoicePhase::Off => "Listening…",
+        }
     };
     let kind = if live {
         ButtonKind::Danger
@@ -765,12 +737,18 @@ fn hero_viewport(lab: &SkydiveLabPane, p: Paint) -> El {
 fn minimal_footer(ui: &Ui, p: Paint, layer: Option<&mut Vec<El>>) -> El {
     let lab = &ui.skydive_lab;
     let snap = &lab.snapshot;
-    let prompt_text = if !snap.live_transcript.is_empty() {
+    let prompt_text = if let Some(err) = lab.voice_error.as_deref() {
+        format!("Mic: {err}")
+    } else if lab.live_voice && lab.voice_phase == VoicePhase::Hearing {
+        "Hearing you… pause to run".to_owned()
+    } else if lab.live_voice && lab.voice_phase == VoicePhase::Thinking {
+        "Transcribing…".to_owned()
+    } else if !snap.live_transcript.is_empty() {
         format!("\"{}\"", snap.live_transcript)
     } else if lab.live_voice {
-        "Listening… say a website or task, pause 1s to run".to_owned()
+        "Listening… say a website or task".to_owned()
     } else {
-        "Click Talk (or hold Option) and say what to do".to_owned()
+        "Click Talk and say what to do".to_owned()
     };
 
     let last_step = snap.action_trace.last().map(|item| {
@@ -782,14 +760,17 @@ fn minimal_footer(ui: &Ui, p: Paint, layer: Option<&mut Vec<El>>) -> El {
         format!("{} · {:.0} ms", target, item.decision_ms)
     });
 
-    let (badge_label, badge_tone) =
-        if lab.live_voice && listener_status(ui) == ListenerStatus::Recording {
-            ("Listening", Tone::Danger)
-        } else if snap.is_read_only() {
-            ("Observe only", Tone::Warning)
-        } else {
-            status_badge(snap)
-        };
+    let (badge_label, badge_tone) = if lab.live_voice {
+        match lab.voice_phase {
+            VoicePhase::Hearing => ("Hearing", Tone::Danger),
+            VoicePhase::Thinking => ("Thinking", Tone::Warning),
+            VoicePhase::Listening | VoicePhase::Off => ("Listening", Tone::Danger),
+        }
+    } else if snap.is_read_only() {
+        ("Observe only", Tone::Warning)
+    } else {
+        status_badge(snap)
+    };
 
     let mut bar = row()
         .key("skydive-footer")

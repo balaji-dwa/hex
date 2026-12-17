@@ -9,6 +9,8 @@ mod image;
 pub(crate) mod meetings;
 pub(crate) mod notify;
 pub(crate) mod skydive_lab;
+#[cfg(target_os = "macos")]
+pub(crate) mod skydive_voice;
 mod stream;
 mod sync;
 mod telemetry;

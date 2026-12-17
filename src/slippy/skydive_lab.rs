@@ -1045,6 +1045,7 @@ pub(crate) fn set_voice_capture_active(active: bool) {
 }
 
 /// Whether Hex's active dictation stream should route to Skydive Lab.
+#[cfg(test)]
 pub(crate) fn voice_capture_active() -> bool {
     crate::labs::skydive_lab() && VOICE_CAPTURE_ACTIVE.load(Ordering::Acquire)
 }
@@ -1053,11 +1054,18 @@ pub(crate) fn voice_capture_active() -> bool {
 /// when Skydive Lab voice capture AND an active pane worker are live. Returns
 /// `true` only when claimed by a live worker so normal dictation is never
 /// swallowed when the pane is closed, hidden, or inactive.
+#[cfg(test)]
 pub(crate) fn forward_dictation_if_active(text: &str, asr_latency_ms: Option<f64>) -> bool {
     if !voice_capture_active() {
         return false;
     }
     forward_to_active_worker(text, asr_latency_ms)
+}
+
+/// Forwards a transcript captured on Skydive Lab's dedicated programmatic
+/// voice channel directly to the active Skydive Lab worker.
+pub(crate) fn forward_voice_command(text: &str, asr_latency_ms: f64) -> bool {
+    forward_to_active_worker(text, Some(asr_latency_ms))
 }
 
 fn forward_to_active_worker(text: &str, asr_latency_ms: Option<f64>) -> bool {

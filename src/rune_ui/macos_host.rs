@@ -792,16 +792,13 @@ impl NativeHost for MacHost {
             }
             #[cfg(hex_capture)]
             PlatformRequest::Scrawl(request) => self.scrawl.send(request),
-            PlatformRequest::SkydiveCapture(action) => {
-                let runtime = self.runtime()?;
-                let (reply, _) = std::sync::mpsc::sync_channel(1);
-                let _ = runtime.recognition(crate::recognition::RecognitionControl::Capture {
-                    action,
-                    print: None,
-                    raw: false,
-                    microphone: None,
-                    reply,
-                });
+            PlatformRequest::SkydiveVoice(enabled) => {
+                if enabled {
+                    let runtime = self.runtime()?;
+                    crate::slippy::skydive_voice::start(runtime);
+                } else {
+                    crate::slippy::skydive_voice::stop();
+                }
             }
         }
         // Show the result of an action at once, not on the next refresh.
