@@ -117,6 +117,8 @@ impl SkydiveLabPane {
         });
         let worker = BackgroundWorker::start(wake);
         worker.dispatch(Command::Refresh);
+        self.voice_steering = true;
+        skydive_lab::set_voice_capture_active(true);
         self.busy = true;
         self.last_revision = 0;
         self.worker = Some(worker);
