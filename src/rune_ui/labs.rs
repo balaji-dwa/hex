@@ -11,6 +11,7 @@ mod clipboard_phrase;
 mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
+mod keep_microphone_open;
 mod keys;
 mod nav;
 #[cfg(hex_capture)]
@@ -32,6 +33,7 @@ use std::borrow::Cow;
 
 use rune::{El, Icon, TextEdit, Tx, row, text};
 
+use self::keep_microphone_open::keep_microphone_open_for;
 pub(super) use self::nav::LABS_ICON;
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
@@ -728,6 +730,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::Appearance, Some(&PANEL)));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
+    // Every OS's dictation can read text from the focused window screenshot
+    // locally and add it as context.
+    rows.push(row(Feature::LocalOcr, Some(&BOOK)));
     if caps.meetings {
         rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
@@ -736,6 +741,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
+            rows.push(row(Feature::MeetingPause, None));
         }
         // The macOS and Windows dictation loops both mark their captures for
         // the meeting track.
@@ -1025,6 +1031,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
         ..row(Feature::KQuantModels, None)
     });
     rows.push(row(Feature::PickerDownloaded, None));
+    // Windows' SSPI gives the signed-in user's proxy sign-in.
+    if caps.os == super::platform::Os::Windows {
+        rows.push(row(Feature::WindowsProxySignIn, None));
+    }
     // The card names the kinds the drop target offers, unless an
     // organization's lock already says why it can't be used.
     let drop = row(Feature::DropTranscribe, Some(&WAVE));
@@ -1235,6 +1245,9 @@ fn flip(ui: &mut Ui, lab: Lab) {
         Feature::PauseBrowser if on && !ui.platform.system_audio => {
             ui.ask(super::platform::PlatformRequest::SystemAudio);
         }
+        // Both the featured card and its normal row toggle through `flip`.
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Feature::LocalOcr if on => super::screen_recording::request(),
         _ => {}
     }
 }
@@ -1361,6 +1374,10 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         Lab::Feature(Feature::Screenshots) => Some(screenshots::body(ui, p)),
         #[cfg(hex_capture)]
         Lab::Feature(Feature::ScreenRecording) => Some(recording::card(ui, p)),
+        #[cfg(all(target_os = "macos", hex_capture))]
+        Lab::Feature(Feature::LocalOcr) => {
+            super::screen_recording::row(ui, p, "local-ocr-screen-recording")
+        }
         _ => None,
     }
 }
@@ -1456,38 +1473,6 @@ fn unload_after(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         |ui, index| {
             let minutes = UNLOAD_IDLE_MINUTES[index];
             ui.update(|settings| settings.labs.unload_idle_minutes = minutes);
-        },
-        layer,
-    )
-}
-
-/// How long the microphone stays open after a dictation before it is
-/// released. Five choices no longer fit a segmented control on a half-width
-/// card, so the choice opens in a menu.
-fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    use crate::app_settings::KEEP_MICROPHONE_OPEN_SECONDS;
-    let labels: Vec<String> = KEEP_MICROPHONE_OPEN_SECONDS
-        .iter()
-        .map(|seconds| match *seconds {
-            0..=59 => tr_fill("{} s", &seconds.to_string()),
-            _ => tr_fill("{} min", &(seconds / 60).to_string()),
-        })
-        .collect();
-    let selected = KEEP_MICROPHONE_OPEN_SECONDS
-        .iter()
-        .position(|seconds| *seconds == ui.settings.labs.keep_microphone_open_seconds)
-        .unwrap_or(1);
-    super::general::quiet_select(
-        ui,
-        p,
-        super::Menu::Pick("keep-microphone-open"),
-        "keep-microphone-open-seconds".to_owned(),
-        tr("Keep open for"),
-        labels,
-        selected,
-        |ui, index| {
-            let seconds = KEEP_MICROPHONE_OPEN_SECONDS[index];
-            ui.update(|settings| settings.labs.keep_microphone_open_seconds = seconds);
         },
         layer,
     )
