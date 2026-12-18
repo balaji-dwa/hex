@@ -296,7 +296,7 @@ fn removing_the_selected_monitor_never_exports_its_neighbour() {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .all(|&pixel| pixel == [2, 0, 0, 255])
+                .all(|pixel| pixel == &[2, 0, 0, 255])
         );
     }
 }
@@ -458,7 +458,8 @@ fn source_on(
 }
 
 /// Hex's own overlays (every window of Hex's above the normal layer) and
-/// the picker, left out of the shot. Hex's settings window stays in.
+/// the picker, left out of the shot. Hex's settings window stays in. Silent
+/// dictation context ([`super::quiet`]) leaves them out too.
 pub(super) fn exclusions() -> capture_core::Exclusions {
     let pid = std::process::id() as i32;
     let mut windows: Vec<u32> = scrawl_capture::windows::raw_windows()

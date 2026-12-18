@@ -1021,11 +1021,11 @@ fn picker_scripts() -> Vec<PickerScript> {
         },
         PickerScript {
             name: "onscreen-area",
-            start: picker_aim(Mode::Area, [240.0, 160.0]),
+            start: picker_aim(Mode::Area, [262.0, 160.0]),
             beats: vec![
                 (0.1, Do::Want(Some(Mode::Area))),
-                // Too small to record: it closes onto the release.
-                (0.6, Do::Press([240.0, 160.0])),
+                // Zero-area drag: it closes onto the release instead of recording.
+                (0.6, Do::Press([262.0, 160.0])),
                 (0.6, Do::Drag([262.0, 178.0], 0.15)),
                 (1.0, Do::Move([300.0, 180.0], 0.5)),
                 (1.8, Do::Press([300.0, 180.0])),

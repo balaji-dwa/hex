@@ -75,9 +75,11 @@ pub(super) fn handle_hotkey_action(
 ) -> Result<bool> {
     match action {
         HotkeyAction::Start => {
+            let ocr = crate::dictation::ocr_capture::OcrCapture::start_for_capture();
             if !start_with_hud(indicator, || dictation.start(action_at))? {
                 return Ok(false);
             }
+            worker.begin_hotkey(ocr);
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
             // the tone its cold press (or the Slippy HUD chord)
@@ -139,6 +141,7 @@ pub(super) fn handle_hotkey_action(
         }
         HotkeyAction::Discard(_) | HotkeyAction::Cancel | HotkeyAction::CancelShortcut => {
             release.deferred_tone = false;
+            worker.cancel_hotkey();
             context.cancel();
             feedback::retract_start();
             #[cfg(hex_capture)]

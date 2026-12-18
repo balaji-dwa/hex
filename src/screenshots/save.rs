@@ -579,7 +579,7 @@ mod tests {
         let [width, height] = [16, 4];
         let mut rgba = [255, 0, 0, 255].repeat(width as usize * height as usize);
         for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().skip(8) {
-            pixel.copy_from_slice(&[0, 0, 0, 0]);
+            *pixel = [0, 0, 0, 0];
         }
         let image = capture_core::Image {
             width,

@@ -698,6 +698,20 @@ pub fn caps_lock_slow_blink() -> bool {
     CAPS_LOCK_SLOW_BLINK.load(Ordering::Acquire)
 }
 
+/// Labs › Read text from screen: read text from the focused window
+/// screenshot locally and add it as dictation context (every OS; read as each
+/// dictation capture starts).
+pub fn local_ocr() -> bool {
+    feature_on(Feature::LocalOcr)
+}
+
+/// A proxy that answers 407 with Negotiate or NTLM gets the signed-in
+/// Windows user's sign-in (Windows; read as each proxy connection opens).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_proxy_sign_in() -> bool {
+    feature_on(Feature::WindowsProxySignIn)
+}
+
 /// A service running in the default WSL distribution is used ahead of a
 /// Windows one when it answers; the Windows registration is the fallback when
 /// WSL answers nothing (Windows; read as each service search starts).

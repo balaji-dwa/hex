@@ -101,6 +101,8 @@ mod scenes;
 #[cfg(hex_capture)]
 mod scrawl;
 #[cfg(all(target_os = "macos", hex_capture))]
+mod screen_recording;
+#[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) mod screenshot_history;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) mod screenshot_pin;
@@ -595,6 +597,7 @@ pub(crate) struct Ui {
     meeting_audio: meetings::audio_source::Listing,
     #[cfg(hex_capture)]
     routing: scrawl::routing_rules::Routing,
+    window_scale: window_lifecycle::WindowScale,
     tour: Option<onboarding::Tour>,
     /// The new first run over the tour (Labs).
     first_run: Option<onboarding_kit::Onboard>,
@@ -750,6 +753,7 @@ impl Ui {
             meeting_audio: meetings::audio_source::Listing::default(),
             #[cfg(hex_capture)]
             routing: scrawl::routing_rules::Routing::default(),
+            window_scale: window_lifecycle::WindowScale::default(),
             tour: None,
             first_run: None,
             platform: platform::PlatformState::new(platform::Capabilities::current()),
@@ -1501,6 +1505,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     {
         changed |= scrawl::routing_rules::poll(ui, clock, on_screen);
     }
+    window_lifecycle::sync_window_scale(ui, tx);
     changed | settings::advance_capture(ui, clock, tx)
 }
 
@@ -1512,9 +1517,15 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     if let Some(hud) = labs::slippy::hud::fixture_view(ui, cx) {
         return hud;
     }
+    let text_scale = cx.system_text_scale();
+    cx.zoom(text_scale);
+    ui.window_scale.observe(text_scale, cx.window_size());
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
-    let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
-        .landing(find_popover::landing(ui));
+    let p = controls::settings_paint(
+        Paint::window(dark, cx.env().scale).viewport(cx.window_size()),
+        ui,
+    )
+    .landing(find_popover::landing(ui));
     #[cfg(hex_live_knobs)]
     let p = knobs::paint(p, ui);
     // The native title bar takes the window's background and light/dark mode,
@@ -1638,7 +1649,7 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     if let Some(first_run) = onboarding_kit::live::overlay(ui, p, cx.is_reduced_motion()) {
         layer.push(first_run);
     }
-    find_popover::layer(ui, p, cx.layout_size("window"), &mut layer);
+    find_popover::layer(ui, p, window_lifecycle::viewport_size(cx), &mut layer);
     // A file drag shows over everything else in the window, the first run
     // included.
     layer.extend(drop_transcribe::overlay(ui, p));
@@ -1646,39 +1657,12 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let root = knobs::root(ui, p, cx.window_size().0, window, layer);
     #[cfg(not(hex_live_knobs))]
     let root = rune_kit::root(window, layer);
-    let root = root.on_window_focus(window_focused);
+    let root = root.on_window_focus(window_lifecycle::window_focused);
     // The lab off leaves the window with no drop target at all.
     if drop_transcribe::on(ui) {
         drop_transcribe::drop_target(root)
     } else {
         root
-    }
-}
-
-fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
-    explainer::window_focused(ui, focused, tx);
-    if focused {
-        ui.send(Request::Desktop(DesktopAction::WindowFocused));
-        // An agent installed since, or a link made in a terminal, shows;
-        // General and the onboarding finale also re-read Launch at login in
-        // case the user changed approval in OS startup settings.
-        if ui.pane == Pane::General {
-            agent_card::refresh(ui);
-        }
-        if ui.pane == Pane::General || ui.tour.is_some() {
-            ui.host.refresh_login_item(&mut ui.platform);
-        }
-    }
-    // Screen Recording is often switched on in System Settings, so the
-    // Annotate pane reads it again as soon as Hex comes back.
-    #[cfg(hex_capture)]
-    if focused && ui.pane == Pane::Annotate && ui.platform.scrawl.is_some() {
-        ui.ask(platform::PlatformRequest::Scrawl(
-            platform::ScrawlRequest::Refresh,
-        ));
-        if ui.settings.labs.annotate_agent_install {
-            ui.agents.refresh();
-        }
     }
 }
 

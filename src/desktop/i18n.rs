@@ -40,12 +40,14 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod local_ocr;
 mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
 mod meeting_exclude_dictation;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
+mod meeting_pause;
 mod meeting_radar;
 mod meeting_retranscribe;
 mod meeting_shortcut;
@@ -91,6 +93,7 @@ mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
+mod windows_proxy_sign_in;
 
 #[cfg(test)]
 pub(crate) use clock::set_test_hour_cycle;
@@ -343,7 +346,9 @@ fn tables() -> &'static [HashMap<&'static str, &'static str>; 6] {
 /// Annotate Agents rows.
 pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str, [&'static str; 6])>
 {
-    let slices: [&'static [(&'static str, [&'static str; 6])]; _] = [
+    // One flat list of tables: a `.chain` per table nests an iterator type
+    // per table, which overflows the compiler's query depth.
+    const TABLES: &[&[(&str, [&str; 6])]] = &[
         TRANSLATIONS,
         meetings::TRANSLATIONS,
         conversations::TRANSLATIONS,
@@ -352,7 +357,9 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         meeting_menu_bar_timer::TRANSLATIONS,
         dictation_menu::TRANSLATIONS,
         meeting_mute::TRANSLATIONS,
+        meeting_pause::TRANSLATIONS,
         meeting_exclude_dictation::TRANSLATIONS,
+        windows_proxy_sign_in::TRANSLATIONS,
         meeting_radar::TRANSLATIONS,
         meeting_shortcut::TRANSLATIONS,
         confirm_cancel::TRANSLATIONS,
@@ -409,8 +416,9 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
+        local_ocr::TRANSLATIONS,
     ];
-    slices.into_iter().flat_map(|slice| slice.iter())
+    TABLES.iter().flat_map(|table| table.iter())
 }
 
 #[cfg(test)]

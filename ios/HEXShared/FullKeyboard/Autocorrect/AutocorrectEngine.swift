@@ -490,7 +490,7 @@ final class AutocorrectEngine {
         let lower = word.lowercased()
         suppressedInSession.insert(lower)
         let isKnown = lower.count == 2 && isKnownTwoLetterForKeep(lower)
-        // "its" kept over "it's" stays for this session; permanently it only leans `TypingLearning.apostropheLean`.
+        // Session-only keep for "its"/"it's"; persistent lean lives in TypingLearning.apostropheLean.
         if TypingLearning.apostropheKey(lower) == nil, learnedWords.recordExplicitKeep(word, isKnown: isKnown) {
             userWordsRevision += 1
             partner?.userWordsRevision += 1
