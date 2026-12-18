@@ -51,6 +51,8 @@ Always include this rule in every brief:
 
 Run `node scripts/train-land.mjs <branch> --json` one ready branch at a time (use `--verify full` before shipping major or upstream-sync changes; default `--verify fast` runs fmt, code-shape, nix pins, clippy `-D warnings`, and app-identity checks while reusing `<repoRoot>/target`).
 
+- **Local-first gate for HUD and keybinding changes:** Before landing or shipping any PR that changes HUD chrome, window focus, or macOS keybindings (for example `⌘W`, `Option+Fn`, or AppKit menus), confirm the change was built and interactively tested locally in `Hex Local.app` with rendered `--snap` PNGs shown inline for visual changes, since Rust unit tests cannot observe macOS AppKit menu interception or real window focus stealing.
+
 - On `ok: true`:
   - Settle the finished feature thread with `t3_thread_organize(action: "settle")` once shipped to `origin/dev` (or immediately if the user only asked to land onto `train`).
   - Match `overlappingWorktrees` to active threads by worktree path, then use `t3_thread_send` to share the new `train` commit and each thread's exact `overlappingFiles`.

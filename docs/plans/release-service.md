@@ -1,8 +1,8 @@
 # Hex on the Anomaly release service
 
 Contract between Hex's release workflow (publishing) and Hex's in-app updater
-(client). The service and its rules are `anomalyco/release`
-(`docs/protocol.md`, `docs/publishing.md`); this file pins Hex's names.
+(client). The service and its rules live in the separate `anomalyco/release`
+repository (docs/protocol.md and docs/publishing.md); this file pins Hex's names.
 
 ## Names
 

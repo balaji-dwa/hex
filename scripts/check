@@ -48,6 +48,12 @@ export HEX_NO_AUDIO=1
 
 if command -v cargo-nextest >/dev/null 2>&1; then
     stage "test (nextest${1:+: $*})"
+    # Under TERM=dumb PTYs (used by agent runners), indicatif hides the
+    # progress bar draw target and silently drops every nextest status and
+    # failure line unless progress-bar rendering is bypassed.
+    if [[ -z "${NEXTEST_SHOW_PROGRESS:-}" && ( ! -t 2 || -z "${TERM:-}" || "${TERM}" == "dumb" ) ]]; then
+        export NEXTEST_SHOW_PROGRESS=counter
+    fi
     cargo nextest run --locked "${packages[@]}" --no-tests=warn "$@" || exit 12
 else
     stage "test (cargo test${1:+: $*})"
