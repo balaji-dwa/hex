@@ -48,7 +48,18 @@ export HEX_NO_AUDIO=1
 
 if command -v cargo-nextest >/dev/null 2>&1; then
     stage "test (nextest${1:+: $*})"
-    cargo nextest run --locked "${packages[@]}" --no-tests=warn "$@" || exit 12
+    # Under TERM=dumb PTYs (used by agent runners), indicatif hides the
+    # progress bar draw target and silently drops every nextest status and
+    # failure line unless progress-bar rendering is bypassed.
+    nextest_progress=()
+    if [[ ! -t 2 || -z "${TERM:-}" || "${TERM}" == "dumb" ]]; then
+        nextest_progress=(--show-progress=counter)
+    fi
+    cargo nextest run --locked "${packages[@]}" --no-tests=warn \
+        "${nextest_progress[@]}" \
+        --failure-output immediate-final \
+        --final-status-level fail \
+        "$@" || exit 12
 else
     stage "test (cargo test${1:+: $*})"
     echo "cargo-nextest is not installed, so a hung test stalls the run without" >&2

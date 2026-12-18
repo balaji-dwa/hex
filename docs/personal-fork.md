@@ -26,7 +26,7 @@ git pull --ff-only origin dev
 git switch -c codex/my-lab
 ```
 
-Read `AGENTS.md`, `CONTRIBUTING.md`, and `docs/features/labs.md`. Keep the
+Read `AGENTS.md` (including its Labs gate rules) and `src/labs/feature.rs`. Keep the
 implementation in one small module beside the capability it changes, with a
 single gate at the point work starts. Reuse the existing registry; do not add
 a parallel Labs framework or master switch. The places a new lab reaches are:
@@ -184,7 +184,7 @@ updated schema-1 manifest, or `--rollback <archived-manifest.json>` to revert.
 
 ## Propose a feature upstream
 
-The maintainers [accept issues with patches, not outside PRs](../CONTRIBUTING.md).
+The maintainers [accept issues with patches, not outside PRs](../README.md#contributing).
 Start a small proposal branch directly from current upstream `dev`, apply
 only the feature commits (omit this fork's skill and installer), then:
 
