@@ -44,6 +44,14 @@ expected_app_name=${expected_name%.app}
 [ -x "$bundle/Contents/MacOS/scrawl-helper" ] || fail "scrawl-helper is missing"
 plist_value NSCameraUsageDescription >/dev/null 2>&1 || fail "Info.plist does not explain the camera"
 [ "$(lipo -archs "$bundle/Contents/MacOS/hex")" = arm64 ] || fail "packaged executable is not arm64-only"
+# Reject non-weak macOS 26+ ScreenCaptureKit class imports (Apple's macOS 26.2
+# SDK header misses attaching API_AVAILABLE to SCScreenshotConfiguration and
+# SCScreenshotOutput, emitting strong dyld imports that abort launch on macOS 15).
+if dyld_info -imports "$bundle/Contents/MacOS/hex" \
+  | grep -E '_OBJC_CLASS_\$_(SCScreenshotConfiguration|SCScreenshotOutput)([^[:alnum:]_]|$)' \
+  | grep -Fv '[weak-import]' >/dev/null 2>&1; then
+  fail "packaged executable has a non-weak macOS 26+ ScreenCaptureKit class import"
+fi
 [ -x "$bundle/Contents/Library/HexMicrophone.driver/Contents/MacOS/HexMicrophoneDriver" ] || fail "bundled HexMicrophone.driver is missing"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Library/HexMicrophone.driver/Contents/Info.plist")" = anomaly.hex.microphone.driver ] || fail "bundled driver has wrong bundle identifier"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Library/HexMicrophone.driver/Contents/Info.plist")" = "$version" ] || fail "bundled driver has wrong version"
