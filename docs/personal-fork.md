@@ -15,6 +15,7 @@ code: upstream already provides Labs and `HEX_LOCAL_BUILD=1`.
 | Serialize feature landings and upstream syncs through one owner (**Repo Merger Hex**) so parallel worktrees cannot drop each other's changes | Single pinned **Repo Merger Hex** thread, atomic CAS ref updates in `scripts/train-land.mjs`, and `.agents/skills/merge-train/SKILL.md` |
 | Always target `origin` (`balaji-dwa/hex`), never `upstream` (`anomalyco/hex`) | `scripts/check-install-clean.mjs` and `scripts/train-land.mjs` hardcode `origin/dev`; `.agents/skills/merge-train/SKILL.md` |
 | Keep `AGENTS.md` identical to `upstream/dev` so upstream syncs stay conflict-free | Fork rules live in `docs/personal-fork.md` and `.agents/skills/merge-train/SKILL.md` |
+| Build and interactively verify HUD chrome, window focus, or macOS keybinding changes locally in `Hex Local.app` (with rendered `--snap` PNGs inline for visual changes) before pushing to `origin/dev`, since unit tests cannot observe AppKit menu interception (like `⌘W`) or real window focus stealing | Local-first review gate in `.agents/skills/merge-train/SKILL.md` |
 
 ## Add a feature
 
