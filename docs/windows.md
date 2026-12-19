@@ -39,7 +39,9 @@ key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
 switch, or another dictation shortcut) still masks that release when shared.
 In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
-`Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
+`Ctrl+Alt+V`. After **Transcribe again › Replace** or **Use this version** on
+the last dictation in History, Paste Last pastes the text History now shows, as
+on macOS (#4197). Settings changes apply live or through an automatic listener
 restart.
 
 The Settings card reads **Enabled** when the shortcut works system-wide in every
@@ -66,8 +68,9 @@ PC; choose **More info**, then **Run anyway**.
 
 **x64** decodes on the GPU through Vulkan 1.2, which a current NVIDIA, AMD, or
 Intel graphics driver supplies (`vulkan-1.dll`). With a missing or older
-driver Hex still starts and decodes on the CPU, and Settings › Speech engine
-says so. **ARM64** decodes on the CPU. Both are
+driver, or a Vulkan loader that lists no GPU (a driver whose Vulkan isn't
+registered), Hex still starts and decodes on the CPU, and Settings › Speech
+engine says so. **ARM64** decodes on the CPU. Both are
 self-contained: no Visual C++ Redistributable is required. Hex then keeps
 itself current through the signed update feed. Uninstalling removes every
 installed version, the shortcut, and Launch at login, and keeps settings and
