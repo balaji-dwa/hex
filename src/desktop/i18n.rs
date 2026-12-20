@@ -64,6 +64,7 @@ mod paste_dictation_audio;
 mod paste_inspector;
 mod personal_labs;
 mod portuguese;
+mod recording_editor;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -382,6 +383,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         menu::TRANSLATIONS,
         history::TRANSLATIONS,
         screenshot_workflow::TRANSLATIONS,
+        recording_editor::TRANSLATIONS,
         screenshots::TRANSLATIONS,
         stills::TRANSLATIONS,
         unified_capture::TRANSLATIONS,
@@ -810,9 +812,11 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/card.rs"),
         #[cfg(hex_capture)]
-        include_str!("../rune_ui/screenshot_thumbnail/trash_zone.rs"),
+        include_str!("../rune_ui/screenshot_thumbnail/card/actions.rs"),
         #[cfg(hex_capture)]
-        include_str!("../rune_ui/screenshot_thumbnail/trash_view.rs"),
+        include_str!("../rune_ui/screenshot_thumbnail/card/menu.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/card/metadata.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/captures.rs"),
         #[cfg(hex_capture)]
@@ -821,6 +825,16 @@ mod tests {
         include_str!("../rune_ui/screenshot_thumbnail/editor/layers.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor/view.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/editor/recording/shell.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/editor/recording/shell/transport.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/editor/recording/timeline.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/editor/recording/panels.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/editor/recording/render.rs"),
         include_str!("../screenshots.rs"),
         include_str!("../screenshots/ocr.rs"),
         #[cfg(hex_capture)]
