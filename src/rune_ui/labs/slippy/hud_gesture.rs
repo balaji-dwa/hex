@@ -1,6 +1,5 @@
 //! Option+Fn gestures. Only the adapter schedules timers and opens sensors.
 use crate::audio::CaptureInstant;
-use crate::capture_host::drawing::DRAW_HOLD;
 use std::time::Duration;
 
 pub(super) const HOLD_THRESHOLD: Duration = Duration::from_millis(280);
@@ -28,7 +27,6 @@ enum HudVisibility {
 pub(super) enum InkState {
     #[default]
     Off,
-    Arming(CaptureInstant),
     Down,
     UntilShiftUp,
 }
@@ -201,7 +199,6 @@ impl HudGestureMachine {
             InputPhase::Pending(at) if self.visibility == HudVisibility::Hidden => {
                 Some(at + HOLD_THRESHOLD)
             }
-            InputPhase::Walk(InkState::Arming(at)) => Some(at + DRAW_HOLD),
             _ => None,
         }
     }
@@ -225,14 +222,6 @@ impl HudGestureMachine {
             self.phase = InputPhase::Idle;
             self.visibility = HudVisibility::Peeking;
             return Some(HudAction::ShowPeek);
-        }
-        if matches!(self.phase, InputPhase::Walk(_)) {
-            let ink = if self.clean_arm() {
-                InkState::Down
-            } else {
-                InkState::UntilShiftUp
-            };
-            return self.change(InputPhase::Walk(ink), now);
         }
         if !self.clean_arm() || !matches!(self.job, SettledJob::None | SettledJob::Grace) {
             self.cancel_pending();
@@ -284,10 +273,7 @@ impl HudGestureMachine {
     }
 
     pub(super) fn disarm_ink(&mut self, at: CaptureInstant) -> Option<HudAction> {
-        if matches!(
-            self.phase,
-            InputPhase::Walk(InkState::Arming(_) | InkState::Down)
-        ) {
+        if self.phase == InputPhase::Walk(InkState::Down) {
             self.change(InputPhase::Walk(InkState::UntilShiftUp), at)
         } else {
             None
@@ -379,15 +365,10 @@ impl HudGestureMachine {
                     InputPhase::Walk(ink) => {
                         let next = if !shift_down {
                             InkState::Off
-                        } else if self.composer_focused
-                            || !neutral
-                            || other_mods
-                            || (rising && self.buttons.held != 0)
-                        {
+                        } else if !neutral || other_mods || (rising && self.buttons.held != 0) {
                             InkState::UntilShiftUp
                         } else if rising {
-                            self.armed_serial = self.buttons.serial;
-                            InkState::Arming(at)
+                            InkState::Down
                         } else {
                             ink
                         };
@@ -927,8 +908,12 @@ mod capture_tests {
         let mut m = walking();
         assert!(!m.phase.shield());
         m.composer_focused = true;
-        m.event(flags(20, false, false, true));
-        assert_eq!(m.tick(t(320)), None);
+        assert_eq!(
+            m.event(flags(20, false, false, true)).1,
+            Some(HudAction::Change(Walk(Down), t(20)))
+        );
+        assert_eq!(m.phase, Walk(Down));
+        assert_eq!(m.event(key(0)).0, Pass);
         assert_eq!(m.phase, Walk(UntilShiftUp));
         m.event(flags(330, false, false, false));
         m.event(flags(340, true, true, false));
@@ -1011,10 +996,11 @@ mod capture_tests {
         m.tick(t(900));
         assert_eq!(m.phase, Walk(UntilShiftUp));
         m.event(flags(920, false, false, false));
-        m.event(flags(930, false, false, true));
-        m.tick(t(1179));
+        assert_eq!(
+            m.event(flags(930, false, false, true)).1,
+            Some(HudAction::Change(Walk(Down), t(930)))
+        );
         assert!(!m.phase.shield());
-        m.tick(t(1180));
         assert_eq!(m.phase, Walk(Down));
         assert_eq!(m.job, SettledJob::None);
     }
@@ -1044,14 +1030,21 @@ mod capture_tests {
     }
 
     #[test]
-    fn shift_letter_click_or_another_modifier_disarm_even_if_released_before_tick() {
+    fn shift_letter_click_or_another_modifier_disarm_immediately_until_shift_up() {
         for which in 0..3 {
             let mut m = walking();
-            m.event(flags(100, false, false, true));
+            assert_eq!(
+                m.event(flags(100, false, false, true)).1,
+                Some(HudAction::Change(Walk(Down), t(100)))
+            );
             match which {
                 0 => assert_eq!(m.event(key(0)).0, Pass),
                 1 => {
                     m.buttons.button(0, true, false);
+                    assert_eq!(
+                        m.disarm_ink(t(110)),
+                        Some(HudAction::Change(Walk(UntilShiftUp), t(110)))
+                    );
                     m.buttons.button(0, false, false);
                 }
                 _ => {
@@ -1059,7 +1052,6 @@ mod capture_tests {
                     m.event(flags(120, false, false, true));
                 }
             }
-            m.tick(t(600));
             assert_eq!(m.phase, Walk(UntilShiftUp));
         }
     }
@@ -1154,5 +1146,20 @@ mod capture_tests {
         off.promote();
         assert_eq!(off.start_walkthrough(), None, "Lab off");
         assert_eq!(off.phase, Idle);
+    }
+
+    #[test]
+    fn walk_shift_starts_inking_immediately_without_hold_delay() {
+        let mut m = walking();
+        m.composer_focused = true;
+        let (disposition, action) = m.event(flags(100, false, false, true));
+        assert_eq!(disposition, Pass);
+        assert_eq!(
+            action,
+            Some(HudAction::Change(Walk(Down), t(100))),
+            "bare Shift during Walk should start inking immediately without waiting DRAW_HOLD"
+        );
+        assert_eq!(m.phase, Walk(Down));
+        assert_eq!(m.deadline(), None);
     }
 }

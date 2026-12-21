@@ -372,6 +372,7 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
     machine.phase = hud.capture.phase;
     let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
     input::listen(Some(machine.phase));
+    input::arm(&machine);
     for ms in [100, 101, 102, 200, 400] {
         input::observe_pointer(at(ms), [-340. + ms as f32 / 10., 70.], Event::Move, None);
     }
@@ -386,11 +387,12 @@ fn escape_lifts_ink_and_commits_the_stroke_on_its_current_view() {
         other_mods: false,
     });
     assert_eq!(disposition, TapDisposition::Swallow);
+    input::arm(&machine);
     hud.apply_action(action.unwrap(), &mut Tx::default());
     let future = input::samples(at(400));
     input::listen(None);
     assert_eq!(future.len(), 1);
-    assert_eq!(future[0].at, at(400));
+    assert_eq!(future[0].sample.at, at(400));
     assert_eq!(hud.capture.phase, InputPhase::Walk(InkState::UntilShiftUp));
     assert!(hud.capture.active.is_none());
     assert!(!telemetry.shift_held.load(Ordering::Acquire));
@@ -792,6 +794,224 @@ fn a_visual_note_echoed_with_its_context_drops_the_optimistic_bubble() {
     assert_eq!(pending_shown(&rt.state), Some("Check this"));
     rt.update(|hud, _| send_pending(hud, "Check", true));
     assert_eq!(pending_shown(&rt.state), Some("Check"));
+}
+
+#[test]
+fn focus_loss_after_cancelling_walkthrough_keeps_chat_open() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, tx| hud.on_focus(true, tx));
+    rt.frame(0.);
+    click(&mut rt, "capture-cancel");
+    assert_eq!(rt.state.capture.phase, InputPhase::Idle);
+
+    // Clicking outside after the walkthrough ends must keep the chat open.
+    rt.update(|hud, tx| hud.on_focus(false, tx));
+    rt.frame(0.);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.presented_focus_key(), None);
+}
+
+fn arm_walk(phase: InputPhase) {
+    let mut machine = HudGestureMachine::new();
+    machine.phase = phase;
+    input::arm(&machine);
+}
+
+#[test]
+fn walk_shift_down_drains_immediate_motion_without_waiting_for_poll() {
+    let mut hud = capture_fixture("mac-slippy-chat-show");
+    attach_recording(&mut hud);
+    let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
+    hud.capture.ink = Some(VisualInk::new(hud.capture.display.unwrap().frame, at(0)));
+    let telemetry = crate::capture_host::ink_source().unwrap().telemetry;
+    input::listen(Some(InputPhase::Walk(InkState::Off)));
+
+    // Pointer was already moving before Shift (t=90) and kept moving right as
+    // Shift engaged (t=105, t=115) before the HUD thread ran apply_action.
+    arm_walk(InputPhase::Walk(InkState::Off));
+    input::observe_pointer(at(90), [-340., 70.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Down));
+    input::observe_pointer(at(105), [-330., 70.], Event::Move, None);
+    input::observe_pointer(at(115), [-310., 70.], Event::Move, None);
+
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Down), at(100)),
+        &mut Tx::default(),
+    );
+
+    // Post-Shift motion must already be drawn in forward order and drained.
+    let remaining = input::samples(at(120));
+    input::listen(None);
+    assert!(
+        remaining.is_empty(),
+        "post-Shift samples were left queued instead of drawn immediately: {} remaining",
+        remaining.len()
+    );
+    assert!(
+        hud.capture.active.is_some(),
+        "expected an active ink mark immediately from post-Shift motion"
+    );
+    let live = telemetry.live_ink.lock().unwrap();
+    let pts: Vec<_> = live
+        .as_ref()
+        .expect("expected Annotate's shared ink overlay to have live ink immediately")
+        .normalized_points()
+        .into_iter()
+        .map(|[x, _]| x * 400.)
+        .collect();
+    assert_eq!(pts.len(), 2, "{pts:?}");
+    assert!((pts[0] - 70.).abs() < 0.2, "{pts:?}");
+    assert!((pts[1] - 90.).abs() < 0.2, "{pts:?}");
+}
+
+#[test]
+fn walk_rapid_shift_repress_keeps_separate_strokes_and_respects_release_boundary() {
+    let mut hud = capture_fixture("mac-slippy-chat-show");
+    attach_recording(&mut hud);
+    let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
+    hud.capture.ink = Some(VisualInk::new(hud.capture.display.unwrap().frame, at(0)));
+    input::listen(Some(InputPhase::Walk(InkState::Off)));
+
+    // Down #1 -> Move -> Up #1 -> Gap Move -> Down #2 -> Move -> Up #2,
+    // all queued before Rune processes the first Down action.
+    arm_walk(InputPhase::Walk(InkState::Down));
+    input::observe_pointer(at(105), [-330., 70.], Event::Move, None);
+    input::observe_pointer(at(108), [-310., 70.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Off));
+    input::observe_pointer(at(115), [-260., 70.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Down));
+    input::observe_pointer(at(125), [-220., 90.], Event::Move, None);
+    input::observe_pointer(at(128), [-180., 90.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Off));
+    input::observe_pointer(at(135), [-100., 90.], Event::Move, None);
+
+    // Even if a poll drains before any Change action runs, strokes stay distinct
+    // and post-release motion never becomes ink.
+    hud.capture.drain(at(140));
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Down), at(100)),
+        &mut Tx::default(),
+    );
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Off), at(110)),
+        &mut Tx::default(),
+    );
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Down), at(120)),
+        &mut Tx::default(),
+    );
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Off), at(130)),
+        &mut Tx::default(),
+    );
+    input::listen(None);
+    assert_eq!(hud.capture.marks.len(), 2);
+    let Shape::Ink(first) = &hud.capture.marks[0].shape else {
+        panic!("expected first ink mark");
+    };
+    let Shape::Ink(second) = &hud.capture.marks[1].shape else {
+        panic!("expected second ink mark");
+    };
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!((first[0][0] - 70.).abs() < 0.2 && (first[1][0] - 90.).abs() < 0.2);
+    assert_eq!(second.len(), 2, "{second:?}");
+    assert!((second[0][0] - 180.).abs() < 0.2 && (second[1][0] - 220.).abs() < 0.2);
+}
+
+#[test]
+fn walk_startup_preserves_complete_stroke_and_clamps_to_t0() {
+    let mut hud = capture_fixture("mac-slippy-chat-show");
+    attach_recording(&mut hud);
+    hud.capture.handle = None;
+    let at = |ms| CaptureInstant::ZERO + Duration::from_millis(ms);
+    input::listen(Some(InputPhase::Walk(InkState::Off)));
+
+    // Pre-Shift move, complete Shift stroke, and Shift release all happen
+    // before capture startup attaches with t0 = 150ms.
+    arm_walk(InputPhase::Walk(InkState::Off));
+    input::observe_pointer(at(90), [-360., 70.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Down));
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Down), at(100)),
+        &mut Tx::default(),
+    );
+    input::observe_pointer(at(105), [-330., 70.], Event::Move, None);
+    input::observe_pointer(at(115), [-310., 70.], Event::Move, None);
+    arm_walk(InputPhase::Walk(InkState::Off));
+    hud.apply_action(
+        HudAction::Change(InputPhase::Walk(InkState::Off), at(120)),
+        &mut Tx::default(),
+    );
+
+    let t0 = at(150);
+    hud.capture.attach(VisualHandle::fixture(), t0);
+    hud.capture.ink = Some(VisualInk::new(hud.capture.display.unwrap().frame, t0));
+    hud.capture.drain(at(160));
+    if let Some(active_gen) = hud.capture.active_ink_gen
+        && active_gen != input::ink_gen()
+    {
+        hud.capture.commit(t0);
+    }
+    input::listen(None);
+
+    assert_eq!(hud.capture.marks.len(), 1);
+    assert_eq!(hud.capture.marks[0].at, t0);
+    let Shape::Ink(points) = &hud.capture.marks[0].shape else {
+        panic!("expected committed startup ink mark");
+    };
+    assert_eq!(points.len(), 2, "{points:?}");
+    assert!((points[0][0] - 70.).abs() < 0.2 && (points[1][0] - 90.).abs() < 0.2);
+    let pack = hud.capture.handle.as_ref().unwrap().fixture_submission(t0);
+    assert!(pack.text.contains("[#1] V1 ink"), "{}", pack.text);
+
+    // A still-held startup Shift stroke (even while HUD phase is still stale Off)
+    // and an in-progress Hold box must never be prematurely committed on attach.
+    let mut live_hud = capture_fixture("mac-slippy-chat-show");
+    attach_recording(&mut live_hud);
+    live_hud.capture.handle = None;
+    input::listen(Some(InputPhase::Walk(InkState::Off)));
+    arm_walk(InputPhase::Walk(InkState::Down));
+    input::observe_pointer(at(205), [-330., 70.], Event::Move, None);
+    input::observe_pointer(at(215), [-310., 70.], Event::Move, None);
+    live_hud.capture.attach(VisualHandle::fixture(), at(220));
+    live_hud.capture.ink = Some(VisualInk::new(
+        live_hud.capture.display.unwrap().frame,
+        at(220),
+    ));
+    live_hud.capture.drain(at(225));
+    if let Some(active_gen) = live_hud.capture.active_ink_gen
+        && active_gen != input::ink_gen()
+    {
+        live_hud.capture.commit(at(220));
+    }
+    input::listen(None);
+    assert!(live_hud.capture.marks.is_empty());
+    assert!(live_hud.capture.active.is_some());
+}
+
+#[test]
+fn rail_filter_and_rename_stay_visible_while_holding_shift_during_walk() {
+    let mut rt = runtime("mac-slippy-chat-show", true);
+    rt.update(|hud, tx| {
+        hud.snapshot.threads_capable = true;
+        hud.toggle_rail(tx);
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-rail").is_some());
+    rt.update(|hud, _| {
+        hud.rail.filter.focused = true;
+        hud.capture.phase = InputPhase::Walk(InkState::Down);
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-rail").is_some());
+
+    rt.update(|hud, tx| {
+        hud.rail.filter.focused = false;
+        let task = hud.snapshot.tasks[0].clone();
+        hud.rename(task, tx);
+    });
+    rt.frame(0.);
+    assert!(rt.find("conversation-rail").is_some());
 }
 
 #[path = "hud_drag_tests.rs"]

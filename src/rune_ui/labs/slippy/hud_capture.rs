@@ -128,7 +128,9 @@ pub(in crate::rune_ui::labs::slippy) struct Capture {
     epoch: Option<AccountEpoch>,
     generation: u64,
     pub(super) handle: Option<VisualHandle>,
+    t0: Option<CaptureInstant>,
     last_mark_at: Option<CaptureInstant>,
+    active_ink_gen: Option<u64>,
 }
 
 impl Capture {
@@ -198,10 +200,12 @@ impl Capture {
         if !self.marks.is_empty() {
             self.last_mark_at = Some(t0);
         }
+        self.t0 = Some(t0);
         self.handle = Some(handle);
     }
 
     fn commit(&mut self, at: CaptureInstant) {
+        self.active_ink_gen = None;
         let path = self.ink.as_ref().and_then(|ink| ink.lift(at));
         let Some(mut mark) = self.active.take() else {
             return;
@@ -281,26 +285,39 @@ impl Capture {
         if self.handle.is_none() {
             return;
         }
-        for mut sample in input::samples(through) {
+        for input::QueuedSample {
+            mut sample,
+            ink_gen,
+        } in input::samples(through)
+        {
+            if let Some(t0) = self.t0
+                && sample.at < t0
+            {
+                sample.at = t0;
+            }
             if sample.event == Event::Typing && gesture(|m| m.composer_focused) {
                 continue;
             }
+            if let Some(active_gen) = self.active_ink_gen
+                && ink_gen != active_gen
+            {
+                self.commit(sample.at);
+            }
             if !self.drawable(sample.point) {
-                if self.phase == InputPhase::Walk(InkState::Down)
+                if ink_gen != 0
                     && let Some(ink) = &mut self.ink
                 {
                     ink.tip(None);
                 }
                 continue;
             }
-            if self.phase == InputPhase::Walk(InkState::Down)
-                && matches!(sample.event, Event::Move | Event::Drag)
-            {
+            if ink_gen != 0 && matches!(sample.event, Event::Move | Event::Drag) {
                 if self.marks.len() >= visual::MAX_MARKS {
                     continue;
                 }
                 let Some(ink) = &mut self.ink else { continue };
                 ink.draw(sample.at, sample.point);
+                self.active_ink_gen = Some(ink_gen);
                 self.active.get_or_insert_with(|| Mark {
                     pin: Pin(self.marks.len() as u16 + 1),
                     shape: Shape::Ink(Vec::new()),
@@ -311,13 +328,11 @@ impl Capture {
             } else if self.phase.shield() && matches!(sample.event, Event::Click | Event::Scroll) {
                 continue;
             }
-            // The key or click that lifts ink can already be queued by
-            // the time Rune applies the phase change.
-            if self.phase == InputPhase::Walk(InkState::Down)
-                && matches!(sample.event, Event::Typing | Event::Click)
-            {
+            if ink_gen != 0 && matches!(sample.event, Event::Typing | Event::Click) {
                 self.commit(sample.at);
-                self.phase = InputPhase::Walk(InkState::UntilShiftUp);
+                if self.phase == InputPhase::Walk(InkState::Down) {
+                    self.phase = InputPhase::Walk(InkState::UntilShiftUp);
+                }
             }
             if let Some(handle) = &self.handle {
                 handle.observe(sample);
@@ -344,7 +359,9 @@ impl SlippyHud {
                     return false;
                 }
                 self.capture.drain(at);
-                self.capture.commit(at);
+                if self.capture.active.as_ref().is_none_or(|m| m.at <= at) {
+                    self.capture.commit(at);
+                }
                 if phase == InputPhase::Unlocking
                     && let Some(h) = &self.capture.handle
                     && !h.escalate(at)
@@ -353,8 +370,9 @@ impl SlippyHud {
                 }
                 self.capture.phase = phase;
                 self.capture.show_tip();
-                if self.capture.handle.is_some() {
-                    input::listen(Some(phase));
+                input::listen(Some(phase));
+                if phase == InputPhase::Walk(InkState::Down) {
+                    self.capture.drain(CaptureInstant::now());
                 }
                 tx.wake_after(Duration::ZERO);
             }
@@ -463,6 +481,8 @@ impl SlippyHud {
             return;
         };
         if let Some(display) = self.capture.display {
+            input::set_display(display.frame);
+            input::listen(Some(phase));
             overlay.set_display(DisplayTarget::Native(rune::NativeDisplayId::MacOS(
                 display.id,
             )));
@@ -504,10 +524,16 @@ impl SlippyHud {
                     if !hud.capture.ready && phase != InputPhase::Hold && !handle.escalate(CaptureInstant::now()) {
                         tracing::warn!(target: "hex::slippy", "Cannot escalate during capture startup");
                     }
-                    hud.capture.attach(handle,t0);
+                    hud.capture.attach(handle, t0);
                     hud.capture.ink = Some(VisualInk::new(display.frame, t0));
                     hud.capture.show_tip();
                     input::listen(Some(phase));
+                    hud.capture.drain(CaptureInstant::now());
+                    if let Some(active_gen) = hud.capture.active_ink_gen
+                        && active_gen != input::ink_gen()
+                    {
+                        hud.capture.commit(t0);
+                    }
                     tx.wake_after(Duration::ZERO);
                 }
                 Err(e) => {
@@ -585,6 +611,7 @@ impl SlippyHud {
         // Record starts inside an already open chat. Return keys to the
         // narrated app until the user clicks back into the composer.
         self.had_keys = false;
+        input::set_focused(false);
         self.blur_draft();
         tx.blur();
         if let Some(overlay) = OVERLAY.get() {

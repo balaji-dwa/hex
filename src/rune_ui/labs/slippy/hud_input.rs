@@ -53,8 +53,9 @@ pub(crate) fn interrupt() {
 /// Discard everything tied to the previous account or lab session.
 pub(crate) fn revoke() {
     listen(None);
+    DRAIN_PENDING.store(false, Release);
     COMMAND_HELD.store(false, Release);
-    INTERACTIVE_OPEN.store(false, Release);
+    FOCUSED.store(false, Release);
     gesture(|machine| *machine = HudGestureMachine::default());
     hud_insets::set_watching(false);
     if let Some(overlay) = OVERLAY.get() {
@@ -153,7 +154,14 @@ pub(super) fn set_display(frame: [f64; 4]) {
 }
 
 pub(super) fn arm(machine: &HudGestureMachine) {
-    INKING.store(machine.phase == InputPhase::Walk(InkState::Down), Release);
+    if machine.phase == InputPhase::Walk(InkState::Down) {
+        if INK_GEN.load(Acquire) == 0 {
+            let next = NEXT_INK_GEN.fetch_add(1, Relaxed);
+            INK_GEN.store(next, Release);
+        }
+    } else {
+        INK_GEN.store(0, Release);
+    }
     ARMED.store(
         machine.capture_enabled
             && matches!(machine.phase, InputPhase::Pending(_) | InputPhase::Hold),
@@ -161,25 +169,37 @@ pub(super) fn arm(machine: &HudGestureMachine) {
     );
 }
 
-static INKING: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy)]
+pub(super) struct QueuedSample {
+    pub(super) sample: TimedInput,
+    pub(super) ink_gen: u64,
+}
+
+static INK_GEN: AtomicU64 = AtomicU64::new(0);
+static NEXT_INK_GEN: AtomicU64 = AtomicU64::new(1);
+static DRAIN_PENDING: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD: AtomicBool = AtomicBool::new(false);
 static COMMAND_HELD: AtomicBool = AtomicBool::new(false);
-static INTERACTIVE_OPEN: AtomicBool = AtomicBool::new(false);
+static FOCUSED: AtomicBool = AtomicBool::new(false);
 static BUTTONS: AtomicU64 = AtomicU64::new(0);
 static PRESSES: AtomicU64 = AtomicU64::new(0);
-static SAMPLES: Mutex<VecDeque<TimedInput>> = Mutex::new(VecDeque::new());
+static SAMPLES: Mutex<VecDeque<QueuedSample>> = Mutex::new(VecDeque::new());
+
+pub(super) fn ink_gen() -> u64 {
+    INK_GEN.load(Acquire)
+}
 
 pub(super) fn command_held() -> bool {
     COMMAND_HELD.load(Acquire)
 }
 
-pub(super) fn set_interactive_open(open: bool) {
-    INTERACTIVE_OPEN.store(open, Release);
+pub(super) fn set_focused(focused: bool) {
+    FOCUSED.store(focused, Release);
 }
 
 pub(crate) fn observe_command_held(held: bool) {
-    if COMMAND_HELD.swap(held, AcqRel) != held && INTERACTIVE_OPEN.load(Acquire) {
+    if COMMAND_HELD.swap(held, AcqRel) != held && FOCUSED.load(Acquire) {
         if let Some(overlay) = OVERLAY.get() {
             overlay.update_if(move |hud, _| hud.set_cmd_held(held));
         }
@@ -188,14 +208,14 @@ pub(crate) fn observe_command_held(held: bool) {
 }
 
 pub(crate) fn close_if_open() -> bool {
-    if !INTERACTIVE_OPEN.load(Acquire) {
+    if !FOCUSED.load(Acquire) {
         return false;
     }
     let Some(overlay) = OVERLAY.get() else {
         return false;
     };
     overlay.update_if(|hud, tx| {
-        if hud.mode != HudMode::Interactive {
+        if hud.mode != HudMode::Interactive || !hud.had_keys {
             return false;
         }
         hud.close(tx);
@@ -218,12 +238,14 @@ pub(super) fn listen(phase: Option<InputPhase>) {
     SHIELD.store(phase.is_some_and(InputPhase::shield), Release);
     LIVE.store(phase.is_some(), Release);
     if phase.is_none() {
+        INK_GEN.store(0, Release);
+        DRAIN_PENDING.store(false, Release);
         SAMPLES.lock().unwrap().clear();
     }
 }
 
-pub(super) fn samples(through: CaptureInstant) -> VecDeque<TimedInput> {
-    visual::drain_through(&SAMPLES, through, |sample| sample.at)
+pub(super) fn samples(through: CaptureInstant) -> VecDeque<QueuedSample> {
+    visual::drain_through(&SAMPLES, through, |queued| queued.sample.at)
 }
 
 pub(crate) fn observing_pointer(button: bool) -> bool {
@@ -264,20 +286,21 @@ pub(crate) fn observe_pointer(
         && samples.len() < 256
         && LIVE.load(Acquire)
     {
-        samples.push_back(TimedInput { at, point, event });
+        let ink_gen = INK_GEN.load(Acquire);
+        samples.push_back(QueuedSample {
+            sample: TimedInput { at, point, event },
+            ink_gen,
+        });
         // Drain each batch of pen input without waiting for a HUD status
         // tick or redrawing the HUD. Annotate paces the actual drawing.
-        if samples.len() == 1
-            && INKING.load(Acquire)
+        if ink_gen != 0
+            && !DRAIN_PENDING.swap(true, AcqRel)
             && let Some(overlay) = OVERLAY.get()
         {
             drop(samples);
             overlay.update_if(|hud, _| {
-                // A queued lift drains through its own timestamp.
-                if INKING.load(Acquire)
-                    && hud.capture.phase == InputPhase::Walk(InkState::Down)
-                    && enabled()
-                {
+                DRAIN_PENDING.store(false, Release);
+                if hud.capture.phase.live() && enabled() {
                     hud.capture.drain(CaptureInstant::now());
                 }
                 false
