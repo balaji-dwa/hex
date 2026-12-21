@@ -50,7 +50,10 @@ impl CaptureHost {
         static RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
         watch_scrawl();
         let features = Features::current();
-        match (host.is_some(), features.any()) {
+        // A v15 HUD recording keeps its host and clip alive until the person
+        // finishes or discards it, even when settings or labs turn off.
+        let wanted = features.any() || host.as_ref().is_some_and(CaptureHost::hud_recording_active);
+        match (host.is_some(), wanted) {
             (false, true) => {
                 let mut retry_at = RETRY_AT.lock().unwrap_or_else(|error| error.into_inner());
                 if retry_at.is_some_and(|at| Instant::now() < at) {
@@ -141,6 +144,8 @@ impl CaptureHost {
             looking: Arc::default(),
             environment: None,
             replay: replay::Controller::default(),
+            #[cfg(all(target_os = "macos", hex_capture))]
+            hud: hud::Engine::default(),
             #[cfg(test)]
             audio_behavior: None,
         })
@@ -514,6 +519,8 @@ impl CaptureHost {
                 }
                 self.hand_off(HandOff::Inspect, None)
             }
+            #[cfg(all(target_os = "macos", hex_capture))]
+            CaptureCommand::Hud(command) => self.hud_command(command, now, audio),
         };
         result.unwrap_or_else(|error| ControlReply::error("failed", format!("{error:#}")))
     }
@@ -592,6 +599,7 @@ impl CaptureHost {
             let grace = deadline.max(Instant::now() + RETENTION_GRACE);
             join_by(retention, grace, "capture-retention");
         }
+        self.hud_shutdown();
         lock(&self.outcomes).retire();
     }
 

@@ -6,7 +6,7 @@ mod transport;
 use rune::tok::space;
 use rune::{Anim, Cursor, El, Key, TextEdit, Tx, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, TextInput};
-use rune_theme_opencode::icons::{CHEVRON_DOWN, SLIDERS};
+use rune_theme_opencode::icons::{CHEVRON_DOWN, EYE, SLIDERS};
 
 use crate::rune_ui::capture_capsule::surface::measure;
 use crate::rune_ui::controls::{METRICS, Paint};
@@ -21,6 +21,30 @@ const NAME_PAD: f32 = 6.0;
 const HEADER_GAP: f32 = 6.0;
 const HEADER_BUTTON_PAD: f32 = 10.0;
 const NAME_LIMIT: usize = 100;
+/// Clearance kept between OS window controls (macOS traffic lights or
+/// Windows/Linux caption buttons) and row 1 header controls.
+pub(super) const CHROME_GAP: f32 = space::S2;
+
+/// Header-local horizontal insets `(lead, trail)` reserved on row 1 for OS
+/// window controls, relative to `layout.header`'s edges (`[edge, width - edge]`).
+pub(super) fn header_chrome_insets(edge: f32, insets: rune::ChromeInsets) -> (f32, f32) {
+    let lead = if insets.leading > 0.0 {
+        (insets.leading + CHROME_GAP - edge).max(0.0)
+    } else {
+        0.0
+    };
+    let trail = if insets.trailing > 0.0 {
+        (insets.trailing + CHROME_GAP - edge).max(0.0)
+    } else {
+        0.0
+    };
+    (lead, trail)
+}
+
+fn effective_header_width(width: f32, edge: f32, insets: rune::ChromeInsets) -> f32 {
+    let (lead, trail) = header_chrome_insets(edge, insets);
+    (width - lead - trail).max(0.0)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Metrics {
@@ -50,6 +74,7 @@ impl Default for Metrics {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     pub size: [f32; 2],
+    pub insets: rune::ChromeInsets,
     pub header: [f32; 4],
     pub preview: [f32; 4],
     pub transport: [f32; 4],
@@ -82,6 +107,7 @@ impl Metrics {
         preview_h: f32,
         precision_h: Option<f32>,
         timeline_h: f32,
+        insets: rune::ChromeInsets,
     ) -> Layout {
         let inner = (width - self.edge * 2.0).max(0.0);
         let mut y = 0.0;
@@ -90,7 +116,8 @@ impl Metrics {
             y = rect[1] + rect[3] + after;
             rect
         };
-        let header_h = if width <= STACKED {
+        let effective_w = effective_header_width(width, self.edge, insets);
+        let header_h = if effective_w <= STACKED {
             2.0 * BUTTON + 2.0
         } else {
             BUTTON
@@ -109,6 +136,7 @@ impl Metrics {
         let footer = slot(self.footer_pad, BUTTON, self.footer_pad);
         Layout {
             size: [width, y],
+            insets,
             header,
             preview,
             transport,
@@ -125,6 +153,7 @@ pub(crate) enum Action {
     Rename(String),
     Reset,
     Audio,
+    Layers,
     Rate,
     Loop,
     Previous,
@@ -224,6 +253,12 @@ pub(crate) fn view<S: 'static>(
         .key("recording-shell")
         .size(width, height)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .child(
+            el().key("recording-header-drag")
+                .absolute(0.0, 0.0)
+                .size(width, layout.preview[1])
+                .window_drag(),
+        )
         .child(place(header(p, layout, &data, &bindings), layout.header))
         .child(place(preview, layout.preview))
         .child(place(
@@ -332,9 +367,11 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
     let tr = b.tr;
     let dispatch = b.dispatch;
     let width = layout.size[0];
-    let [_, _, w, h] = layout.header;
-    let stacked = width <= STACKED;
-    let compact = width <= COMPACT;
+    let [edge, header_top, w, h] = layout.header;
+    let (lead, trail) = header_chrome_insets(edge, layout.insets);
+    let effective_w = (width - lead - trail).max(0.0);
+    let stacked = effective_w <= STACKED;
+    let compact = effective_w <= COMPACT;
     let [x, y] = d.dimensions;
     let dimensions = format!("{x} × {y}");
     let meta = p.tabular(if compact && !stacked {
@@ -342,25 +379,54 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
     } else {
         p.k.ty.text_xsmall
     });
-    let close_x = w - BUTTON;
-    let mut right = if stacked { w } else { close_x - HEADER_GAP };
-    let mut bar = el().key("recording-header");
-    if d.audio {
-        let audio = tr("Audio");
-        let show_label = !compact || stacked;
-        let mut button = Button::new(audio)
+    // Row 1 (`y_local = 0`) clears OS window controls on both sides (`lead` on
+    // the left, `trail` on the right). In stacked 2-row mode (`h = 58`), row 2
+    // sits below the macOS traffic-light band and uses the full header width;
+    // if trailing caption buttons extend into row 2's top edge, clear `trail`
+    // on row 2 too.
+    let row2_top = header_top + (h - BUTTON);
+    let row2_trail = if stacked && layout.insets.trailing > 0.0 && layout.insets.height > row2_top {
+        trail
+    } else {
+        0.0
+    };
+    let mut right = if stacked { w - row2_trail } else { w - trail };
+    let row2_panel_w = (w - row2_trail) + 2.0 * edge;
+    let mut bar = el().key("recording-header").window_drag();
+    for (action, key, title, help, glyph) in [
+        (
+            Action::Audio,
+            "recording-audio-button",
+            tr("Audio"),
+            tr("Audio controls"),
+            &SLIDERS,
+        ),
+        (
+            Action::Layers,
+            "recording-layers-button",
+            tr("Layers"),
+            tr("Layers"),
+            &EYE,
+        ),
+    ] {
+        if action == Action::Audio && !d.audio {
+            continue;
+        }
+        let show_label = !compact || (stacked && row2_panel_w > NARROW);
+        let mut button = Button::new(title)
             .variant(ButtonVariant::Ghost)
-            .expanded(d.open == Some(Action::Audio))
-            .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, Action::Audio, tx));
+            .disabled(action == Action::Layers && d.busy)
+            .expanded(d.open.as_ref() == Some(&action))
+            .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, action.clone(), tx));
         let mut size = 2.0 * HEADER_BUTTON_PAD + METRICS.icon;
         if show_label {
             let font = p.k.ty.ui_compact;
-            size += space::S1 + measure(audio, font).ceil();
+            size += space::S1 + measure(title, font).ceil();
             button = button
-                .label_with(move |_, ink| text(audio).font(font).color(ink).single_line())
-                .leading(icon(&SLIDERS, METRICS.icon).color(p.muted()));
+                .label_with(move |_, ink| text(title).font(font).color(ink).single_line())
+                .leading(icon(glyph, METRICS.icon).color(p.muted()));
         } else {
-            button = button.label_with(move |_, ink| icon(&SLIDERS, METRICS.icon).color(ink));
+            button = button.label_with(move |_, ink| icon(glyph, METRICS.icon).color(ink));
         }
         if !compact {
             size += space::S1 + 14.0;
@@ -370,9 +436,9 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
         bar = bar.child(
             button
                 .build(p.k)
-                .key("recording-audio-button")
-                .label(tr("Audio controls"))
-                .help(tr("Audio controls"))
+                .key(key)
+                .label(help)
+                .help(help)
                 .px(HEADER_BUTTON_PAD)
                 .gap(space::S1)
                 .absolute(right, h - BUTTON)
@@ -415,21 +481,13 @@ fn header<S: 'static>(p: Paint, layout: Layout, d: &Data<'_>, b: &Bindings<S>) -
                 .size(size, BUTTON),
         );
     }
-    let available = if stacked { close_x } else { right } - HEADER_GAP;
-    let close = tr("Close");
-    bar.child(filename(p, d, b, available).absolute(0.0, 0.0))
-        .child(
-            IconButton::new(p.k.glyph.close)
-                .variant(IconButtonVariant::GhostMuted)
-                .side(BUTTON)
-                .label(close)
-                .help(close)
-                .disabled(d.busy)
-                .on_press(move |s: &mut S, tx: &mut Tx| dispatch(s, Action::Close, tx))
-                .build(p.k)
-                .key("recording-close")
-                .absolute(close_x, 0.0),
-        )
+    let row1_right = if stacked {
+        w - trail
+    } else {
+        right - HEADER_GAP
+    };
+    let available = (row1_right - lead).max(0.0);
+    bar.child(filename(p, d, b, available).absolute(lead, 0.0))
 }
 
 fn footer<S: 'static>(p: Paint, width: f32, d: &Data<'_>, b: &Bindings<S>) -> El {

@@ -65,6 +65,7 @@ mod paste_inspector;
 mod personal_labs;
 mod portuguese;
 mod recording_editor;
+mod recording_hud;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -425,6 +426,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         hide_unanswered_invites::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
+        recording_hud::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())
 }
@@ -882,6 +884,42 @@ mod tests {
         include_str!("../rune_ui/capture_capsule/picker/unified_options.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/toolbar.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/contract.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/host.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/host/bridge.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/host/drawing.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/host/effects.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/icons.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/live.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/live_view.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/menus.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/mod.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/options.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/selection.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/selection/indicators.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/selection/readout.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/setup.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/setup/metrics.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/setup_view.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/hud/tooltip.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/settings/grants.rs"),
         include_str!("../rune_ui/sidebar.rs"),
@@ -1140,6 +1178,81 @@ mod tests {
             "Text recognition is busy. Try again.",
             "Text copy cancelled.",
         ] {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// HUD status and error notices are looked up through `HudError::message_key`
+    /// constants in `screenshots/hud/state.rs`, `screenshots/hud_audio/model.rs`,
+    /// and the HUD host, which are not literals at a `tr` call.
+    #[test]
+    fn every_hud_error_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        for english in [
+            "No microphone is selected",
+            "The microphone couldn't start",
+            "The microphone disconnected",
+            "The microphone format changed",
+            "Computer audio couldn't start",
+            "Computer audio stopped",
+            "The audio format changed",
+            "The audio couldn't be saved",
+            "The recording input is busy",
+            "The recording input did not respond",
+            "The recording input stopped",
+            "That input is not audio",
+            "Choose a valid area to record",
+            "Choose a valid window to record",
+            "The display is not available to record",
+            "The previous selection is no longer available",
+            "The camera is not available",
+            "The camera disconnected",
+            "Camera access denied",
+            "System audio is not available",
+            "The recording did not respond",
+            "Using another microphone",
+            "Using another camera",
+            "Using another audio source",
+            "Could not update recording controls",
+        ] {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// The recording HUD's camera controls, frame names, and notices,
+    /// including names returned through `HudCameraFrame::name` and copy
+    /// constants rather than direct `tr` literals.
+    #[test]
+    fn every_camera_hud_string_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        for english in [
+            "Camera",
+            "Choose camera",
+            "Camera frame",
+            "Circle",
+            "Square",
+            "Portrait",
+            "Default camera",
+            "Turn camera on",
+            "Turn camera off",
+            "Camera unavailable",
+            "Camera off",
+            "Camera access denied",
+            "The camera disconnected",
+            "The camera is not available",
+            "Camera: {}",
+            "Applies to the camera overlay. Its size adapts to the selected area.",
+        ] {
+            assert_every_language(&table, english);
+        }
+    }
+
+    /// The recording editor's layer switches translate each layer's title
+    /// through `Layer::title`, which is not a literal at the call.
+    #[test]
+    fn every_recording_layer_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        for english in ["Camera", "Drawing", "Clicks", "Shortcuts"] {
             assert_every_language(&table, english);
         }
     }
