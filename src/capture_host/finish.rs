@@ -233,6 +233,7 @@ pub(super) fn finish_captures(
         capture,
         audio,
         look,
+        hud_finish,
     } in jobs
     {
         let finished = capture.finish(audio);
@@ -241,6 +242,23 @@ pub(super) fn finish_captures(
         let clip = lock(outcomes).is_clip(&bundle);
         match finished {
             Ok(written) if clip => {
+                if let Some(hud_finish) = hud_finish
+                    && let Err(failure) = hud::finish_recording_effects(&bundle, hud_finish)
+                {
+                    tracing::error!(
+                        code = failure.code,
+                        detail = failure.message,
+                        "could not finish recording effects"
+                    );
+                    crate::rune_ui::live_text::show_notice(
+                        crate::desktop::i18n::tr("Could not finish the recording").to_owned(),
+                        Duration::from_millis(950),
+                    );
+                    crate::feedback::play(crate::feedback::Tone::Error);
+                    staging::after_delivery(&bundle);
+                    lock(outcomes).settle(bundle, CaptureEnd::Failed(failure.message.into()));
+                    continue;
+                }
                 tracing::info!(bundle = %bundle.display(), words = written.words, "recording finished");
                 lock(outcomes).settle(
                     bundle.clone(),
@@ -301,6 +319,9 @@ pub(super) fn finish_captures(
                 }
             }
             Err(error) => {
+                if let Some(hud_finish) = hud_finish {
+                    hud_finish.discard_camera();
+                }
                 let error = format!("{error:#}");
                 tracing::error!(error, "capture failed");
                 lock(outcomes).settle(bundle, CaptureEnd::Failed(error));

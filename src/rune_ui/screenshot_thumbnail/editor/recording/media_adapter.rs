@@ -29,13 +29,15 @@ impl Editor {
         );
         let mut recording = Recording::new(edit, clip.pixels, fps);
         #[cfg(target_os = "macos")]
-        if let (Some(player), Some(overlay)) = (&clip.player, &self.overlay) {
+        if let (Some(player), Some(app)) = (&clip.player, &self.app) {
             // Rune notifies on load (including an already completed load),
             // failure and end. A paused card shouldn't need an idle timer.
-            player.set_waker(Recording::frame_waker(overlay));
+            player.set_waker(Recording::frame_waker(app));
             recording.metadata_wait = 0;
         }
         recording.attach_audio(clip);
+        #[cfg(target_os = "macos")]
+        recording.attach_visual(clip);
         self.recording = Some(recording);
     }
 
@@ -166,6 +168,7 @@ fn migrate(old: &EditState, duration: u64, fps: u32, audio: Option<AudioSource>)
     // A card can be edited before the decoder returns. Preserve the
     // user's changes and extend an untouched out point to the real end.
     let mut edit = EditState::new(old.original_stem(), duration, Vec::new(), fps, audio);
+    edit.layers = old.layers;
     edit.set_trim_us(
         old.trim_start_us(),
         if old.trim_end_us() == old.duration_us() {

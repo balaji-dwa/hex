@@ -416,7 +416,10 @@ pub fn send_to_listener(control: CaptureControl) -> Result<()> {
         .as_ref()
         .ok_or_else(|| eyre!("Hex is not listening"))?
         .try_send(control)
-        .map_err(|_| eyre!("Hex is busy; try again"))
+        .map_err(|_| eyre!("Hex is busy; try again"))?;
+    #[cfg(target_os = "linux")]
+    crate::linux::dictation::wake();
+    Ok(())
 }
 
 /// Makes the calling listener the one capsule commands reach.
@@ -427,34 +430,24 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
     receive
 }
 
+pub(crate) use hud::owns_bundle as hud_owns_bundle;
+#[cfg(test)]
+pub(crate) use hud::recording_toggle_control;
+
 /// Toggles independent screen recording from any thread: stops an active
 /// recording clip, or starts one on the display under the pointer. An
 /// Annotate capture or replay is refused rather than stopped, and the
 /// recording feature must be on. Returns whether the command reached the
 /// listener; the capture snapshot reports what happened next.
 pub fn toggle_screen_recording() -> bool {
-    if !crate::app_settings::screen_recording_on() {
-        return false;
-    }
-    let Some(control) = recording_toggle_control(&snapshot()) else {
-        return false;
-    };
-    send_to_listener(control).is_ok()
-}
-
-/// The control [`toggle_screen_recording`] sends for `current`: Stop for a
-/// recording clip, a new clip when nothing records, and nothing while
-/// Annotate or a replay owns the active recording.
-pub(super) fn recording_toggle_control(current: &CaptureSnapshot) -> Option<CaptureControl> {
-    match &current.recording {
-        Some(recording) if recording.clip => {
-            Some(CaptureControl::Scrawl(ScrawlCaptureAction::Stop))
-        }
-        Some(_) => None,
-        None => Some(CaptureControl::Command(CaptureCommand::Clip(
-            CaptureTarget::Pointer,
-        ))),
-    }
+    hud::toggle_first(
+        crate::app_settings::screen_recording_on,
+        hud::toggle_screen_recording,
+        || {
+            hud::recording_toggle_control(&snapshot())
+                .is_some_and(|control| send_to_listener(control).is_ok())
+        },
+    )
 }
 
 impl ShortcutActivity {

@@ -15,17 +15,14 @@
 //   scrawl-helper mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]…
 //   scrawl-helper remix MOVIE --out FILE.mp4 [--audio FILE --offset MS --gain 0…1]…
 //   scrawl-helper permissions                           what Scrawl has been granted, as JSON
+//   scrawl-helper camera-list                           authorization + normal Mac video devices as JSON (no prompt)
+//   scrawl-helper camera [--out FILE.mov]               long-running HUD camera worker, JSON lines on stdin/stdout
 //
 // Every timestamp in the output is integer milliseconds. Scrawl drives the long-running
 // `mirror` command over stdin (`stop`, `cancel`) and reads its events from stdout.
 
 import AppKit
 import Foundation
-
-func emit(_ object: Any) {
-  guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
-  FileHandle.standardOutput.write(data + Data("\n".utf8))
-}
 
 func fail(_ message: String) -> Never {
   FileHandle.standardError.write(Data("scrawl-helper: \(message)\n".utf8))
@@ -160,11 +157,17 @@ case "remix":
     audio.append(Mux.Mix(url: URL(filePath: file), offsetMs: offset, gain: value))
   }
   runAsync { emit(try await Mux.remix(movie: URL(filePath: arguments[1]), audio: audio, out: URL(filePath: out))) }
+case "hud-fx":
+  runAsync { emit(try await HudFx.run(arguments: arguments)) }
 case "probe":
   guard arguments.count >= 2 else { fail("probe needs MOVIE") }
   runAsync { emit(try await Media.probe(URL(filePath: arguments[1]))) }
 case "permissions":
   emit(Permissions.statuses())
+case "camera-list":
+  Camera.listAndExit()
+case "camera":
+  Camera.run(output: option("--out", in: arguments).map { URL(filePath: $0) })
 default:
-  fail("usage: scrawl-helper devices|mirror|transcribe|speech-model|frames|audio|preview-audio|probe|shrink|trim|mux|remix|permissions …")
+  fail("usage: scrawl-helper devices|mirror|transcribe|speech-model|frames|audio|preview-audio|probe|shrink|trim|mux|remix|permissions|camera-list|camera …")
 }

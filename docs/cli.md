@@ -993,6 +993,23 @@ support this lab.
   `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and
   Linux). `screenshots.record_microphone` is `none` (None) or `default`
   (Same as dictation), plus an input device's name on macOS.
+- On macOS, `screenshots.record_camera` selects the camera recordings use:
+  `default` (the system default camera, and the default) or a camera's
+  stable ID from the recording controls. It remembers only the selection
+  and never turns the camera on; the camera starts off for every recording.
+  `screenshots.record_camera_frame` chooses the camera overlay's shape:
+  `circle` (default), `square`, or `portrait`. Values are trimmed and
+  bounded, and `record_camera` refuses on/off words (`none`, `on`, `off`,
+  `true`, `false`) and control characters. Both keys work in stable and dev
+  builds.
+- On macOS with Screenshots and Screen recording enabled,
+  `screenshots.show_clicks` and `screenshots.show_shortcuts` control whether
+  the recording controls show the click and keyboard shortcut tiles. Both
+  default to `true`. Each effect starts off for every recording. Hiding a
+  tile turns its effect off; showing it again leaves the effect off.
+  The **Recording effects** switches apply to the current take. Turning an
+  effect off keeps its tile visible. Turning on an effect with a hidden
+  tile also saves the preference to show that tile.
 - On macOS, recording's dev-build outputs are `screenshots.record_save_file`
   (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and

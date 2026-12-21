@@ -106,6 +106,11 @@ pub(crate) struct Clip {
     #[cfg(target_os = "macos")]
     pub(super) sources: Option<Arc<crate::screenshots::recording::Sources>>,
     #[cfg(target_os = "macos")]
+    pub(super) visual: Option<Arc<super::recording::visual::Source>>,
+    /// Keep the mounted private preview alive until its player is released.
+    #[cfg(target_os = "macos")]
+    pub(super) proxy: Option<Arc<super::recording::visual::Proxy>>,
+    #[cfg(target_os = "macos")]
     pub(super) audio_tracks: Option<u32>,
     /// Closing, replacing and scrubbing all pause through Clip. The editor
     /// owns the output; keeping a clip alive must not extend its lifetime.
@@ -144,6 +149,10 @@ impl Clip {
             guard: None,
             #[cfg(target_os = "macos")]
             sources: None,
+            #[cfg(target_os = "macos")]
+            visual: None,
+            #[cfg(target_os = "macos")]
+            proxy: None,
             #[cfg(target_os = "macos")]
             audio_tracks: None,
             #[cfg(target_os = "macos")]
@@ -451,22 +460,28 @@ pub(crate) fn size_label(bytes: u64) -> String {
 /// `frames`, all one size, laid out as one, two side by side, or two by
 /// two, as RGBA; none without a frame.
 pub(super) fn sheet(frames: &[&Shot]) -> Option<(u32, u32, Vec<u8>)> {
-    let first = frames.first()?;
-    let [w, h] = first.size;
+    let pixels: Vec<_> = frames
+        .iter()
+        .map(|frame| (frame.size, frame.rgba.as_slice()))
+        .collect();
+    sheet_pixels(&pixels)
+}
+
+pub(super) fn sheet_pixels(frames: &[([u32; 2], &[u8])]) -> Option<(u32, u32, Vec<u8>)> {
+    let [w, h] = frames.first()?.0;
     let columns = if frames.len() == 1 { 1 } else { 2 };
     let rows = frames.len().div_ceil(columns) as u32;
     let (sw, sh) = (w * columns as u32, h * rows);
     let mut out = vec![0; (sw * sh * 4) as usize];
-    for (i, frame) in frames.iter().enumerate() {
-        if frame.size != [w, h] || frame.rgba.len() < (w * h * 4) as usize {
+    for (i, (size, rgba)) in frames.iter().enumerate() {
+        if *size != [w, h] || rgba.len() < (w * h * 4) as usize {
             continue;
         }
         let (cx, cy) = ((i % columns) as u32 * w, (i / columns) as u32 * h);
         for y in 0..h {
             let from = (y * w * 4) as usize;
             let to = (((cy + y) * sw + cx) * 4) as usize;
-            out[to..to + (w * 4) as usize]
-                .copy_from_slice(&frame.rgba[from..from + (w * 4) as usize]);
+            out[to..to + (w * 4) as usize].copy_from_slice(&rgba[from..from + (w * 4) as usize]);
         }
     }
     Some((sw, sh, out))
@@ -501,18 +516,46 @@ pub(crate) fn recorded(bundle: &std::path::Path) -> anyhow::Result<(PathBuf, Vec
     Ok((movie, words))
 }
 
-/// Reads the recording `movie`, with the `words` said over it: its length
-/// and filmstrip. `recorded` above only resolves the package, without starting a helper.
+/// Reads the recording `movie` with `cache` for its decoded filmstrip and poster
+/// images, or a local throwaway cache when `None`.
+/// `recorded` above only resolves the package, without starting a helper.
 /// Takes a second or so; off the main thread.
 #[cfg(target_os = "macos")]
-pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
-    use scrawl_capture::helper::{self, FrameTimes};
+pub(super) fn load_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
+    use crate::history::captures::RecordingIdentity;
     // Acquire the independent reader lease before the slower filmstrip decode.
-    let sources = if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
-        crate::screenshots::recording::lookup(&movie)
-    } else {
-        None
-    };
+    let (identity, sources) =
+        if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+            (
+                RecordingIdentity::read(&movie),
+                crate::screenshots::recording::lookup(&movie),
+            )
+        } else {
+            (None, None)
+        };
+    let mut clip = load_media_with_cache(movie, words, cache)?;
+    if let (Some(identity), Some(sources)) = (identity, sources)
+        && RecordingIdentity::read(&clip.movie) == Some(identity)
+    {
+        clip.visual = super::recording::visual::Source::open(&clip, identity, sources.clone());
+        clip.sources = Some(sources);
+    }
+    Ok(clip)
+}
+
+/// Decode a private preview's filmstrip and poster with `cache`, or a local
+/// throwaway cache when `None`.
+#[cfg(target_os = "macos")]
+pub(super) fn load_media_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
+    use scrawl_capture::helper::{self, FrameTimes};
     let probe = helper::probe(&movie)?;
     let duration_ms = probe.duration_ms.max(1);
     let bytes = std::fs::metadata(&movie).map_or(0, |meta| meta.len());
@@ -531,14 +574,20 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
     let decode_shot =
         |frame: scrawl_capture::model::RgbaFrame, scale: f32| -> anyhow::Result<Shot> {
             let rgba = frame.rgba;
-            let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
-                frame.width,
-                frame.height,
-                (*rgba).clone(),
-            );
+            let image = match cache {
+                Some(cache) => cache.rgba(frame.width, frame.height, (*rgba).clone()),
+                None => rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
+                    frame.width,
+                    frame.height,
+                    (*rgba).clone(),
+                ),
+            };
             image
                 .wait()
                 .map_err(|_| anyhow::anyhow!("could not decode a frame"))?;
+            // Start GPU upload now so filmstrip frames and the poster never
+            // cold-flash by being deferred past their first draw.
+            image.warm();
             Ok(Shot {
                 image,
                 rgba,
@@ -576,7 +625,6 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
     let mut clip = Clip::new(movie, duration_ms, frames, words);
     clip.probe_fps =
         (probe.fps.is_finite() && probe.fps > 0.0).then(|| probe.fps.round().max(1.0) as u32);
-    clip.sources = sources;
     clip.audio_tracks = Some(probe.audio_tracks);
     clip.poster = poster;
     clip.bytes = bytes;
@@ -585,7 +633,11 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn load(_: PathBuf, _: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_with_cache(
+    _: PathBuf,
+    _: Vec<Word>,
+    _: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     anyhow::bail!("recordings open on macOS only")
 }
 
@@ -642,7 +694,7 @@ fn annotation_packages_open_in_the_editor_with_hexs_own_decoder() {
         fs::write(&video, movie).unwrap();
         let (file, words) = recorded(dir).unwrap();
         assert_eq!(words[0].t0, 280, "on the movie's clock");
-        let clip = load(file, words).unwrap();
+        let clip = load_with_cache(file, words, None).unwrap();
         assert!(!clip.frames.is_empty());
         assert!(clip.picture().is_some());
         assert_eq!(clip.words[1].text, "this");

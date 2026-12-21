@@ -70,6 +70,7 @@ mod engine;
 mod features;
 use features::Features;
 mod handoff;
+mod hud;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -127,17 +128,32 @@ use handoff::{HandOff, copy_bundle, spawn_hand_off};
 pub use own_windows::DIM_WINDOWS;
 #[cfg(target_os = "macos")]
 use own_windows::OwnWindowIds;
+#[cfg(all(target_os = "macos", hex_capture))]
+pub(crate) use own_windows::is_hud_window;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
-    DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
-    own_windows_recorded, pixels_per_point, record_own_windows, set_capsule_pill,
+    DisplaySpace, OwnWindow, display_space_at, exclude_window, own_windows_recorded,
+    pixels_per_point, record_own_windows, set_capsule_pill,
+};
+#[cfg(all(target_os = "macos", hex_capture))]
+pub use own_windows::{
+    HudWindowRegistration, history_window, register_hud_window, set_history_window,
+    sync_screenshot_pin_windows,
 };
 #[cfg(target_os = "linux")]
 pub use own_windows::{capsule_margin, capsule_pill, set_capsule_margin};
-#[cfg(all(target_os = "macos", hex_capture))]
-pub use own_windows::{history_window, set_history_window, sync_screenshot_pin_windows};
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
+
+/// Explicitly allows (or clears) one Hex overlay window in recordings even
+/// when `capture.show_overlays_in_recordings` is off. Private HUD windows
+/// stay excluded regardless.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn allow_own_window_in_capture(window: Option<u32>) {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    let window = window.filter(|&id| !is_hud_window(id));
+    own_windows::allow_own_window_in_capture(window);
+}
 
 pub use library::{
     explain as explain_capture, list as list_captures, send as send_capture, show as show_capture,
@@ -369,6 +385,11 @@ pub enum CaptureCommand {
     /// window, and opening the bundle could launch Scrawl.app, which takes
     /// captures over.
     Inspect,
+    /// A v15 Screenshots recording HUD command; every command receives a
+    /// terminal [`crate::rune_ui::capture_capsule::hud::contract::HudAck`]
+    /// through the HUD bridge.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    Hud(crate::rune_ui::capture_capsule::hud::contract::HudCommand),
 }
 
 /// A started capture.
@@ -701,8 +722,19 @@ enum Seal {
     Finish {
         through: CaptureInstant,
         closed: Option<CaptureSinkClosed>,
+        hud: Option<hud::HudPendingEnd>,
     },
-    Cancel,
+    Cancel {
+        hud: Option<hud::HudPendingEnd>,
+    },
+}
+
+impl Seal {
+    fn into_hud(self) -> Option<hud::HudPendingEnd> {
+        match self {
+            Self::Finish { hud, .. } | Self::Cancel { hud } => hud,
+        }
+    }
 }
 
 struct Active {
@@ -728,6 +760,8 @@ struct FinishJob {
     /// What the router saw when it stopped, handed over once the job was
     /// queued; the sender is dropped without one when captures aren't sent.
     look: Receiver<routing::Look>,
+    /// HUD effects data to validate into `effects.json` before delivery.
+    hud_finish: Option<hud::HudFinish>,
 }
 
 /// The `hex capture` controller, owned by the listener beside its
@@ -762,6 +796,9 @@ pub struct CaptureHost {
     /// replay) leaves it alone.
     environment: Option<Environment>,
     replay: replay::Controller,
+    /// v15 Screenshots recording HUD take, preview, and worker handles.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    hud: hud::Engine,
     /// Tests pin the policy; captures otherwise follow "While dictating".
     #[cfg(test)]
     audio_behavior: Option<crate::app_settings::RecordingAudioBehavior>,

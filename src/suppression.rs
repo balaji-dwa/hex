@@ -22,6 +22,8 @@ use crate::dictation::{BOTH_SIDES_WINDOW, DOUBLE_TAP_WINDOW, MINIMUM_HOLD_DURATI
 pub(crate) mod dictation_key;
 mod hotkey;
 mod hotkey_action;
+#[cfg(hex_capture)]
+mod hud_effects;
 pub(crate) mod physical_keys;
 pub(crate) mod secure_input;
 mod session;
@@ -70,6 +72,8 @@ const SCROLL_WHEEL_DELTA_AXIS_2: u32 = 12;
 const EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = u32::MAX - 1;
 const EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = u32::MAX;
 const KEYBOARD_EVENT_KEYCODE: u32 = 9;
+#[cfg(hex_capture)]
+const EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
 const EVENT_SOURCE_USER_DATA: u32 = 42;
 
 // Assistive keyboards inject downstream of HID; observe them alongside hardware input.
@@ -609,6 +613,10 @@ struct EventTapContext {
 }
 
 fn send_input(context: &EventTapContext, event: InputEvent, capture_at: CaptureInstant) -> bool {
+    #[cfg(hex_capture)]
+    if matches!(event, InputEvent::TapDisabled) {
+        hud_effects::tap_disabled();
+    }
     let sent = context.sink.send(event, capture_at);
     if !sent {
         // SAFETY: The callback runs on the event-tap thread's run loop.

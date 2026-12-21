@@ -220,6 +220,11 @@ pub(super) unsafe extern "C" fn event_callback(
             event
         };
     }
+    #[cfg(hex_capture)]
+    {
+        hud_effects::observe_mouse(event_type, event);
+        hud_effects::observe_key_release(event_type, event);
+    }
     // Labs › Middle mouse dictation: the gesture only watches the middle
     // button, whose press, drag, and release still reach the app below. A
     // middle button bound as a shortcut is that shortcut's alone.
@@ -399,6 +404,8 @@ pub(super) unsafe extern "C" fn event_callback(
     // SAFETY: CoreGraphics supplied a valid event to this callback.
     let capture_at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
     if crate::app_settings::shortcuts_suspended() {
+        #[cfg(hex_capture)]
+        hud_effects::observe_key(event_type, event, true);
         context.activity.observe(input, false);
         context
             .shortcut_suppression
@@ -420,14 +427,18 @@ pub(super) unsafe extern "C" fn event_callback(
     hotkeys.cancel = policy.cancel();
     hotkeys.cancel_any_mode = policy.cancel_by_key();
     let suppress = suppression.process_all(input, hotkeys, delivered, policy.takes_escape());
+    drop(suppression);
     context.activity.observe(input, suppress);
     // A key Hex consumed (its shortcuts, Escape) was never the app's chord.
     #[cfg(hex_capture)]
-    if let Some(key) = capture_key
-        && !suppress
-        && !list_swallows
     {
-        crate::capture_host::report_input(capture_at, key);
+        hud_effects::observe_key(event_type, event, suppress || list_swallows);
+        if let Some(key) = capture_key
+            && !suppress
+            && !list_swallows
+        {
+            crate::capture_host::report_input(capture_at, key);
+        }
     }
     if suppress || list_swallows {
         ptr::null_mut()

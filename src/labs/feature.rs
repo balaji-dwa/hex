@@ -189,7 +189,7 @@ define_features! {
     PickerDownloaded => labs(picker_downloaded), "picker-downloaded", Models, Everyone, EVERY, 20261102;
     SectionKeyAlone => labs(section_key_alone), "section-key", Shortcuts, Everyone, MACOS_LINUX, 20261102;
     MicrophoneKeyAlone => labs(microphone_key), "microphone-key", Shortcuts, Everyone, MACOS, 20261115;
-    KeepRecordings => labs(keep_recordings), "keep-recordings", History, Everyone, EVERY, 20261102;
+    KeepRecordings => labs(keep_recordings), "keep-recordings", History, Everyone, EVERY, 20261102, extra: ["labs.dictation_audio_max_count"];
     Appearance => labs(appearance), "appearance", Dictation, Everyone, EVERY, 20261109, extra: ["labs.appearance_theme"];
     HideMenuBarIcon => labs(hide_menu_bar_icon), "hide-menu-bar-icon", Dictation, Everyone, MACOS, 20261102;
     StartInMenuBar => labs(start_in_menu_bar), "start-in-menu-bar", Dictation, Everyone, MACOS, 20261210;
@@ -226,7 +226,11 @@ define_features! {
         "screenshots.copy_file",
         "screenshots.quick_access",
         "screenshots.confirm_delete",
-        "screenshots.destination"
+        "screenshots.destination",
+        "screenshots.show_clicks",
+        "screenshots.show_shortcuts",
+        "screenshots.record_camera",
+        "screenshots.record_camera_frame"
     ];
     ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
         "screenshots.record_hotkey",

@@ -8,6 +8,7 @@ impl CaptureHost {
     /// access): what it recorded is written, or why it recorded nothing
     /// fails it.
     pub(super) fn reap(&mut self, now: CaptureInstant, audio: &impl AudioTimeline) {
+        self.hud_tick(now, audio);
         if std::mem::take(&mut lock(&self.outcomes).phone_ended)
             && self
                 .active
@@ -25,6 +26,7 @@ impl CaptureHost {
             self.input.recording(None);
             microphone::hide_level();
             let _ = active.microphone.close(audio, now);
+            self.hud_after_reaped(&active.bundle, now, audio);
             self.ended.push(active.collector);
         }
     }
@@ -205,6 +207,7 @@ impl CaptureHost {
                         clip,
                         shift_start,
                         words_cancel,
+                        None,
                     );
                 })
         };
@@ -243,6 +246,16 @@ impl CaptureHost {
         audio: &impl AudioTimeline,
         end: End,
     ) -> Result<ControlReply> {
+        self.end_with_hud_reply(now, audio, end, None)
+    }
+
+    pub(super) fn end_with_hud_reply(
+        &mut self,
+        now: CaptureInstant,
+        audio: &impl AudioTimeline,
+        end: End,
+        reply: Option<hud::HudReply>,
+    ) -> Result<ControlReply> {
         let Some(mut active) = self.active.take() else {
             #[cfg(target_os = "macos")]
             if self.replay.is_narrating() {
@@ -276,15 +289,22 @@ impl CaptureHost {
             tracing::warn!(%error, "could not close the capture sink");
             None
         });
+        let hud = self.hud_prepare_end(&active.bundle, end, now, audio, reply);
         let seal = match end {
             End::Finish => Seal::Finish {
                 through: now,
                 closed,
+                hud,
             },
-            End::Cancel | End::Discard => Seal::Cancel,
+            End::Cancel | End::Discard => Seal::Cancel { hud },
         };
         lock(&self.outcomes).stopped(&active.bundle, end);
-        let _ = active.seal.send(seal);
+        if let Err(error) = active.seal.send(seal)
+            && let Some(pending) = error.0.into_hud()
+        {
+            tracing::warn!("the capture collector exited before its stop seal");
+            hud::spawn_abandon(pending);
+        }
         self.ended.push(active.collector);
         tracing::info!(bundle = %active.bundle.display(), ?end, "capture ended");
         let ended = (end != End::Discard).then_some(active.bundle);

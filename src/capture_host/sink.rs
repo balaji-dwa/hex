@@ -13,7 +13,7 @@ use crate::dictation::CHUNK_GAP_TOLERANCE;
 pub struct CaptureLease(u64);
 
 impl CaptureLease {
-    pub(super) fn fresh() -> Self {
+    pub(crate) fn fresh() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))

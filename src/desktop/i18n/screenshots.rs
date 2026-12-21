@@ -97,6 +97,7 @@ pub(super) fn entries(
             super::screenshot_workflow::FRENCH,
             super::recording_editor::FRENCH,
             super::local_ocr::FRENCH,
+            super::recording_hud::FRENCH,
             v11::FRENCH,
         ],
         Language::Portuguese => &[
@@ -171,6 +172,7 @@ pub(super) fn entries(
             super::screenshot_workflow::PORTUGUESE,
             super::recording_editor::PORTUGUESE,
             super::local_ocr::PORTUGUESE,
+            super::recording_hud::PORTUGUESE,
             v11::PORTUGUESE,
         ],
         Language::Russian => &[
@@ -245,6 +247,7 @@ pub(super) fn entries(
             super::screenshot_workflow::RUSSIAN,
             super::recording_editor::RUSSIAN,
             super::local_ocr::RUSSIAN,
+            super::recording_hud::RUSSIAN,
             v11::RUSSIAN,
         ],
         Language::Hungarian => &[
@@ -319,6 +322,7 @@ pub(super) fn entries(
             super::screenshot_workflow::HUNGARIAN,
             super::recording_editor::HUNGARIAN,
             super::local_ocr::HUNGARIAN,
+            super::recording_hud::HUNGARIAN,
             v11::HUNGARIAN,
         ],
         Language::Turkish => &[
@@ -393,6 +397,7 @@ pub(super) fn entries(
             super::screenshot_workflow::TURKISH,
             super::recording_editor::TURKISH,
             super::local_ocr::TURKISH,
+            super::recording_hud::TURKISH,
             v11::TURKISH,
         ],
     };
@@ -448,6 +453,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Select", ["Zaznacz", "选择", "選択", "Auswählen", "Seleccionar", "Вибрати"]),
     ("Line", ["Linia", "直线", "直線", "Linie", "Línea", "Лінія"]),
     ("Shape", ["Kształt", "形状", "図形", "Form", "Forma", "Форма"]),
+    ("Filled shape", ["Wypełniony kształt", "填充形状", "塗りつぶし図形", "Gefüllte Form", "Forma rellena", "Заповнена фігура"]),
+    ("Fill shapes instead of outlines", ["Wypełniaj kształty zamiast samych konturów", "使用填充形状而非仅描边", "輪郭の代わりに図形を塗りつぶす", "Formen statt nur Umrisse füllen", "Rellenar formas en lugar de solo contornos", "Заповнювати фігури замість самих контурів"]),
     ("Highlight", ["Zakreśl", "高亮", "ハイライト", "Hervorheben", "Resaltar", "Виділити"]),
     ("Spotlight", ["Reflektor", "聚光灯", "スポットライト", "Spotlight", "Foco", "Прожектор"]),
     ("Select a mark", ["Zaznacz znacznik", "选择一个标记", "マークを選択", "Markierung auswählen", "Selecciona una marca", "Виберіть позначку"]),
@@ -509,10 +516,11 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Select a mark to delete it", ["Zaznacz znacznik do usunięcia", "选择要删除的标记", "削除するマークを選択", "Markierung zum Löschen auswählen", "Selecciona una marca para eliminarla", "Виберіть позначку для видалення"]),
     ("Add a comment…", ["Dodaj komentarz…", "添加评论…", "コメントを追加…", "Kommentar hinzufügen…", "Añadir un comentario…", "Додати коментар…"]),
     ("Arrow comment", ["Komentarz strzałki", "箭头评论", "矢印のコメント", "Pfeilkommentar", "Comentario de la flecha", "Коментар до стрілки"]),
+    ("Comment on arrows", ["Komentuj strzałki", "为箭头添加评论", "矢印にコメント", "Pfeile kommentieren", "Comentar flechas", "Коментувати стрілки"]),
+    ("Open the comment field after drawing an arrow", ["Otwieraj pole komentarza po narysowaniu strzałki", "绘制箭头后打开评论输入框", "矢印を描画した後にコメント欄を開く", "Nach dem Zeichnen eines Pfeils das Kommentarfeld öffnen", "Abrir el campo de comentario al dibujar una flecha", "Відкривати поле коментаря після малювання стрілки"]),
     ("Save comment", ["Zapisz komentarz", "保存评论", "コメントを保存", "Kommentar speichern", "Guardar comentario", "Зберегти коментар"]),
     ("Save comment · Return", ["Zapisz komentarz · Enter", "保存评论 · 回车", "コメントを保存 · Enter", "Kommentar speichern · Enter", "Guardar comentario · Enter", "Зберегти коментар · Enter"]),
     ("Delete comment", ["Usuń komentarz", "删除评论", "コメントを削除", "Kommentar löschen", "Eliminar comentario", "Видалити коментар"]),
-    ("Delete arrow", ["Usuń strzałkę", "删除箭头", "矢印を削除", "Pfeil löschen", "Eliminar flecha", "Видалити стрілку"]),
     ("Edit comment", ["Edytuj komentarz", "编辑评论", "コメントを編集", "Kommentar bearbeiten", "Editar comentario", "Редагувати коментар"]),
     ("Return saves changes. Esc cancels. Deleting the arrow also removes its comment.", ["Enter zapisuje zmiany. Esc anuluje. Usunięcie strzałki usuwa też jej komentarz.", "回车保存更改。Esc 取消。删除箭头也会移除其评论。", "Enter で変更を保存。Esc でキャンセル。矢印を削除するとコメントも削除されます。", "Enter speichert Änderungen. Esc bricht ab. Das Löschen des Pfeils entfernt auch seinen Kommentar.", "Enter guarda los cambios. Esc cancela. Eliminar la flecha también elimina su comentario.", "Enter зберігає зміни. Esc скасовує. Видалення стрілки також видаляє її коментар."]),
     ("Return saves the comment. Esc keeps just the arrow.", ["Enter zapisuje komentarz. Esc zostawia samą strzałkę.", "回车保存评论。Esc 仅保留箭头。", "Enter でコメントを保存。Esc で矢印だけを残します。", "Enter speichert den Kommentar. Esc behält nur den Pfeil.", "Enter guarda el comentario. Esc deja solo la flecha.", "Enter зберігає коментар. Esc залишає лише стрілку."]),
