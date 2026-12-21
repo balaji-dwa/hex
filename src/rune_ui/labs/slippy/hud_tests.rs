@@ -908,3 +908,44 @@ fn holding_command_reveals_shortcuts_only_when_interactive_and_new_chords_work()
         assert!(!h.set_cmd_held(true));
     });
 }
+
+#[test]
+fn clicking_outside_keeps_interactive_hud_open_until_escape_or_close() {
+    let mut rt = single(fixture(false));
+    rt.update(|hud, tx| hud.on_focus(true, tx));
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some(COMPOSER));
+
+    press(&mut rt, Key::Text("Keep me open".into()), Mods::default());
+    assert_eq!(rt.state.draft().unwrap().text, "Keep me open");
+
+    // Clicking outside blurs the composer but must keep the toggled HUD open.
+    rt.update(|hud, tx| hud.on_focus(false, tx));
+    rt.frame(0.0);
+    assert_eq!(rt.state.mode, HudMode::Interactive);
+    assert_eq!(rt.presented_focus_key(), None);
+    assert_eq!(rt.state.draft().unwrap().text, "Keep me open");
+
+    // Returning focus and hitting Escape still closes the HUD.
+    rt.update(|hud, tx| hud.on_focus(true, tx));
+    rt.frame(0.0);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(rt.state.mode, HudMode::Hidden);
+}
+
+#[test]
+fn unfocused_hud_ignores_cmd_held_and_does_not_intercept_cmd_w() {
+    let mut hud = fixture(false);
+    hud.fixture = false;
+    let mut tx = rune::Tx::default();
+    hud.on_focus(true, &mut tx);
+    assert!(hud.set_cmd_held(true));
+    assert!(hud.cmd_held);
+
+    // Losing focus clears cmd_held and stops Cmd+W / Command badges from targeting the HUD.
+    hud.on_focus(false, &mut tx);
+    assert_eq!(hud.mode, HudMode::Interactive);
+    assert!(!hud.cmd_held);
+    assert!(!hud.set_cmd_held(true));
+    assert!(!super::close_if_open());
+}

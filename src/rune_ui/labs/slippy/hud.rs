@@ -181,7 +181,7 @@ impl SlippyHud {
     }
 
     pub(super) fn set_cmd_held(&mut self, held: bool) -> bool {
-        let next = held && self.mode == HudMode::Interactive;
+        let next = held && self.mode == HudMode::Interactive && (self.fixture || self.had_keys);
         if self.cmd_held == next {
             return false;
         }
@@ -200,8 +200,10 @@ impl SlippyHud {
         }
         let overlay = OVERLAY.get().filter(|_| !self.fixture);
         if !self.fixture {
-            input::set_interactive_open(mode == HudMode::Interactive);
-            self.cmd_held = mode == HudMode::Interactive && input::command_held();
+            if mode != HudMode::Interactive {
+                input::set_focused(false);
+            }
+            self.cmd_held = mode == HudMode::Interactive && self.had_keys && input::command_held();
         } else if mode != HudMode::Interactive {
             self.cmd_held = false;
         }
@@ -267,23 +269,22 @@ impl SlippyHud {
         if self.capture.phase.live() && !self.fixture {
             gesture(|m| m.composer_focused = focused);
         }
-        if !focused && (self.capture.phase.live() || self.capture.sending_inline()) {
-            self.had_keys = false;
-            self.cmd_held = false;
-            self.blur_draft();
-            tx.blur();
-            return;
-        }
         if focused {
             self.had_keys = true;
             if !self.fixture {
+                input::set_focused(true);
                 self.cmd_held = input::command_held();
             }
             self.read_after_render();
             tx.focus(COMPOSER, false);
-        } else if self.had_keys {
+        } else {
+            self.had_keys = false;
+            if !self.fixture {
+                input::set_focused(false);
+            }
             self.cmd_held = false;
-            self.close(tx);
+            self.blur_draft();
+            tx.blur();
         }
     }
 

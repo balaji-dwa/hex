@@ -47,10 +47,9 @@ pub(in crate::rune_ui::labs::slippy) fn visible(hud: &SlippyHud) -> bool {
         && hud.rail.open
         && hud.mode == HudMode::Interactive
         && !hud.capture.phase.shield()
-        && !matches!(
-            hud.capture.phase,
-            InputPhase::Walk(InkState::Down | InkState::Arming(_))
-        )
+        && (hud.capture.phase != InputPhase::Walk(InkState::Down)
+            || hud.rail.rename.is_some()
+            || hud.rail.filter.focused)
 }
 
 fn dot(hud: &SlippyHud, task: &Task, p: Paint, dark: bool) -> Option<El> {
