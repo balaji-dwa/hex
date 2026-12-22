@@ -3,7 +3,9 @@
 use super::contract::{
     HudAction, HudCommandKind, HudDisplay, HudInputChannel, HudPhase, HudSnapshot,
 };
+use super::placement::{self, Preference};
 use super::tooltip::Tooltip;
+use crate::app_settings::RecordKind;
 use crate::desktop::i18n::tr;
 use rune::{Easing, Key, Tx};
 use std::time::Duration;
@@ -13,8 +15,7 @@ pub(super) const TIMER: f32 = 100.0;
 pub(super) const GRIP: f32 = 26.0;
 pub(super) const ACTIONS: f32 = CELL * 5.0;
 pub(super) const WIDTH: f32 = TIMER + ACTIONS + GRIP;
-const EDGE: f32 = 4.0;
-const BOTTOM: f32 = 54.0;
+pub(super) const EDGE: f32 = 4.0;
 const STEP: f32 = 10.0;
 const CONFIRM_SECONDS: f64 = 4.0;
 const SWAP_SECONDS: f64 = 0.15;
@@ -35,12 +36,12 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-    fn new(display: HudDisplay, position: Option<[f32; 2]>) -> Self {
+    fn clamp(display: HudDisplay, origin: [f32; 2]) -> Self {
         let [_, _, w, h] = display.frame;
         let scale = ((w - EDGE * 2.0) / WIDTH).clamp(0.0, 1.0);
         let right = w - WIDTH * scale;
         let bottom = h - CELL * scale;
-        let [x, y] = position.unwrap_or([right * 0.5, bottom - BOTTOM]);
+        let [x, y] = origin;
         Self {
             origin: [
                 x.clamp(EDGE, (right - EDGE).max(EDGE)),
@@ -48,6 +49,21 @@ impl Placement {
             ],
             scale,
         }
+    }
+
+    fn for_snapshot(s: &HudSnapshot, position: Option<[f32; 2]>) -> Self {
+        let display = s.selection.display;
+        if let Some(pos) = position {
+            return Self::clamp(display, pos);
+        }
+        let scale = ((display.frame[2] - EDGE * 2.0) / WIDTH).clamp(0.0, 1.0);
+        let size = [WIDTH * scale, CELL * scale];
+        let target = (s.target != RecordKind::Screen)
+            .then(|| placement::local_target(display, s.selection.frame))
+            .flatten();
+        let camera = super::host::camera_rect(s);
+        let [x, y, ..] = placement::anchor(display, size, target, None, camera, Preference::Bar);
+        Self::clamp(display, [x, y])
     }
 
     pub(crate) fn bounds(self) -> [f32; 4] {
@@ -159,6 +175,10 @@ pub(crate) struct LiveState {
     swap_start: Option<f64>,
     pub(super) motion: Option<(f32, f32)>,
     seconds: Option<u64>,
+    /// Seconds into the Processing pill animation; `None` outside Processing.
+    processing: Option<f64>,
+    processing_since: Option<f64>,
+    reduced: bool,
 }
 
 impl LiveState {
@@ -169,12 +189,20 @@ impl LiveState {
         } else {
             None
         };
-        Placement::new(display, position)
+        Placement::for_snapshot(s, position)
     }
 
     pub(super) fn timer(&self) -> String {
         let seconds = self.seconds.unwrap_or_default();
         format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+
+    pub(super) fn processing_seconds(&self) -> f32 {
+        self.processing.unwrap_or(0.0) as f32
+    }
+
+    pub(super) fn reduced(&self) -> bool {
+        self.reduced
     }
 
     pub(super) fn focus(&mut self, control: Control, on: bool, visible: bool) {
@@ -189,7 +217,7 @@ impl LiveState {
     }
 
     pub(super) fn move_to(&mut self, display: HudDisplay, position: [f32; 2]) -> HudAction {
-        let origin = Placement::new(display, Some(position)).origin;
+        let origin = Placement::clamp(display, position).origin;
         self.position = Some(origin);
         self.tooltip.hide();
         HudAction::MoveBar {
@@ -198,8 +226,13 @@ impl LiveState {
         }
     }
 
-    pub(super) fn arrow(&mut self, display: HudDisplay, key: &Key) -> Option<HudAction> {
-        let [x, y] = Placement::new(display, self.position).origin;
+    pub(super) fn arrow(
+        &mut self,
+        display: HudDisplay,
+        current: [f32; 2],
+        key: &Key,
+    ) -> Option<HudAction> {
+        let [x, y] = self.position.unwrap_or(current);
         let position = match key {
             Key::Left => [x - STEP, y],
             Key::Right => [x + STEP, y],
@@ -218,6 +251,22 @@ impl LiveState {
                 session,
                 ..Self::default()
             };
+        }
+        self.reduced = reduced;
+        let old_processing = self.processing;
+        if s.phase == HudPhase::Processing {
+            if self.processing.is_none() {
+                self.grab = None;
+                self.tooltip.hide();
+                self.focused = None;
+                self.keyboard = false;
+                self.hovered = false;
+            }
+            let since = *self.processing_since.get_or_insert(now);
+            self.processing = Some((now - since).max(0.0));
+        } else {
+            self.processing_since = None;
+            self.processing = None;
         }
         let changed = s.confirming_discard != self.confirming;
         if changed {
@@ -251,8 +300,12 @@ impl LiveState {
             }
         }
         let tooltip = self.tooltip.poll(now);
-        let dirty =
-            fresh || changed || seconds != self.seconds || old_motion != self.motion || tooltip;
+        let dirty = fresh
+            || changed
+            || seconds != self.seconds
+            || old_motion != self.motion
+            || tooltip
+            || old_processing != self.processing;
         self.seconds = seconds;
         dirty
     }
@@ -275,13 +328,23 @@ pub(crate) fn poll<H: LiveHost>(
     tx: &mut Tx,
 ) -> bool {
     let local = host.live_state();
-    if s.phase != HudPhase::Recording {
+    if s.phase == HudPhase::Setup {
         let mounted = local.session.is_some();
         *local = LiveState::default();
         return mounted;
     }
     let now = tx.clock();
     let dirty = local.sync(s, now, host_ns, reduced);
+    if s.phase == HudPhase::Processing {
+        // Spinner steps at 8 steps/s under Reduce Motion; the shimmer and
+        // smooth rotation run at frame rate otherwise.
+        tx.wake_after(if reduced {
+            Duration::from_millis(125)
+        } else {
+            Duration::from_millis(16)
+        });
+        return dirty;
+    }
     tx.wake_after(if local.swap_start.is_some() {
         Duration::ZERO
     } else {

@@ -195,8 +195,6 @@ pub(super) fn leave_hidden_pane(ui: &mut Ui) -> bool {
         return false;
     }
     ui.pane = match ui.pane {
-        #[cfg(all(target_os = "macos", hex_capture))]
-        Pane::Screenshots if Pane::Annotate.shown(ui) => Pane::Annotate,
         Pane::Modes => Pane::Output,
         _ => Pane::General,
     };
@@ -222,7 +220,7 @@ pub(super) fn window_focused(ui: &mut Ui, focused: bool, tx: &mut Tx) {
     // Screen Recording is often switched on in System Settings, so the
     // Annotate pane reads it again as soon as Hex comes back.
     #[cfg(hex_capture)]
-    if focused && ui.pane == Pane::Annotate && ui.platform.scrawl.is_some() {
+    if focused && ui.pane == Pane::Capture && ui.platform.scrawl.is_some() {
         ui.ask(platform::PlatformRequest::Scrawl(
             platform::ScrawlRequest::Refresh,
         ));

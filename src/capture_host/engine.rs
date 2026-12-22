@@ -69,6 +69,8 @@ impl Sealed for scrawl_capture::capture::SealedCapture {
             gaps: finished.gaps,
             audio_stopped_at_ms: finished.bundle.audio_stopped_at_ms,
             missing_transcript: finished.missing_transcript,
+            transcript_pending: finished.transcript_pending,
+            deferred_transcript: finished.deferred_transcript,
         })
     }
 

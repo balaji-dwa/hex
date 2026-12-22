@@ -1,7 +1,7 @@
 //! Drawing tools and history. Recording controls never enter this row.
 
-use rune::{El, Icon, el, row, text, tok::space};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
+use rune::{Color, El, Icon, Tx, el, row, text, tok::space};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use super::{Editor, LEGACY_TOOLS, OPTIONS_H, PAD, Rect, TOOLS_H, Tool, toolbar};
 use crate::desktop::i18n::tr;
@@ -11,16 +11,23 @@ use crate::rune_ui::icons::{
     ARROW_TOOL, BOX_TOOL, CROP_TOOL, PEN, REDACT_TOOL, REDO, TEXT_TOOL, UNDO,
 };
 
-pub(super) const TOOLS_W: f32 = Tool::ALL.len() as f32 * METRICS.row_h_compact;
+const CLUSTER_DIVIDERS: usize = 3;
+const GROUP_DIVIDER_W: f32 = space::S2;
+const DIVIDER_H: f32 = METRICS.icon;
+pub(super) const TOOLS_W: f32 =
+    Tool::ALL.len() as f32 * METRICS.row_h_compact + CLUSTER_DIVIDERS as f32 * GROUP_DIVIDER_W;
 const DIVIDER_W: f32 = 2.0 * space::S2;
-pub(super) const ACTION_GAP: f32 = space::S1 * 0.5;
+pub(super) const ACTION_GAP: f32 = space::S1;
 /// Clearance kept between OS window controls (macOS traffic lights or
 /// Windows/Linux caption buttons) and row 1 topbar controls.
-pub(super) const CHROME_GAP: f32 = space::S2;
+pub(super) const CHROME_GAP: f32 = space::S3;
+const SEP_W: f32 = 1.0;
+/// The flexible status label's minimum width plus its gap to the first action.
+const STATUS_MIN_GAP: f32 = 2.0 * space::S1 + ACTION_GAP;
 
 /// Row 1 horizontal insets `(left, right)` from the panel's outer edges,
 /// clearing any leading or trailing OS window controls by [`CHROME_GAP`]
-/// (8 pt, exceeding Rune's 4 pt traffic-light clearance invariant).
+/// (12 pt, exceeding Rune's 4 pt traffic-light clearance invariant).
 pub(super) fn bar_edges(insets: rune::ChromeInsets) -> (f32, f32) {
     let left = if insets.leading > 0.0 {
         insets.leading + CHROME_GAP
@@ -38,11 +45,11 @@ pub(super) fn bar_edges(insets: rune::ChromeInsets) -> (f32, f32) {
 /// Measured still-editor topbar layout in panel coordinates (`x = 0` at the
 /// panel's left edge, `y = 0` at the panel's top edge).
 ///
-/// Row 1 (`y = PAD`, height `TOOLS_H`) clears `insets.leading` on the left and
-/// `insets.trailing` on the right via [`bar_edges`]. Wrapped rows
-/// (`y >= PAD + TOOLS_H`, i.e. `y >= 40`) sit below the macOS traffic-light
-/// band (`17 + 14 + 4 = 35 <= 40`) and align to `PAD` so narrow windows keep
-/// full horizontal room.
+/// Row 1 sits at `y = 0` with height `TOOLS_H` in v11 and recording trim, or
+/// `y = PAD` with height `CHIP_H` in legacy still mode, clearing
+/// `insets.leading` on the left and `insets.trailing` on the right via
+/// [`bar_edges`]. The v11 still editor is always a single row: right-side
+/// actions progressively overflow into `⋯`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rows {
     pub height: f32,
@@ -54,121 +61,114 @@ pub(super) struct Rows {
     pub options: Rect,
     /// Actions row rect `[x, y, w, h]` in panel coordinates.
     pub actions: Rect,
-    pub history_above: bool,
-    pub extras_above: bool,
+    pub show_history: bool,
+    pub show_narrate: bool,
+    pub compact_copy: bool,
 }
 
 pub(super) fn narrate(s: &Editor) -> bool {
     cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now()
 }
 
+fn chip_width(label: &str) -> f32 {
+    surface::measure(label, surface::medium()).ceil() + 2.0 * CHIP_PX
+}
+
+fn right_width(
+    failed: bool,
+    history: bool,
+    narrate: bool,
+    compact_copy: bool,
+    copy_width: f32,
+) -> f32 {
+    let row_h = METRICS.row_h_compact;
+    let mut widths = Vec::new();
+    if failed {
+        widths.push(chip_width(tr("Retry")));
+    }
+    if history {
+        widths.push(2.0 * row_h);
+        widths.push(SEP_W);
+    }
+    if narrate {
+        widths.push(row_h);
+    }
+    widths.push(row_h);
+    widths.push(if compact_copy { row_h } else { copy_width });
+    widths.push(row_h);
+    let sum: f32 = widths.iter().sum();
+    sum + (widths.len().saturating_sub(1)) as f32 * ACTION_GAP
+}
+
 /// Measure the same localized labels and padding used by the native buttons.
 /// `panel_w` is the panel's full outer width in points; all returned rects use
 /// panel coordinates (`x = 0` at the panel's left edge).
-/// Wrap delivery actions first, then history, then options as a last resort.
 pub(super) fn rows(s: &Editor, panel_w: f32, insets: rune::ChromeInsets) -> Rows {
     let (left, right) = bar_edges(insets);
     let row1_w = (panel_w - left - right).max(1.0);
     if !s.v11() {
+        let (bar_top, bar_h) = if s.clip.is_some() {
+            (0.0, TOOLS_H)
+        } else {
+            (PAD, CHIP_H)
+        };
         return Rows {
-            height: CHIP_H,
+            height: bar_h,
             left,
             right,
             options: [PAD, PAD, 0.0, 0.0],
-            actions: [left, PAD, row1_w, CHIP_H],
-            history_above: false,
-            extras_above: false,
+            actions: [left, bar_top, row1_w, bar_h],
+            show_history: false,
+            show_narrate: false,
+            compact_copy: false,
         };
     }
-    let inner = (panel_w - 2.0 * PAD).max(1.0);
-    let label = |name| surface::measure(tr(name), surface::medium()).ceil() + 2.0 * CHIP_PX;
-    let history = 2.0 * METRICS.row_h_compact + label("Clear");
-    // Native OS window controls own closing; only Copy, Send to…, and More stay here.
-    let actions = label("Copy") + label("Send to…") + METRICS.row_h_compact + 2.0 * ACTION_GAP;
-    let mut extras = 0.0;
-    if narrate(s) {
-        extras += label("Narrate") + ACTION_GAP;
-    }
-    if s.failed.is_some() {
-        extras += label("Retry") + ACTION_GAP;
-    }
+    let copy_width = chip_width(tr("Copy"));
+    let retry = s.failed.is_some();
+    let can_narrate = narrate(s);
+    let full_right_w = right_width(retry, true, can_narrate, false, copy_width);
+    let no_narrate_w = right_width(retry, true, false, false, copy_width);
+    let minimal_w = right_width(retry, false, false, false, copy_width);
+    let budget_opt = toolbar::max_options_width(s.format.paint());
+    let avail_right = row1_w - TOOLS_W - DIVIDER_W - budget_opt - STATUS_MIN_GAP;
+    let (show_history, show_narrate, compact_copy) = if avail_right >= full_right_w {
+        (true, can_narrate, false)
+    } else if avail_right >= no_narrate_w {
+        (true, false, false)
+    } else if avail_right >= minimal_w {
+        (false, false, false)
+    } else {
+        (false, false, true)
+    };
+    let right_w = right_width(retry, show_history, show_narrate, compact_copy, copy_width);
+    let opt_x = left + TOOLS_W + DIVIDER_W;
     let width = toolbar::options_width(s);
-    let inline = width > 0.0 && TOOLS_W + DIVIDER_W + width <= row1_w;
-    let wrapped = width > 0.0 && !inline;
-    // Row 2 starts at `PAD + TOOLS_H` (40 pt), below macOS traffic lights.
-    // If trailing caption buttons extend deeper than row 1, clear them on row 2 too.
-    let row2_right = if insets.trailing > 0.0 && insets.height > PAD + TOOLS_H {
-        right
-    } else {
-        PAD
-    };
-    let row2_w = (panel_w - PAD - row2_right).max(1.0);
-    let used_row1 = if inline {
-        TOOLS_W + DIVIDER_W + width
-    } else {
-        TOOLS_W
-    };
-    let options = if inline {
+    let opt_avail = (panel_w - right - right_w - opt_x - STATUS_MIN_GAP).max(0.0);
+    let options = if width > 0.0 {
         [
-            left + TOOLS_W + DIVIDER_W,
-            PAD + (TOOLS_H - OPTIONS_H) * 0.5,
-            width.min(row1_w),
-            OPTIONS_H,
-        ]
-    } else if wrapped {
-        [
-            PAD,
-            PAD + TOOLS_H + (TOOLS_H - OPTIONS_H) * 0.5,
-            width.min(row2_w),
+            opt_x,
+            (TOOLS_H - OPTIONS_H) * 0.5,
+            width.min(opt_avail),
             OPTIONS_H,
         ]
     } else {
-        [PAD, PAD, 0.0, 0.0]
+        [opt_x, 0.0, 0.0, 0.0]
     };
-    // The flexible status label has horizontal padding even when empty.
-    let gap = 2.0 * space::S1 + 2.0 * ACTION_GAP;
-    let single = !wrapped && used_row1 + gap + history + extras + actions <= row1_w;
-    let history_above = !single && used_row1 + gap + history <= row1_w;
-    let extras_above = wrapped
-        && width + actions + gap + extras > row2_w
-        && used_row1 + gap + history + extras <= row1_w;
-    let needed = actions
-        + gap
-        + if history_above { 0.0 } else { history }
-        + if extras_above { 0.0 } else { extras };
-    let (actions_rect, line) = if single {
-        (
-            [
-                left + used_row1,
-                PAD,
-                (row1_w - used_row1).max(0.0),
-                TOOLS_H,
-            ],
-            0.0,
-        )
-    } else if wrapped && width + needed <= row2_w {
-        (
-            [
-                PAD + width,
-                PAD + TOOLS_H,
-                (row2_w - width).max(0.0),
-                TOOLS_H,
-            ],
-            1.0,
-        )
-    } else if wrapped {
-        ([PAD, PAD + 2.0 * TOOLS_H, inner, TOOLS_H], 2.0)
-    } else {
-        ([PAD, PAD + TOOLS_H, row2_w, TOOLS_H], 1.0)
-    };
+    let actions_x = opt_x + options[2];
     Rows {
-        height: (line + 1.0) * TOOLS_H,
+        height: TOOLS_H,
         left,
         right,
         options,
-        actions: actions_rect,
-        history_above,
-        extras_above,
+        actions: [
+            actions_x,
+            0.0,
+            (panel_w - right - actions_x).max(0.0),
+            TOOLS_H,
+        ],
+        show_history,
+        show_narrate,
+        compact_copy,
     }
 }
 
@@ -195,33 +195,47 @@ pub(super) fn legacy(bar: El, p: Paint, s: &Editor) -> El {
     bar
 }
 
+fn starts_cluster(tool: Tool) -> bool {
+    matches!(tool, Tool::Pen | Tool::Highlight | Tool::Crop)
+}
+
+fn vertical_rule(p: Paint, width: f32, height: f32) -> El {
+    row()
+        .size(width, height)
+        .center()
+        .a11y_hidden()
+        .child(el().size(p.hair, DIVIDER_H).fill(p.k.c.border_muted))
+}
+
 pub(super) fn tools(p: Paint, s: &Editor, inner: f32, inline: bool) -> El {
     let mut group = row()
         .key("markup-tools")
         .center_y()
         .size(TOOLS_W.min(inner), TOOLS_H);
     for tool in Tool::ALL {
+        if starts_cluster(tool) {
+            group = group.child(vertical_rule(p, GROUP_DIVIDER_W, TOOLS_H));
+        }
         let selected = s.tool == tool;
-        let variant = if selected {
-            IconButtonVariant::Contrast
-        } else {
-            IconButtonVariant::Ghost
-        };
-        group = group.child(
-            button(tool, tr(tool.name()))
-                .variant(variant)
-                .control_size(ControlSize::Regular)
-                .side(METRICS.row_h_compact)
-                .pressed(selected)
-                .build(p.k)
-                .key(format!("tool-{}", tool.shortcut())),
-        );
+        let mut btn = button(tool, tr(tool.name()))
+            .variant(IconButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .side(METRICS.row_h_compact)
+            .pressed(selected)
+            .build(p.k)
+            .radius(p.k.radius.lg)
+            .key(format!("tool-{}", tool.shortcut()));
+        if selected {
+            btn = btn.fill(p.k.c.pressed).border(p.hair, p.k.c.border_base);
+        }
+        group = group.child(btn);
     }
     if inline {
         group = group.child(
-            el().absolute(TOOLS_W + DIVIDER_W * 0.5, space::S2)
-                .size(p.hair, TOOLS_H - 2.0 * space::S2)
-                .fill(p.k.c.border_muted),
+            el().absolute(TOOLS_W + DIVIDER_W * 0.5, (TOOLS_H - DIVIDER_H) * 0.5)
+                .size(p.hair, DIVIDER_H)
+                .fill(p.k.c.border_muted)
+                .a11y_hidden(),
         );
     }
     if inner < TOOLS_W {
@@ -231,6 +245,42 @@ pub(super) fn tools(p: Paint, s: &Editor, inner: f32, inline: bool) -> El {
     }
 }
 
+pub(super) fn divider(p: Paint) -> El {
+    vertical_rule(p, SEP_W, DIVIDER_H)
+}
+
+pub(super) fn copy_button(k: &Kit, compact: bool, label: String) -> El {
+    let ink = k.c.bg_base;
+    let el = if compact {
+        IconButton::from_el(
+            rune::icon(&rune_theme_opencode::icons::OUTLINE_COPY, METRICS.icon).color(ink),
+        )
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .side(METRICS.row_h_compact)
+        .label(tr("Copy"))
+        .help(tr("Copy"))
+        .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(super::Out::Copy, tx))
+        .build(k)
+        .key("copy")
+    } else {
+        let shown = label.clone();
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .label_with(move |font, _| text(shown).font(font).color(ink).single_line())
+            .on_press(|s: &mut Editor, tx: &mut Tx| s.deliver(super::Out::Copy, tx))
+            .build(k)
+            .h(METRICS.row_h_compact)
+    };
+    el.radius(k.radius.lg)
+        .fill(k.c.text_base)
+        .hover(Color::TRANSPARENT)
+        .press(Color::TRANSPARENT)
+        .hover_fill(k.alpha(k.c.text_base, 0.88))
+        .press_brightness(0.87)
+}
+
 pub(super) fn history_group(p: Paint, s: &Editor) -> El {
     row()
         .key("markup-history")
@@ -238,20 +288,6 @@ pub(super) fn history_group(p: Paint, s: &Editor) -> El {
         .center_y()
         .child(history(p, s, false))
         .child(history(p, s, true))
-        .child(
-            Button::new(tr("Clear"))
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Regular)
-                .disabled(s.marks.is_empty() || s.gesture.is_some() || s.image_drag.is_some())
-                .on_press(|s: &mut Editor| {
-                    s.send = None;
-                    s.finish_fields();
-                    s.clear_marks();
-                })
-                .build(p.k)
-                .h(METRICS.row_h_compact)
-                .key("clear-marks"),
-        )
 }
 
 pub(super) fn status(p: Paint, s: &Editor) -> El {
@@ -289,33 +325,55 @@ fn button(tool: Tool, name: &str) -> IconButton {
         .on_press(move |s: &mut Editor| s.pick(tool))
 }
 
+pub(super) fn can_undo(s: &Editor) -> bool {
+    let draft = s
+        .typing
+        .as_ref()
+        .is_some_and(|(_, value)| !value.trim().is_empty());
+    (!s.undo_stack.is_empty() || draft) && s.gesture.is_none() && s.image_drag.is_none()
+}
+
+pub(super) fn can_redo(s: &Editor) -> bool {
+    !s.redo_stack.is_empty() && s.gesture.is_none() && s.image_drag.is_none()
+}
+
+fn history_variant(v11: bool) -> IconButtonVariant {
+    if v11 {
+        IconButtonVariant::GhostMuted
+    } else {
+        IconButtonVariant::Ghost
+    }
+}
+
 fn history(p: Paint, s: &Editor, redo: bool) -> El {
     let label = if redo { tr("Redo") } else { tr("Undo") };
     let stack = if redo { &s.redo_stack } else { &s.undo_stack };
-    let mut button =
-        IconButton::new(if redo { &REDO } else { &UNDO }).control_size(ControlSize::Regular);
-    let disabled = if s.v11() {
+    let v11 = s.v11();
+    let mut button = IconButton::new(if redo { &REDO } else { &UNDO })
+        .control_size(ControlSize::Regular)
+        .variant(history_variant(v11));
+    let disabled = if v11 {
         button = button.side(METRICS.row_h_compact);
-        let draft = !redo
-            && s.typing
-                .as_ref()
-                .is_some_and(|(_, value)| !value.trim().is_empty());
-        (stack.is_empty() && !draft) || s.gesture.is_some() || s.image_drag.is_some()
+        if redo { !can_redo(s) } else { !can_undo(s) }
     } else {
         stack.is_empty()
     };
-    button
-        .variant(IconButtonVariant::Ghost)
+    let built = button
         .label(label)
         .help(label)
         .shortcut(if redo { "⇧⌘Z" } else { "⌘Z" })
         .disabled(disabled)
         .on_press(move |s: &mut Editor| apply_history(s, redo))
         .build(p.k)
-        .key(if redo { "redo" } else { "undo" })
+        .key(if redo { "redo" } else { "undo" });
+    if v11 {
+        built.radius(p.k.radius.lg)
+    } else {
+        built
+    }
 }
 
-fn apply_history(s: &mut Editor, redo: bool) {
+pub(super) fn apply_history(s: &mut Editor, redo: bool) {
     if s.v11() {
         s.send = None;
         s.finish_fields();
@@ -361,6 +419,11 @@ static SPOTLIGHT: Icon = Icon {
     name: "hex-markup-spotlight",
     view: 24.0,
     body: r#"<path d="M2 4h20v16H2ZM6 8h12v8H6Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>"#,
+};
+pub(super) static SEND_ICON: Icon = Icon {
+    name: "hex-markup-send",
+    view: 24.0,
+    body: r#"<path d="M21 3 10 14M21 3l-6.5 18-3.5-7-7-3.5Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>"#,
 };
 
 #[cfg(test)]
@@ -417,7 +480,39 @@ mod tests {
     }
 
     #[test]
-    fn rows_clear_macos_traffic_lights_on_row1_and_align_wrapped_row2_to_pad() {
+    fn v11_undo_and_redo_are_mutually_muted_in_legacy_keeps_ghost() {
+        assert_eq!(history_variant(true), IconButtonVariant::GhostMuted);
+        assert_eq!(history_variant(false), IconButtonVariant::Ghost);
+    }
+
+    #[test]
+    fn rows_stay_single_row_and_right_side_visibility_is_tool_invariant() {
+        let mut s = Editor::still(shot([100, 80], 1.0), [1440.0, 900.0]);
+        for panel_w in [560.0, 680.0, 820.0, 1120.0, 1440.0] {
+            let mut flags = None;
+            for tool in Tool::ALL {
+                s.pick(tool);
+                let rows = rows(&s, panel_w, rune::ChromeInsets::default());
+                assert_eq!(rows.height, TOOLS_H, "{panel_w} {tool:?}");
+                let current = (rows.show_history, rows.show_narrate, rows.compact_copy);
+                assert_eq!(*flags.get_or_insert(current), current, "{panel_w} {tool:?}");
+                assert!(rows.options[0] >= PAD - 0.5);
+                assert!(rows.options[0] + rows.options[2] <= panel_w - PAD + 0.5);
+                assert_eq!(rows.actions[0], rows.options[0] + rows.options[2]);
+                assert_eq!(rows.actions[1], 0.0);
+                assert_eq!(rows.actions[3], TOOLS_H);
+                assert!((rows.actions[0] + rows.actions[2] - (panel_w - PAD)).abs() <= 0.5);
+            }
+        }
+        s.pick(Tool::Highlight);
+        assert!(rows(&s, 560.0, rune::ChromeInsets::default()).compact_copy);
+        assert!(!rows(&s, 560.0, rune::ChromeInsets::default()).show_history);
+        let wide = rows(&s, 1120.0, rune::ChromeInsets::default());
+        assert!(wide.show_history && !wide.compact_copy);
+    }
+
+    #[test]
+    fn rows_clear_macos_traffic_lights_on_row1_and_keep_single_row() {
         let mut s = Editor::still(shot([100, 80], 1.0), [1440.0, 900.0]);
         s.pick(Tool::Highlight);
 
@@ -433,13 +528,14 @@ mod tests {
         assert_eq!(wide.actions[0], wide.options[0] + wide.options[2]);
         assert!((wide.actions[0] + wide.actions[2] - (1280.0 - PAD)).abs() < 0.5);
 
-        // Narrow enough that options wrap to row 2 (y >= PAD + TOOLS_H = 40),
-        // which sits below the traffic-light band and aligns to PAD.
+        // Narrow panels keep a single row; right-side actions overflow to More
+        // and options clamp inside the row.
         let narrow = rows(&s, 560.0, mac);
-        assert!(narrow.height >= 2.0 * TOOLS_H);
-        assert_eq!(narrow.options[0], PAD);
-        assert!(narrow.options[1] >= PAD + TOOLS_H);
-        assert!(narrow.actions[1] >= PAD + TOOLS_H);
+        assert_eq!(narrow.height, TOOLS_H);
+        assert_eq!(narrow.options[0], narrow.left + TOOLS_W + DIVIDER_W);
+        assert_eq!(narrow.options[1], (TOOLS_H - OPTIONS_H) * 0.5);
+        assert_eq!(narrow.actions[1], 0.0);
+        assert!(narrow.actions[0] >= narrow.options[0]);
 
         // Trailing caption buttons leave room at the right edge of row 1.
         let mut win = rune::ChromeInsets::default();
@@ -458,5 +554,9 @@ mod tests {
         let legacy_mac = rows(&s, 640.0, mac);
         assert_eq!(legacy_mac.actions[0], 78.0 + CHROME_GAP);
         assert_eq!(legacy_mac.actions[2], 640.0 - (78.0 + CHROME_GAP) - PAD);
+        assert_eq!(
+            Tool::ALL.into_iter().filter(|&t| starts_cluster(t)).count(),
+            CLUSTER_DIVIDERS
+        );
     }
 }

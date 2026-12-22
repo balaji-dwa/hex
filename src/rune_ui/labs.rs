@@ -47,7 +47,7 @@ use crate::desktop::i18n::{tr, tr_fill, tr_named};
 use crate::labs::{Feature, Group};
 use keys::row_key;
 
-/// Screenshots shares Annotate's slot in the combined Capture pane.
+/// Capture holds screenshots, recording, and Annotate in one pane.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let mut panes = vec![Pane::General];
     if super::shortcuts::available(ui) {
@@ -66,7 +66,7 @@ pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let optional = [
         Pane::Meetings,
         #[cfg(hex_capture)]
-        Pane::Annotate,
+        Pane::Capture,
         Pane::VoiceFilter,
     ];
     panes.extend(optional.into_iter().filter(|pane| pane.shown(ui)));
@@ -733,6 +733,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
+    rows.push(row(Feature::RefinedNavigation, Some(&PANEL)));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     // Every OS's dictation can read text from the focused window screenshot
@@ -796,10 +797,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::ModelSwitchShortcut, Some(&KEYBOARD)));
     // Every OS's dictation runs limit Auto to the languages General lists.
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
-    // Every OS's settings views can draw their rows in the new groups.
-    rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
     // Dev builds list every shortcut the current settings and desktop have in
-    // one read-only pane while New settings window is on.
+    // one read-only pane.
     rows.push(row(Feature::KeyboardShortcuts, Some(&KEYBOARD)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
@@ -900,7 +899,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {
-                rows.push(row(Feature::AnnotateReplay, Some(Pane::Annotate.icon())));
+                rows.push(row(
+                    Feature::AnnotateReplay,
+                    Some(&super::sidebar::SCRAWL_ICON),
+                ));
             }
             #[cfg(hex_capture)]
             if caps.slippy_visual_capture {
@@ -1119,16 +1121,16 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
         rows.push(row(
             Feature::AnnotateLastSession,
-            Some(Pane::Annotate.icon()),
+            Some(&super::sidebar::SCRAWL_ICON),
         ));
         rows.push(row(
             Feature::AnnotateRepeatSend,
-            Some(Pane::Annotate.icon()),
+            Some(&super::sidebar::SCRAWL_ICON),
         ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
-            icon: Pane::Annotate.icon(),
+            icon: &super::sidebar::SCRAWL_ICON,
             title: tr("Annotate"),
             about: if locked {
                 super::managed_note().into()
@@ -1329,34 +1331,6 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 )
                 .child(appearance_theme(ui, p)),
         ),
-        Lab::Feature(Feature::NewSettingsWindow) => Some(
-            row()
-                .key("settings-rows-icons-row")
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(
-                    text(tr("Icons"))
-                        .key("label")
-                        .font(controls::DESCRIPTION)
-                        .color(p.muted()),
-                )
-                .child({
-                    use crate::app_settings::SettingsRowsIcons;
-                    let labels: Vec<&str> = SettingsRowsIcons::ALL
-                        .iter()
-                        .map(|icons| tr(icons.name()))
-                        .collect();
-                    let selected = SettingsRowsIcons::ALL
-                        .iter()
-                        .position(|icons| *icons == ui.settings.labs.new_settings_window_icons)
-                        .unwrap_or(0);
-                    controls::segmented(p, "settings-rows-icons", &labels, selected, |ui, index| {
-                        let icons = SettingsRowsIcons::ALL[index];
-                        ui.update(|settings| settings.labs.new_settings_window_icons = icons);
-                    })
-                }),
-        ),
         Lab::Feature(Feature::VoicePrompt) => Some(voice_prompt::body(ui, p)),
         Lab::Feature(Feature::StopPhrase) => Some(stop_phrase::body(ui, p)),
         #[cfg(any(target_os = "macos", test))]
@@ -1405,10 +1379,17 @@ fn caps_lock_light(ui: &Ui, p: Paint) -> El {
         .iter()
         .position(|light| *light == ui.settings.labs.caps_lock_light)
         .unwrap_or(0);
-    controls::segmented(p, "caps-lock-light", &labels, selected, |ui, index| {
-        let light = CapsLockLight::ALL[index];
-        ui.update(|settings| settings.labs.caps_lock_light = light);
-    })
+    controls::segmented(
+        p,
+        "caps-lock-light",
+        tr("Recording light"),
+        &labels,
+        selected,
+        |ui, index| {
+            let light = CapsLockLight::ALL[index];
+            ui.update(|settings| settings.labs.caps_lock_light = light);
+        },
+    )
 }
 
 /// Which of the four styles every dictation is written as. Four labels no
@@ -1451,10 +1432,17 @@ fn appearance_theme(ui: &Ui, p: Paint) -> El {
         .iter()
         .position(|theme| *theme == ui.settings.labs.appearance_theme)
         .unwrap_or(0);
-    controls::segmented(p, "appearance-theme", &labels, selected, |ui, index| {
-        let theme = AppearanceTheme::ALL[index];
-        ui.update(|settings| settings.labs.appearance_theme = theme);
-    })
+    controls::segmented(
+        p,
+        "appearance-theme",
+        tr("Theme"),
+        &labels,
+        selected,
+        |ui, index| {
+            let theme = AppearanceTheme::ALL[index];
+            ui.update(|settings| settings.labs.appearance_theme = theme);
+        },
+    )
 }
 
 /// How long the model sits unused before it unloads.

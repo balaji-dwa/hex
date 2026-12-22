@@ -96,12 +96,62 @@ pub(super) fn check_screen_permission() -> Option<ControlReply> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn current_exclusions() -> (crate::capture_host::OwnWindowIds, bool) {
+pub(super) fn current_exclusions() -> Exclusions {
     let windows = *crate::capture_host::OWN_WINDOWS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let recorded = crate::capture_host::own_windows_recorded();
-    (windows, recorded)
+    let joined = crate::capture_host::own_windows_of(&windows);
+    let private = joined
+        .always_excluded
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    snapshot_exclusions(
+        joined.excluded,
+        &private,
+        crate::capture_host::own_windows_recorded(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn snapshot_exclusions(
+    mut window_ids: Vec<u32>,
+    always_excluded: &[u32],
+    recorded: bool,
+) -> Exclusions {
+    for &id in always_excluded {
+        if id != 0 && !window_ids.contains(&id) {
+            window_ids.push(id);
+        }
+    }
+    window_ids.sort_unstable();
+    window_ids.dedup();
+    Exclusions {
+        window_ids,
+        exclude_own_chrome: !recorded,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn send_exclusions_update(
+    commands: &SyncSender<WorkerCmd>,
+    last: &mut Option<Exclusions>,
+    snap: Exclusions,
+) -> bool {
+    if last.as_ref() == Some(&snap) {
+        return false;
+    }
+    if commands
+        .try_send(WorkerCmd::UpdateExclusions {
+            window_ids: snap.window_ids.clone(),
+            exclude_own_chrome: snap.exclude_own_chrome,
+        })
+        .is_err()
+    {
+        return false;
+    }
+    *last = Some(snap);
+    true
 }
 
 #[cfg(target_os = "macos")]
@@ -116,11 +166,11 @@ pub(super) fn capture_frontmost_context() -> (Option<(i32, String, Option<String
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn start_worker() -> Result<WorkerHandle, String> {
+pub(super) fn start_worker(initial: Exclusions) -> Result<WorkerHandle, String> {
     let (commands_tx, commands_rx) = mpsc::sync_channel(WORKER_QUEUE_CAP);
     let thread = thread::Builder::new()
         .name("capture-replay".into())
-        .spawn(move || run_worker(commands_rx))
+        .spawn(move || run_worker(commands_rx, initial))
         .map_err(|err| format!("could not spawn capture-replay thread: {err}"))?;
     Ok(WorkerHandle {
         commands: commands_tx,
@@ -129,14 +179,13 @@ pub(super) fn start_worker() -> Result<WorkerHandle, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_worker(commands: Receiver<WorkerCmd>) {
+fn run_worker(commands: Receiver<WorkerCmd>, initial: Exclusions) {
     let (sig_tx, sig_rx) = mpsc::sync_channel::<sck::StreamSignal>(16);
     let (reconfig_tx, reconfig_rx) = mpsc::sync_channel::<()>(2);
     let _display_watch = sck::DisplayReconfigWatch::register(reconfig_tx);
 
-    let (initial_windows, initial_recorded) = current_exclusions();
-    let mut window_ids: Vec<u32> = initial_windows.excluded();
-    let mut exclude_own_chrome = !initial_recorded;
+    let mut window_ids = initial.window_ids;
+    let mut exclude_own_chrome = initial.exclude_own_chrome;
 
     let mut session: Option<sck::ClipBufferSession> = None;
     let mut retry_delay = Duration::from_millis(500);
@@ -463,6 +512,8 @@ impl SealedReplay {
             gaps,
             audio_stopped_at_ms: bundle.audio_stopped_at_ms,
             missing_transcript,
+            transcript_pending: false,
+            deferred_transcript: None,
         })
     }
 }

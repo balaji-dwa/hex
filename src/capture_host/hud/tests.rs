@@ -16,8 +16,8 @@ use super::{
 use crate::app_settings::{MaxResolution, RecordKind, RecordingCodec, RecordingQuality};
 use crate::audio::CaptureInstant;
 use crate::rune_ui::capture_capsule::hud::contract::{
-    CAMERA_NONE, HudCameraFrame, HudCommand, HudCommandBody, HudDisplay, HudInputChannel,
-    HudOptions, HudSelection, HudStartSpec,
+    CAMERA_NONE, HudAckBody, HudCameraFrame, HudCommand, HudCommandBody, HudDisplay,
+    HudInputChannel, HudOptions, HudSelection, HudStartSpec,
 };
 use crate::screenshots::hud_effects::{
     ClickEvent, EFFECTS_SCHEMA_VERSION, EffectMask, EffectsData, SelectionRect,
@@ -431,6 +431,8 @@ impl Sealed for ManifestSealed {
             gaps: 0,
             audio_stopped_at_ms: None,
             missing_transcript: None,
+            transcript_pending: false,
+            deferred_transcript: None,
         })
     }
 }
@@ -470,6 +472,78 @@ fn start_hud_take(host: &mut CaptureHost, audio: &FakeTimeline) -> PathBuf {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("HUD take never started");
+}
+
+#[test]
+fn hud_discard_cancels_a_pending_start_before_it_is_acknowledged() {
+    let dir = temp_dir("hud-start-discard");
+    let audio = FakeTimeline::default();
+    let mut host = CaptureHost::with(Arc::new(ManifestEngine), Some(dir.clone())).unwrap();
+    let _ = super::engine::take_test_acks();
+    let spec = start_spec(HudOptions::default(), HudCameraFrame::Circle);
+    host.hud_command(
+        HudCommand::new(1, 9, 4, HudCommandBody::Start(spec)),
+        CaptureInstant::now(),
+        &audio,
+    )
+    .unwrap();
+    assert!(host.hud.active.is_some());
+    assert!(host.hud.start_rx.is_some());
+    host.hud_command(
+        HudCommand::new(2, 9, 4, HudCommandBody::Discard),
+        CaptureInstant::now(),
+        &audio,
+    )
+    .unwrap();
+    assert!(host.hud.active.is_none());
+    assert!(host.hud.start_rx.is_none());
+    assert!(host.active.is_none());
+    host.reap(CaptureInstant::now(), &audio);
+    let acks = super::engine::take_test_acks();
+    assert!(
+        !acks
+            .iter()
+            .any(|ack| matches!(ack.result, Ok(HudAckBody::Started { .. }))),
+        "cancelled Start must not acknowledge Started: {acks:?}"
+    );
+    for _ in 0..400 {
+        if let crate::control::ControlReply::ScrawlCapture(report) =
+            host.control(crate::control::ScrawlCaptureAction::Status, &audio)
+            && report.state == crate::control::ScrawlCaptureState::Idle
+            && report.finishing.is_empty()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.shutdown(&audio);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn hud_finish_without_an_active_take_replies_error_not_finished() {
+    let dir = temp_dir("hud-finish-missing");
+    let audio = FakeTimeline::default();
+    let mut host = CaptureHost::with(Arc::new(ManifestEngine), Some(dir.clone())).unwrap();
+    let _ = super::engine::take_test_acks();
+    host.hud_command(
+        HudCommand::new(900_003, 9, 4, HudCommandBody::Finish),
+        CaptureInstant::now(),
+        &audio,
+    )
+    .unwrap();
+    let acks = super::engine::take_test_acks();
+    let finish = acks
+        .into_iter()
+        .find(|ack| ack.cmd_id == 900_003)
+        .expect("Finish command acknowledgment");
+    assert!(
+        matches!(finish.result, Err(ref error) if error.code == "finish_failed"),
+        "missing take must not report Ok(Finished): {:?}",
+        finish.result
+    );
+    host.shutdown(&audio);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

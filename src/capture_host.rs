@@ -65,6 +65,11 @@ mod collector;
 use collector::collect;
 #[cfg(target_os = "macos")]
 pub(crate) mod context_probe;
+mod delivery;
+#[cfg(target_os = "macos")]
+pub use delivery::on_clip_written;
+#[cfg(target_os = "macos")]
+pub(crate) use delivery::{ClipHandoff, ClipPresented};
 pub(crate) mod drawing;
 mod engine;
 mod features;
@@ -126,8 +131,6 @@ pub(crate) use handoff::with_linux_paster;
 use handoff::{HandOff, copy_bundle, spawn_hand_off};
 #[cfg(target_os = "macos")]
 pub use own_windows::DIM_WINDOWS;
-#[cfg(target_os = "macos")]
-use own_windows::OwnWindowIds;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) use own_windows::is_hud_window;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
@@ -440,6 +443,10 @@ struct Written {
     audio_stopped_at_ms: Option<u64>,
     /// Why it has no transcript, if it has none.
     missing_transcript: Option<String>,
+    /// The clip's transcript is still being transcribed in the background.
+    transcript_pending: bool,
+    /// The clip's transcription still running after its manifest was published.
+    deferred_transcript: Option<scrawl_capture::pipeline::DeferredTranscript>,
 }
 
 /// Scrawl's engine with nothing machine-wide: no ingest server (port
@@ -646,9 +653,7 @@ mod finish;
 mod input;
 mod lifecycle;
 pub use finish::*;
-use finish::{
-    corrected_words, finish_captures, join_by, log_events, new_bundle_dir, remove_bundle, word_lag,
-};
+use finish::{corrected_words, join_by, log_events, new_bundle_dir, remove_bundle, word_lag};
 use input::LiveInput;
 #[cfg(test)]
 use input::recording_toggle_control;
@@ -1449,6 +1454,8 @@ mod tests {
                 gaps,
                 audio_stopped_at_ms: None,
                 missing_transcript: bundle.transcript.missing.map(|missing| missing.reason),
+                transcript_pending: false,
+                deferred_transcript: None,
             })
         }
     }
@@ -3096,6 +3103,8 @@ mod tests {
                     gaps: 0,
                     audio_stopped_at_ms: None,
                     missing_transcript: None,
+                    transcript_pending: false,
+                    deferred_transcript: None,
                 },
                 copy_error: None,
                 route: None,

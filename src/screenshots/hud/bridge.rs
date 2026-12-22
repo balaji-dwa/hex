@@ -8,6 +8,8 @@
 //! picker-selected area, window, or display without a second click.
 
 mod camera;
+#[cfg(test)]
+pub(crate) use camera::catalog_update;
 mod effects;
 mod environment;
 mod frames;
@@ -28,7 +30,7 @@ use std::time::Duration;
 
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureNeed, CaptureTarget, HudWindowRegistration};
-use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudStatus};
+use crate::rune_ui::capture_capsule::hud::contract::{HudAck, HudError, HudStatus};
 use crate::rune_ui::capture_capsule::hud::host::Overlay;
 use crate::screenshots::hud_effects::{EffectsData, HudInputState};
 
@@ -127,6 +129,7 @@ fn ensure_worker() -> bool {
     let Some(runner) = worker.pending.take() else {
         return false;
     };
+    transport::reset_shutdown();
     let spawned = std::thread::Builder::new()
         .name("hex-hud-controller".into())
         .spawn(move || runner.run());
@@ -241,7 +244,7 @@ pub(crate) fn start_direct(target: CaptureTarget) -> bool {
     if !crate::rune_ui::capture_capsule::hud::enabled() || !INSTALLED.load(Ordering::Acquire) {
         return false;
     }
-    if transport::session_recording() {
+    if transport::session_recording() || transport::session_processing() {
         return true;
     }
     if crate::capture_host::snapshot().recording.is_some() {
@@ -325,6 +328,17 @@ pub(crate) fn resume_after_permission() -> Option<bool> {
 /// turns the silence into a visible error.
 pub(crate) fn ack(ack: HudAck) {
     transport::send_ack(ack);
+}
+
+/// Complete post-stop delivery for a HUD session. The controller closes the
+/// Processing HUD only for this exact session; stale ids are ignored. Uses a
+/// dedicated queue so a full command queue or sleeping controller never blocks
+/// the Rune main thread and never drops the result.
+pub(crate) fn delivery_finished(session_id: u64, result: Result<(), HudError>) {
+    if !INSTALLED.load(Ordering::Acquire) || !ensure_worker() {
+        return;
+    }
+    transport::send_delivery(session_id, result);
 }
 
 /// Bounded worker status/level sender for capture workers. Frames carry a
@@ -424,7 +438,7 @@ pub(crate) fn shutdown() -> bool {
         pending.cleanup();
     }
     if let Some(handle) = handle {
-        let _ = transport::send_command(Command::Shutdown);
+        transport::request_shutdown();
         if handle.thread().id() != std::thread::current().id() {
             let _ = handle.join();
         }

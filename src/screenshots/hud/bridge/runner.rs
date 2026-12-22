@@ -5,17 +5,18 @@
 //! and publishes snapshots to the one host overlay.
 
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
 use crate::app_settings::{RecordKind, screenshot_settings};
 use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::rune_ui::capture_capsule::hud::contract::{
-    HudAck, HudAckBody, HudAction, HudCommand, HudCommandBody, HudError, HudInputChannel, HudPhase,
-    HudStatus, HudWindow,
+    HudAck, HudAckBody, HudAction, HudCommand, HudCommandBody, HudCommandKind, HudError,
+    HudInputChannel, HudPhase, HudStatus, HudWindow,
 };
 use crate::rune_ui::capture_capsule::hud::host::{Body, Event, Overlay};
 use crate::screenshots::hud_audio::PreviewAudio;
+use crate::screenshots::hud_effects::EffectsData;
 
 use super::super::controller::HudController;
 use super::super::session::Epoch;
@@ -103,6 +104,10 @@ impl Runner {
 
     pub(super) fn run(mut self) {
         loop {
+            if super::transport::shutdown_requested() {
+                break;
+            }
+            self.drain_deliveries();
             let now = host_now_ns();
             let _ = self.sync_gate(now);
             self.handle_camera_events(now);
@@ -157,6 +162,12 @@ impl Runner {
             }
             self.sync_shift_arm();
             while self.wake.try_recv().is_ok() {}
+            if super::transport::shutdown_requested() {
+                break;
+            }
+            if super::transport::has_deliveries() {
+                continue;
+            }
             if frames::take_changed() && self.controller.is_open() {
                 self.dirty = true;
                 continue;
@@ -172,6 +183,14 @@ impl Runner {
             }
         }
         self.cleanup();
+    }
+
+    fn drain_deliveries(&mut self) {
+        for (session_id, result) in super::transport::drain_deliveries() {
+            let now = host_now_ns();
+            let out = self.controller.finish_delivery(session_id, result);
+            self.apply_output(out, now);
+        }
     }
 
     fn wait_duration(&self, now: u64) -> Option<Duration> {
@@ -288,10 +307,9 @@ impl Runner {
                 reply,
             } => {
                 let data = self.effects.finish(session_id, stop_host_ns);
-                let _ = reply.try_send(data);
+                complete_effects_reply(reply, session_id, data);
                 false
             }
-            Command::Shutdown => true,
         }
     }
 
@@ -334,9 +352,16 @@ impl Runner {
             match event {
                 CameraEvent::Listed { token, result } => {
                     if self.latest_camera_list_token == Some(token) {
-                        let catalog = camera::catalog_from_devices(result);
-                        let out = self.controller.set_camera_catalog(catalog, now);
-                        self.apply_output(out, now);
+                        match camera::catalog_update(result) {
+                            Some(catalog) => {
+                                let out = self.controller.set_camera_catalog(catalog, now);
+                                self.apply_output(out, now);
+                            }
+                            None => tracing::warn!(
+                                code = "hud_camera_list_failed",
+                                "could not list recording HUD cameras"
+                            ),
+                        }
                     }
                 }
                 CameraEvent::Enabled {
@@ -442,7 +467,7 @@ impl Runner {
             return;
         }
         match self.controller.snapshot().map(|snapshot| snapshot.phase) {
-            Some(HudPhase::Recording) => {
+            Some(HudPhase::Recording | HudPhase::Processing) => {
                 self.unavailable_epoch = None;
             }
             None => {
@@ -530,7 +555,12 @@ impl Runner {
         if !self.sync_gate(now) {
             return;
         }
-        if self.controller.is_recording() {
+        if self.controller.is_recording()
+            || self
+                .controller
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.phase == HudPhase::Processing)
+        {
             tracing::info!(
                 code = "hud_recording_busy",
                 "recording HUD will not replace an active recording"
@@ -593,8 +623,7 @@ impl Runner {
             None,
             self.overlay.excluded_window(),
         ) {
-            let out = self.controller.handle_action(HudAction::Start, now);
-            self.apply_output(out, now);
+            self.apply_start_action(now, camera_stop);
             self.publish();
             return;
         }
@@ -626,7 +655,7 @@ impl Runner {
         let out = self.controller.handle_ack(ack, now);
         if let Some(epoch) = old_epoch {
             if finished
-                && old_phase == Some(HudPhase::Recording)
+                && matches!(old_phase, Some(HudPhase::Recording | HudPhase::Processing))
                 && let Some(data) = self.effects.finish(epoch.session_id, now)
             {
                 store_finished_effects(epoch.session_id, data);
@@ -643,7 +672,13 @@ impl Runner {
         let Some(epoch) = self.controller.epoch() else {
             return;
         };
-        if event.session_id != epoch.session_id || event.generation != epoch.generation {
+        if !accepts_host_event(
+            epoch.session_id,
+            epoch.generation,
+            event.session_id,
+            event.generation,
+            &event.body,
+        ) {
             return;
         }
         let session_id = event.session_id;
@@ -677,8 +712,7 @@ impl Runner {
                             window,
                             self.overlay.excluded_window(),
                         ) {
-                            let out = self.controller.handle_action(HudAction::Start, now);
-                            self.apply_output(out, now);
+                            self.apply_start_action(now, camera_stop);
                         } else {
                             self.awaiting_start = Some(AwaitStart {
                                 session_id,
@@ -705,7 +739,12 @@ impl Runner {
                     "recording HUD presentation is unavailable"
                 );
                 self.awaiting_start = None;
-                if self.controller.is_recording() {
+                if self.controller.is_recording()
+                    || self
+                        .controller
+                        .snapshot()
+                        .is_some_and(|snapshot| snapshot.phase == HudPhase::Processing)
+                {
                     let out = self.controller.presentation_unavailable(now);
                     if !out.is_empty() {
                         self.apply_output(out, now);
@@ -775,8 +814,29 @@ impl Runner {
         if !self.sync_gate(now) {
             return;
         }
+        self.apply_start_action(now, pending.camera_stop);
+    }
+
+    /// Apply a validated Start action. If validation rejects it after the
+    /// camera preview was stopped, restart setup preview so the camera tile
+    /// does not stay on without a live preview.
+    fn apply_start_action(&mut self, now: u64, camera_stop: Option<u64>) {
         let out = self.controller.handle_action(HudAction::Start, now);
+        let issued_start = out
+            .commands
+            .iter()
+            .any(|command| matches!(&command.body, HudCommandBody::Start(_)));
         self.apply_output(out, now);
+        if issued_start || camera_stop.is_none() {
+            return;
+        }
+        let camera_on = self.controller.snapshot().is_some_and(|snapshot| {
+            snapshot.phase == HudPhase::Setup && snapshot.devices.camera_on
+        });
+        if camera_on {
+            let out = self.controller.restore_setup_preview(now);
+            self.apply_output(out, now);
+        }
     }
 
     /// Send a deferred direct Start only once the overlay's private window
@@ -840,6 +900,17 @@ impl Runner {
                         .start(session_id, generation, start_host_ns, &snapshot);
                 }
             }
+            HudEffect::RecordingFinished {
+                session_id,
+                generation,
+            } => {
+                if let Some(data) = self.effects.finish(session_id, now) {
+                    store_finished_effects(session_id, data);
+                }
+                let _ = self.overlay.shift(session_id, generation, false);
+                self.stop_camera_preview();
+                frames::clear_session(session_id);
+            }
             HudEffect::Closed { session_id, reason } => {
                 let _ = self.overlay.hide(session_id);
                 self.awaiting_start = None;
@@ -868,8 +939,13 @@ impl Runner {
             HudEffect::InputFallback { .. }
             | HudEffect::InputFailed { .. }
             | HudEffect::WorkerFailed { .. } => {}
-            #[cfg(test)]
-            HudEffect::DeliveryFailed { .. } => {}
+            HudEffect::DeliveryFailed { session_id, error } => {
+                tracing::warn!(
+                    code = error.code,
+                    session_id,
+                    "recording HUD delivery failed"
+                );
+            }
             HudEffect::BarMoved { .. } => {}
             #[cfg(test)]
             HudEffect::PermissionDenied => {}
@@ -985,13 +1061,20 @@ impl Runner {
     }
 
     fn sync_effects(&mut self) {
-        if let Some(snapshot) = self.controller.snapshot()
-            && snapshot.phase == HudPhase::Recording
-        {
-            self.effects.sync(snapshot);
+        let Some(snapshot) = self.controller.snapshot() else {
+            self.effects.discard(None);
             return;
+        };
+        match snapshot.phase {
+            HudPhase::Recording => self.effects.sync(snapshot),
+            // Keep effects live while Finish is in flight so final clicks and
+            // strokes are captured until the engine acknowledges the stop.
+            HudPhase::Processing
+                if snapshot
+                    .pending_cmd
+                    .is_some_and(|pending| pending.kind == HudCommandKind::Finish) => {}
+            _ => self.effects.discard(None),
         }
-        self.effects.discard(None);
     }
 
     fn publish(&mut self) {
@@ -1007,7 +1090,7 @@ impl Runner {
             self.dirty = false;
             return;
         };
-        if !snapshot.devices.camera_on {
+        if snapshot.phase == HudPhase::Processing || !snapshot.devices.camera_on {
             frames::clear_all();
         }
         let windows: Arc<[HudWindow]> = Arc::from(self.windows.clone());
@@ -1032,6 +1115,21 @@ impl Runner {
         super::transport::update_session_state(None, None);
         self.registration.clear();
     }
+}
+
+/// Host events must match the current session and generation, except one-shot
+/// presentation loss and setup cancellation, which stay valid when a preview
+/// or Start changed the generation after the overlay emitted them.
+pub(super) fn accepts_host_event(
+    current_session_id: u64,
+    current_generation: u64,
+    event_session_id: u64,
+    event_generation: u64,
+    body: &Body,
+) -> bool {
+    event_session_id == current_session_id
+        && (event_generation == current_generation
+            || matches!(body, Body::Unavailable | Body::CancelSetup))
 }
 
 /// A Start action becomes a recording command only after both the camera
@@ -1079,6 +1177,24 @@ fn same_command(left: &HudCommand, right: &HudCommand) -> bool {
     left.cmd_id == right.cmd_id
         && left.session_id == right.session_id
         && left.generation == right.generation
+}
+
+/// Delivers finalized effects to a waiting [`super::finish_effects`] caller.
+/// If the receiver timed out and disconnected, keep the data for
+/// [`super::take_effects`].
+pub(super) fn complete_effects_reply(
+    reply: SyncSender<Option<EffectsData>>,
+    session_id: u64,
+    data: Option<EffectsData>,
+) {
+    if let Err(error) = reply.try_send(data) {
+        let data = match error {
+            TrySendError::Full(data) | TrySendError::Disconnected(data) => data,
+        };
+        if let Some(data) = data {
+            store_finished_effects(session_id, data);
+        }
+    }
 }
 
 fn local_ack(command: &HudCommand, result: Result<HudAckBody, HudError>) -> HudAck {

@@ -433,6 +433,19 @@ pub fn listen_for_controls() -> Receiver<CaptureControl> {
 pub(crate) use hud::owns_bundle as hud_owns_bundle;
 #[cfg(test)]
 pub(crate) use hud::recording_toggle_control;
+pub(crate) use hud::session_for_bundle;
+
+/// Updates the settled capture outcome when a clip's deferred transcript lands.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn update_clip_transcript(bundle: &Path, words: usize, missing: Option<String>) {
+    let outcomes = LIVE_OUTCOMES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .upgrade();
+    if let Some(outcomes) = outcomes {
+        lock(&outcomes).update_transcript_words(bundle, words, missing);
+    }
+}
 
 /// Toggles independent screen recording from any thread: stops an active
 /// recording clip, or starts one on the display under the pointer. An
