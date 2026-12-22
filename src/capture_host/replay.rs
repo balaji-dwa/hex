@@ -92,7 +92,14 @@ pub(super) struct Controller {
     #[cfg(target_os = "macos")]
     narrating: Option<NarratingReplay>,
     #[cfg(target_os = "macos")]
-    last_exclusions: Option<(super::OwnWindowIds, bool)>,
+    last_exclusions: Option<Exclusions>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Exclusions {
+    window_ids: Vec<u32>,
+    exclude_own_chrome: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -275,11 +282,8 @@ impl Controller {
                 && !crate::app_settings::scrawl_app_running();
             match (self.worker.is_some(), want) {
                 (false, false) => {}
-                (false, true) => match start_worker() {
-                    Ok(handle) => {
-                        let snap = current_exclusions();
-                        self.last_exclusions = Some(snap);
-                        self.worker = Some(handle);
+                (false, true) => match self.start_worker_now() {
+                    Ok(()) => {
                         tracing::info!("Annotate last 15 seconds buffer enabled");
                     }
                     Err(error) => {
@@ -293,15 +297,12 @@ impl Controller {
                 }
                 (true, true) => {
                     let snap = current_exclusions();
-                    if self.last_exclusions != Some(snap) {
-                        self.last_exclusions = Some(snap);
-                        if let Some(worker) = &self.worker {
-                            let window_ids = snap.0.excluded();
-                            let _ = worker.commands.try_send(WorkerCmd::UpdateExclusions {
-                                window_ids,
-                                exclude_own_chrome: !snap.1,
-                            });
-                        }
+                    if let Some(worker) = &self.worker {
+                        let _ = send_exclusions_update(
+                            &worker.commands,
+                            &mut self.last_exclusions,
+                            snap,
+                        );
                     }
                 }
             }
@@ -324,6 +325,15 @@ impl Controller {
             self.cancel_narration(now, audio, outcomes);
             self.stop_worker(Some(deadline));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_worker_now(&mut self) -> Result<(), String> {
+        let snap = current_exclusions();
+        let handle = start_worker(snap.clone())?;
+        self.last_exclusions = Some(snap);
+        self.worker = Some(handle);
+        Ok(())
     }
 
     /// Stops the rolling worker. When `deadline` is `Some` (shutdown), joins
@@ -417,11 +427,10 @@ impl Controller {
             let Some(jobs) = finisher else {
                 return Err(ControlReply::error("busy", "Hex is stopping"));
             };
-            if self.worker.is_none() {
-                match start_worker() {
-                    Ok(handle) => self.worker = Some(handle),
-                    Err(err) => return Err(ControlReply::error("failed", err)),
-                }
+            if self.worker.is_none()
+                && let Err(err) = self.start_worker_now()
+            {
+                return Err(ControlReply::error("failed", err));
             }
             let dir_root = captures_dir
                 .map(Path::to_path_buf)
@@ -515,14 +524,11 @@ impl Controller {
         let Ok(duration_secs) = requested_replay_duration_secs() else {
             return;
         };
-        if self.worker.is_none() {
-            match start_worker() {
-                Ok(handle) => self.worker = Some(handle),
-                Err(err) => {
-                    tracing::warn!(error = %err, "could not start replay worker for shortcut");
-                    return;
-                }
-            }
+        if self.worker.is_none()
+            && let Err(err) = self.start_worker_now()
+        {
+            tracing::warn!(error = %err, "could not start replay worker for shortcut");
+            return;
         }
         let dir_root = captures_dir
             .map(Path::to_path_buf)
@@ -1092,5 +1098,71 @@ mod tests {
         );
         assert!(sc.reset());
         assert!(!sc.reset());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replay_exclusions_keep_private_windows_when_overlays_are_recorded() {
+        let snap = snapshot_exclusions(vec![11, 12], &[0, 13, 11, 14], true);
+        assert!(!snap.exclude_own_chrome);
+        assert_eq!(snap.window_ids, vec![11, 12, 13, 14]);
+        assert_eq!(
+            snap,
+            snapshot_exclusions(vec![14, 12, 11], &[13, 12], true),
+            "order and duplicates do not change the snapshot"
+        );
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    #[test]
+    fn replay_exclusions_track_private_hud_windows() {
+        let hud = super::super::register_hud_window(Some(7421));
+
+        let before = current_exclusions();
+        assert!(
+            before.window_ids.contains(&7421),
+            "a private HUD window stays excluded even when overlays are recorded"
+        );
+
+        hud.set_window(Some(7422));
+        let after = current_exclusions();
+        assert!(!after.window_ids.contains(&7421));
+        assert!(after.window_ids.contains(&7422));
+        assert_ne!(
+            before, after,
+            "a changed HUD window must trigger an exclusion update"
+        );
+        drop(hud);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_full_replay_command_queue_keeps_exclusions_for_the_next_reconcile() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.try_send(WorkerCmd::Stop).unwrap();
+        let initial = Exclusions {
+            window_ids: vec![1],
+            exclude_own_chrome: false,
+        };
+        let next = Exclusions {
+            window_ids: vec![1, 2],
+            exclude_own_chrome: false,
+        };
+        let mut last = Some(initial.clone());
+
+        assert!(!send_exclusions_update(&tx, &mut last, next.clone()));
+        assert_eq!(
+            last,
+            Some(initial),
+            "a dropped update must stay pending for the next reconcile"
+        );
+
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::Stop)));
+        assert!(send_exclusions_update(&tx, &mut last, next.clone()));
+        assert_eq!(last, Some(next.clone()));
+        assert!(
+            !send_exclusions_update(&tx, &mut last, next),
+            "unchanged exclusions are not resent"
+        );
     }
 }

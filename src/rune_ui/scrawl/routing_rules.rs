@@ -318,7 +318,7 @@ pub(crate) fn poll(ui: &mut Ui, clock: f64, visible: bool) -> bool {
         return changed;
     }
     let modal_open = ui.is_modal(Modal::RoutingRules);
-    let annotate_has_apps = ui.pane == Pane::Annotate
+    let annotate_has_apps = ui.pane == Pane::Capture
         && ui.settings.capture.enabled
         && !ui.settings.capture.routing.config().apps.is_empty();
     if modal_open || annotate_has_apps {
@@ -1097,6 +1097,7 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
             segmented(
                 p,
                 "rule-kind-control",
+                tr("Kind"),
                 &kind_labels,
                 routing.kind,
                 |ui, index| {
@@ -1209,6 +1210,7 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
             segmented(
                 p,
                 "rule-to-kind-control",
+                tr("Send to"),
                 &[tr("Specific session"), tr("Project folder")],
                 routing.to_kind,
                 |ui, index| {

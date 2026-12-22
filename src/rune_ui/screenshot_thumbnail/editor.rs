@@ -23,6 +23,7 @@ pub(crate) mod marks;
 mod model;
 mod narration;
 mod notes;
+mod open;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 mod recording;
 mod render;
@@ -49,7 +50,7 @@ use rune::{AppHandle, Phase, Tx, WindowHandle};
 use rune::{Key, KeyEvent};
 
 use self::clip::Clip;
-use self::export::{Export, deliver, load_sessions};
+use self::export::{Export, ExportGuard, deliver, load_sessions};
 use self::marks::{Ink, Mark, Rect, Tool};
 use self::shortcuts::on_key;
 #[cfg(test)]
@@ -58,6 +59,9 @@ use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::surface::CHIP_H;
+#[cfg(target_os = "macos")]
+pub(crate) use clip::open_recording_progressive;
+pub(crate) use clip::update_recording_words;
 pub(crate) use narration::Narration;
 use narration::{GENERATION, OPEN};
 #[cfg(target_os = "macos")]
@@ -70,8 +74,8 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
-const TOOLS_H: f32 = 32.0;
-const OPTIONS_H: f32 = 30.0;
+const TOOLS_H: f32 = crate::rune_ui::controls::METRICS.row_h;
+const OPTIONS_H: f32 = crate::rune_ui::controls::METRICS.row_h_compact;
 /// Leave room for the widest tool set without resizing small shots on each pick.
 const MARKUP_W: f32 = 1088.0;
 const LEGACY_TOOLS: [Tool; 6] = [
@@ -188,6 +192,8 @@ pub(crate) struct Editor {
     /// A recording's export under way: the button pressed and the share
     /// done. Another waits until it's over.
     exporting: Option<(Pressed, f32)>,
+    /// An export is running, including one whose button shows no progress.
+    export_in_flight: bool,
     /// The macOS display ID the editor is currently pinned to.
     display_id: Option<u32>,
     /// The display's size in points.
@@ -268,8 +274,9 @@ pub(crate) struct Layout {
     bar_right: f32,
     crop_pad: f32,
     actions: Rect,
-    history_above: bool,
-    extras_above: bool,
+    show_history: bool,
+    show_narrate: bool,
+    compact_copy: bool,
     options: [f32; 4],
     /// Visible portion of the shot inside the panel.
     image: [f32; 4],
@@ -459,10 +466,24 @@ impl Editor {
         }
     }
 
+    fn finish_close(&mut self) {
+        self.leaving = None;
+        self.give_back();
+        self.shot = None;
+        self.pending_shot = None;
+        self.clip = None;
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        {
+            self.recording = None;
+        }
+        self.on = false;
+        self.finish_export();
+    }
+
     /// Whether an export, save panel, or dictation the window must not cut
     /// short is still running.
     fn busy_closing(&self) -> bool {
-        self.listen != Listen::Idle || self.saving.is_some() || self.exporting.is_some()
+        self.listen != Listen::Idle || self.export_busy()
     }
 
     fn keys(&self) {
@@ -700,7 +721,7 @@ impl Editor {
         self.finish_fields();
         self.send = None;
         tx.animated();
-        if !self.on || self.saving.is_some() || self.exporting.is_some() {
+        if !self.on || self.saving.is_some() || self.export_busy() {
             return;
         }
         if self.picture().is_none() {
@@ -812,6 +833,7 @@ impl Editor {
             self.note(tr("Sending to Slippy…").to_owned(), tx);
         }
         let words = self.words.trim().to_owned();
+        let generation = self.generation;
         let app = self.app.clone();
         let cache = self.images.clone();
         let spawned = std::thread::Builder::new()
@@ -843,17 +865,17 @@ impl Editor {
                     Ok(()) => {
                         let note = match &out {
                             Out::Copy => tr("Copied").to_owned(),
-                            Out::Save(path) => return saved(&app, path, None, false),
+                            Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Slippy => tr("Sent to Slippy").to_owned(),
                             Out::Preview => return,
                         };
-                        app.update(move |s, tx| s.note(note, tx));
+                        app.update(move |s, tx| s.note_if(generation, note, tx));
                     }
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "could not export the edited screenshot");
                         let note = export_failure(&error, &out);
-                        app.update(move |s, tx| s.failed(note, out, tx));
+                        app.update(move |s, tx| s.failed_if(generation, note, out, tx));
                     }
                 }
             });
@@ -872,7 +894,7 @@ impl Editor {
         let Some(clip) = &self.clip else {
             return;
         };
-        if self.exporting.is_some() {
+        if self.export_busy() {
             return;
         }
         let settings = crate::app_settings::screenshot_settings();
@@ -893,6 +915,9 @@ impl Editor {
         tx: &mut Tx,
         deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
     ) {
+        if self.export_busy() {
+            return;
+        }
         let pressed = out.pressed();
         if progress {
             self.exporting = Some((pressed, 0.0));
@@ -902,11 +927,13 @@ impl Editor {
         } else if let Out::Slippy = out {
             self.note(tr("Sending to Slippy…").to_owned(), tx);
         }
+        self.export_in_flight = true;
         let app = self.app.clone();
         let generation = self.generation;
         let spawned = std::thread::Builder::new()
             .name("hex-recording-export".into())
             .spawn(move || {
+                let guard = ExportGuard::new(app.clone(), generation);
                 let mut shown = 0u8;
                 let mut progress = |share: f64| {
                     let percent = (share * 100.0).floor().clamp(0.0, 99.0) as u8;
@@ -927,6 +954,7 @@ impl Editor {
                     }
                 };
                 let result = deliver(&out, &mut progress);
+                guard.done();
                 let Some(app) = app else {
                     return;
                 };
@@ -961,7 +989,7 @@ impl Editor {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start a recording export");
-            self.exporting = None;
+            self.finish_export();
         }
     }
 
@@ -970,7 +998,7 @@ impl Editor {
     /// delivery has finished; Preview never closes, and legacy clips keep
     /// their notes and source-only save close rule.
     fn export_succeeded(&mut self, out: &Out, close_recording: bool, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         match out {
             Out::Save(path) => {
                 if close_recording || self.source() == Some(path.as_path()) {
@@ -990,7 +1018,7 @@ impl Editor {
     }
 
     fn export_failed(&mut self, note: String, out: Out, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         self.failed(note, out, tx);
     }
 
@@ -1127,15 +1155,7 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(at) = s.leaving {
         if now - at >= LEAVE_S {
-            s.leaving = None;
-            s.give_back();
-            s.shot = None;
-            s.pending_shot = None;
-            s.clip = None;
-            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-            {
-                s.recording = None;
-            }
+            s.finish_close();
             if let Some(window) = &s.window {
                 window.close();
             }
@@ -1260,18 +1280,17 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     #[cfg(not(target_os = "macos"))]
     let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
     let spec = spec
-        .titlebar(Titlebar::new(48.0).controls(true).own_frame(true))
+        .titlebar(Titlebar::new(TOOLS_H).controls(true).own_frame(true))
         .chrome(Chrome {
             full_size_content: true,
-            traffic_lights: Some((14.0, 17.0)),
+            traffic_lights: Some((14.0, 15.0)),
             drag_regions: true,
         })
         .modifier_keys()
         .release_gpu_when_closed()
         .on_close_request(|s, tx| {
             if !s.on {
-                s.leaving = None;
-                s.give_back();
+                s.finish_close();
                 return CloseResponse::Close;
             }
             if !s.busy_closing() {
@@ -1279,7 +1298,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             }
             CloseResponse::Defer
         })
-        .on_open_failed(|s, _, _| s.give_back())
+        .on_open_failed(|s, _, _| s.finish_close())
         .on_window(|window| {
             #[cfg(target_os = "macos")]
             {
@@ -1334,258 +1353,10 @@ pub(crate) struct CardPreview {
     pub(crate) screen: [f32; 2],
 }
 
-/// Opens the Screenshots recording `movie`, with the `words` said over it,
-/// to trim, in place of anything open. Safe from any thread; reads its
-/// frames on its own.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_recording(movie: PathBuf, words: Vec<clip::Word>) {
-    open_movie(movie, words, None);
-}
-
-/// Open a temporary recording. The decoder, panel and each pending export
-/// retain the file independently of the originating capture or card.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_recording_leased(
-    path: PathBuf,
-    words: Vec<clip::Word>,
-    guard: Arc<dyn Send + Sync>,
-) {
-    open_movie(path, words, Some(guard));
-}
-
-fn open_movie(movie: PathBuf, words: Vec<clip::Word>, guard: Option<Arc<dyn Send + Sync>>) {
-    let Some(editor) = EDITOR.get().cloned() else {
-        return;
-    };
-    let app = editor.app;
-    let images = editor.images;
-    let spawned = std::thread::Builder::new()
-        .name("hex-recording-editor".into())
-        .spawn(move || {
-            let Ok(clip) = Clip::decode_with_guard(guard, || {
-                clip::load_with_cache(movie, words, Some(images.as_ref()))
-            }) else {
-                tracing::warn!("could not open the recording");
-                return;
-            };
-            let screen = export::screen_under_pointer();
-            app.update(move |s, tx| {
-                // Dictation stays dictation: nothing talks over a recording.
-                *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                s.load_clip(clip, screen);
-                s.attach_player();
-                s.show_window();
-                tx.animated();
-                tx.wake_after(Duration::ZERO);
-            });
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not open the recording editor");
-    }
-}
-
-/// Opens a recording card immediately using its in-memory first frame so the
-/// zoom flight starts with zero probe/filmstrip wait, then upgrades the
-/// filmstrip and high-res poster in place once `clip::load_with_cache` finishes.
-pub(crate) fn open_recording_from_card(
-    movie: PathBuf,
-    duration_ms: u64,
-    words: Vec<clip::Word>,
-    preview: CardPreview,
-    from: From,
-    guard: Option<Arc<dyn Send + Sync>>,
-) {
-    let Some(editor) = EDITOR.get().cloned() else {
-        zoom::unopened(Some(from));
-        return;
-    };
-    if editor.window.is_closed() {
-        zoom::unopened(Some(from));
-        return;
-    }
-    let app = editor.app;
-    let images = editor.images;
-    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-    let preview_shot = Shot {
-        image: preview.image.clone(),
-        rgba: Arc::new(Vec::new()),
-        size: preview.size,
-        scale: preview.scale,
-    };
-    let mut initial_clip = Clip::new(
-        movie.clone(),
-        duration_ms.max(1),
-        vec![(
-            0,
-            Shot {
-                image: preview.image,
-                rgba: Arc::new(Vec::new()),
-                size: preview.size,
-                scale: preview.scale,
-            },
-        )],
-        words.clone(),
-    );
-    initial_clip.guard = guard.clone();
-    initial_clip.poster = Some(preview_shot);
-    initial_clip.pixels = preview.size;
-    app.update(move |s, tx| {
-        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        s.load_clip(initial_clip, preview.screen);
-        s.display_id = preview.display_id;
-        s.generation = generation;
-        s.zoom = Some(zoom::Zoom::new(from));
-        s.attach_player();
-        s.show_window();
-        tx.animated();
-        tx.wake_after(Duration::ZERO);
-    });
-    let bg_app = app.clone();
-    let spawned = std::thread::Builder::new()
-        .name("hex-recording-editor".into())
-        .spawn(move || {
-            let Ok(loaded) = Clip::decode_with_guard(guard, || {
-                clip::load_with_cache(movie, words, Some(images.as_ref()))
-            }) else {
-                tracing::warn!("could not load recording filmstrip");
-                return;
-            };
-            bg_app.update(move |s, tx| {
-                if !s.on || s.generation != generation {
-                    return;
-                }
-                if let Some(existing) = &mut s.clip {
-                    existing.upgrade(loaded);
-                    tx.wake_after(Duration::ZERO);
-                }
-            });
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not spawn recording filmstrip loader");
-    }
-}
-
-/// Opens the shot at `path` in the editor with `words` already said over
-/// it, in place of anything open. Safe from any thread; reads the file on
-/// its own.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_with(path: PathBuf, words: String) {
-    let images = EDITOR.get().map(|editor| editor.images.clone());
-    let spawned = std::thread::Builder::new()
-        .name("hex-screenshot-editor".into())
-        .spawn(move || {
-            let decoded = std::fs::read(&path)
-                .map_err(anyhow::Error::from)
-                .and_then(|bytes| export::decode_bytes_with_cache(&bytes, images.as_deref()))
-                .and_then(|shot| present_still(shot, Some(path), words));
-            if decoded.is_err() {
-                tracing::warn!("could not open the screenshot");
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not open the screenshot editor");
-    }
-}
-
-/// Opens a screenshot card immediately using its in-memory preview image so
-/// the zoom flight starts on the next frame with zero PNG decode wait, then
-/// swaps in the full-resolution decoded PNG in place.
-pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
-    let Some(editor) = EDITOR.get().cloned() else {
-        zoom::unopened(Some(from));
-        return;
-    };
-    if editor.window.is_closed() {
-        zoom::unopened(Some(from));
-        return;
-    }
-    let app = editor.app;
-    let images = editor.images;
-    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-    let preview_shot = Shot {
-        image: preview.image,
-        rgba: Arc::new(Vec::new()),
-        size: preview.size,
-        scale: preview.scale,
-    };
-    let file_for_ui = path.clone();
-    app.update(move |s, tx| {
-        s.load(preview_shot, preview.screen);
-        s.display_id = preview.display_id;
-        s.zoom = Some(zoom::Zoom::new(from));
-        s.file = Some(file_for_ui.clone());
-        s.words.clear();
-        s.listen = Listen::Idle;
-        s.waiting = None;
-        s.generation = generation;
-        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, file_for_ui));
-        s.show_window();
-        tx.animated();
-        tx.wake_after(Duration::ZERO);
-    });
-    let bg_app = app.clone();
-    let spawned = std::thread::Builder::new()
-        .name("hex-screenshot-editor".into())
-        .spawn(move || {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    tracing::warn!(%error, path = %path.display(), "could not read full screenshot");
-                    return;
-                }
-            };
-            let shot = match export::decode_bytes_with_cache(&bytes, Some(images.as_ref())) {
-                Ok(shot) => shot,
-                Err(error) => {
-                    tracing::warn!(%error, path = %path.display(), "could not decode full screenshot");
-                    return;
-                }
-            };
-            bg_app.update(move |s, tx| {
-                if !s.on || s.generation != generation {
-                    return;
-                }
-                s.stage_shot(shot);
-                tx.wake_after(Duration::ZERO);
-            });
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not spawn full screenshot decoder");
-    }
-}
-
-/// Open a finalized PNG or JPEG from delivery or private history. Call on a
-/// worker: decode finishes before return, so the caller can release its lease.
-/// No card, file path, or dictation target is required.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_markup(bytes: &[u8]) -> anyhow::Result<()> {
-    let images = EDITOR.get().map(|editor| editor.images.clone());
-    present_still(
-        export::decode_bytes_with_cache(bytes, images.as_deref())?,
-        None,
-        String::new(),
-    )
-}
-
-fn present_still(shot: Shot, file: Option<PathBuf>, words: String) -> anyhow::Result<()> {
-    let editor = EDITOR
-        .get()
-        .ok_or_else(|| anyhow::anyhow!("screenshot editor unavailable"))?;
-    let app = editor.app.clone();
-    let screen = export::screen_under_pointer();
-    app.update(move |s, tx| {
-        s.load(shot, screen);
-        s.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        s.file = file;
-        s.words = words;
-        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) =
-            s.file.clone().map(|path| (s.generation, path));
-        s.show_window();
-        tx.animated();
-        tx.wake_after(Duration::ZERO);
-    });
-    Ok(())
-}
+use open::open_movie;
+pub(crate) use open::{
+    open_from_card, open_markup, open_recording, open_recording_from_card, open_with,
+};
 
 #[cfg(test)]
 mod image_layer_tests;
@@ -1663,11 +1434,12 @@ mod integration_tests {
             assert_eq!(l.bar_right, rows.right);
             assert_eq!(l.options, rows.options);
             assert_eq!(l.actions, rows.actions);
-            assert_eq!(l.history_above, rows.history_above);
-            assert_eq!(l.extras_above, rows.extras_above);
+            assert_eq!(l.show_history, rows.show_history);
+            assert_eq!(l.show_narrate, rows.show_narrate);
+            assert_eq!(l.compact_copy, rows.compact_copy);
             assert_eq!(l.options[2], options_w);
             assert_eq!(l.options[3], OPTIONS_H);
-            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
+            assert_eq!(l.image[1], l.bar_h + GAP);
             assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
         }
@@ -1686,7 +1458,7 @@ mod integration_tests {
                 "image stays centered for {tool:?}"
             );
             assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
-            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.actions[1], 0.0);
             assert_eq!(l.options[2], toolbar::options_width(&s));
             if tool == Tool::Crop {
                 assert!(l.crop_pad > 0.0, "crop reserves room for its handles");
@@ -1696,7 +1468,7 @@ mod integration_tests {
             }
             if l.options[2] == 0.0 {
                 assert_eq!(l.options[3], 0.0);
-                assert_eq!(l.actions[0], PAD + topbar::TOOLS_W);
+                assert_eq!(l.actions[0], l.options[0]);
             } else {
                 assert_eq!(l.actions[0], l.options[0] + l.options[2]);
             }
@@ -1704,22 +1476,18 @@ mod integration_tests {
     }
 
     #[test]
-    fn highlight_wraps_actions_before_options_and_shares_the_last_row_at_minimum_width() {
+    fn highlight_stays_single_row_and_overflows_actions_at_minimum_width() {
         for width in [MIN_W, 680.0] {
             let mut s = Editor::still(shot([120, 80], 1.0), [width, 640.0]);
             s.pick(Tool::Highlight);
             let l = s.layout();
-            assert_eq!(l.bar_h, 2.0 * TOOLS_H);
+            assert_eq!(l.bar_h, TOOLS_H, "strictly one row at {width}");
+            assert_eq!(l.actions[1], 0.0);
+            assert_eq!(l.options[1], (TOOLS_H - OPTIONS_H) * 0.5);
+            assert!(l.options[0] > l.bar_left + topbar::TOOLS_W);
             assert_eq!(l.options[2], toolbar::options_width(&s));
-            assert_eq!(l.actions[1], PAD + TOOLS_H);
-            if width == MIN_W {
-                assert_eq!(l.options[0], PAD);
-                assert_eq!(l.options[1] + OPTIONS_H * 0.5, l.actions[1] + TOOLS_H * 0.5);
-                assert_eq!(l.actions[0], PAD + l.options[2]);
-            } else {
-                assert!(l.options[0] > PAD + topbar::TOOLS_W);
-                assert!(l.options[1] + OPTIONS_H <= l.actions[1]);
-            }
+            assert_eq!(l.actions[0], l.options[0] + l.options[2]);
+            assert!(l.compact_copy && !l.show_history, "narrow right-side tier");
         }
     }
 

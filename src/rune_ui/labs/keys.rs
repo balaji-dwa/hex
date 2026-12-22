@@ -138,7 +138,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::VocabularySpellings => "lab-vocabulary-spellings",
         Feature::SoundAlikeVocabulary => "lab-sound-alike-vocabulary",
         Feature::OnlyMyLanguages => "lab-only-my-languages",
-        Feature::NewSettingsWindow => "lab-new-settings-window",
         Feature::ToggleStopImmediately => "lab-toggle-stop-immediately",
         Feature::MeetingExcludeDictation => "lab-meeting-exclude-dictation",
         Feature::MeetingPause => "lab-meeting-pause",
@@ -147,5 +146,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::WindowsProxySignIn => "lab-windows-proxy-sign-in",
         Feature::LocalOcr => "lab-local-ocr",
         Feature::KeyboardShortcuts => "lab-keyboard-shortcuts",
+        Feature::RefinedNavigation => "lab-refined-navigation",
     }
 }

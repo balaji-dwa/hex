@@ -14,6 +14,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use crate::transcription::models::{
     AUTO_LANGUAGE, ModelDefinition, ModelRuntime, TranscriptionSelection,
 };
+use crate::transcription::noisy_speech::Hearing;
 use crate::transcription::stream_tuning::{StreamCache, StreamMenus, StreamTuning};
 use crate::transcription::transcript::{Heard, TimestampLevel};
 
@@ -673,8 +674,8 @@ mod chunks;
 #[cfg(test)]
 use chunks::*;
 pub(crate) use chunks::{
-    chunk_may_hold_speech, chunk_ranges, quiet_cut, quiet_cut_within, sample_offset_ms,
-    timestamp_level,
+    chunk_hearing, chunk_may_hold_speech, chunk_ranges, quiet_cut, quiet_cut_within,
+    sample_offset_ms, timestamp_level,
 };
 
 pub(crate) use chunks::output_truncated;

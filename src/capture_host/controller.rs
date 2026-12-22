@@ -127,7 +127,7 @@ impl CaptureHost {
             let route_jobs = route_jobs.clone();
             thread::Builder::new()
                 .name("capture-finish".into())
-                .spawn(move || finish_captures(queued, &outcomes, &route_jobs))?
+                .spawn(move || delivery::finish_captures(queued, outcomes, &route_jobs))?
         };
         Ok(Self {
             engine,

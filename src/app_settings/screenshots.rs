@@ -20,8 +20,8 @@ pub(super) const SCREEN_RECORDING_LAB_MIGRATION: &str = "screen-recording-lab";
 #[cfg(test)]
 pub use workflow::SCREENSHOT_HISTORY_DAYS;
 pub use workflow::{
-    DEFAULT_SCREENSHOT_HISTORY_DAYS, ScreenshotCorner, ScreenshotDestination, ScreenshotToolbar,
-    screen_recording_on, screenshot_area_hotkey, screenshot_history_hotkey,
+    DEFAULT_SCREENSHOT_HISTORY_DAYS, ScreenshotCorner, ScreenshotDestination, ScreenshotStackOrder,
+    ScreenshotToolbar, screen_recording_on, screenshot_area_hotkey, screenshot_history_hotkey,
     screenshot_screen_hotkey, screenshot_window_hotkey,
 };
 use workflow::{apply_workflow_screenshots, deserialize_history_days};
@@ -136,14 +136,26 @@ pub struct ScreenshotSettings {
     pub toolbar_position: ScreenshotToolbar,
     /// Which corner the quick-access stack rests in (bottom left by default).
     pub stack_corner: ScreenshotCorner,
+    /// Which end of the quick-access stack the newest capture rests at
+    /// (newest near the corner by default).
+    #[serde(default)]
+    pub stack_order: ScreenshotStackOrder,
     /// Saves a still screenshot as a file in `folder`.
     pub save_file: bool,
     /// Copies a still screenshot to the clipboard when captured.
     pub copy_file: bool,
     /// Shows quick-access cards for still screenshots.
     pub quick_access: bool,
+    /// A quick-access card left alone closes by itself after 30 seconds (on
+    /// by default; macOS dev builds; stable builds read Labs › Auto-close
+    /// screenshot cards instead).
+    pub auto_close: bool,
     /// Asks before moving a quick-access card's file to Trash (off by default).
     pub confirm_delete: bool,
+    /// Shows the one-time notice when a saved quick-access card is first
+    /// dismissed (off until it has been shown).
+    #[serde(default)]
+    pub dismiss_hint_shown: bool,
     /// Where a still screenshot opens automatically (none by default).
     pub destination: ScreenshotDestination,
     /// A recording keeps one pixel a point, so a Retina display records at
@@ -266,10 +278,13 @@ impl ScreenshotSettings {
             hide_desktop_icons: false,
             toolbar_position: ScreenshotToolbar::Top,
             stack_corner: ScreenshotCorner::BottomLeft,
+            stack_order: ScreenshotStackOrder::NewestFirst,
             save_file: true,
             copy_file: true,
             quick_access: true,
+            auto_close: true,
             confirm_delete: false,
+            dismiss_hint_shown: false,
             destination: ScreenshotDestination::None,
             scale_to_1x: false,
             max_resolution: MaxResolution::Original,
@@ -720,9 +735,14 @@ impl AppSettings {
     /// cleared where that chord would start an Annotate capture instead of a
     /// recording: always on macOS, whose Annotate shortcuts aren't filtered at
     /// runtime the way the record one is, and on Windows and Linux while
-    /// Annotate is on. Runs after every repair that can reset
-    /// `capture.hotkey`, since a reset puts Annotate back on its default and
-    /// the record shortcut may be saved there, and when Labs › Screen
+    /// Annotate is on. On macOS with Labs › Screenshots on it is also cleared
+    /// when it shares the capture toolbar or an active developer-build
+    /// direct-screenshot shortcut, which would otherwise leave both shortcuts
+    /// dead while Screen recording is on. The text shortcut never reserves a
+    /// key against another shortcut, so a saved record shortcut keeps its
+    /// chord and the text shortcut waits. Runs after every repair that can
+    /// reset `capture.hotkey`, since a reset puts Annotate back on its default
+    /// and the record shortcut may be saved there, and when Labs › Screen
     /// recording turns on while Annotate is on. With Annotate off on Windows
     /// and Linux, recording keeps its configured shortcut.
     #[cfg(hex_capture)]
@@ -740,10 +760,25 @@ impl AppSettings {
                         .replay_hotkey
                         .as_ref()
                         .is_some_and(|replay| record.overlaps(replay));
-                capture || replay
+                let screenshot = cfg!(target_os = "macos")
+                    && self.labs.screenshots
+                    && (record.overlaps(&self.screenshots.hotkey)
+                        || (crate::dev_build::is_dev_build()
+                            && [
+                                &self.screenshots.area_hotkey,
+                                &self.screenshots.window_hotkey,
+                                &self.screenshots.screen_hotkey,
+                                &self.screenshots.history_hotkey,
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|shortcut| record.overlaps(shortcut))));
+                capture || replay || screenshot
             });
         if shared {
-            tracing::warn!("cleared a record shortcut that shares Annotate's capture shortcut");
+            tracing::warn!(
+                "cleared a record shortcut that shares Annotate's capture or Screenshots' shortcut"
+            );
             self.screenshots.record_hotkey = None;
         }
     }
@@ -962,6 +997,16 @@ pub fn screenshot_text_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// The formatted text (OCR) shortcut label for notices, while the shortcut
+/// takes effect.
+pub fn screenshot_text_hotkey_label() -> Option<String> {
+    SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 pub(super) fn apply_screenshots(settings: &AppSettings) {
     let record_hotkey = RecordHotkey::for_settings(settings);
     *SCREENSHOT_ANNOTATE_HOTKEY
@@ -975,12 +1020,18 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
         .get_or_init(Default::default)
         .write()
         .unwrap_or_else(|error| error.into_inner()) = record_hotkey;
+    let text_hotkey = settings.active_screenshot_text_hotkey();
     *SCREENSHOT_TEXT_HOTKEY
         .get_or_init(Default::default)
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = settings
-        .active_screenshot_text_hotkey()
-        .map(HotkeyBinding::runtime);
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey.map(HotkeyBinding::runtime);
+    let separator = if cfg!(target_os = "macos") { "" } else { "+" };
+    *SCREENSHOT_TEXT_HOTKEY_LABEL
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = text_hotkey
+        .map(|binding| binding.keycaps().join(separator))
+        .filter(|label| !label.is_empty());
     apply_workflow_screenshots(settings);
     *SCREENSHOT_SETTINGS
         .get_or_init(Default::default)
@@ -1009,6 +1060,7 @@ static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<RecordHotkey>> = OnceLock::new();
 static SCREENSHOT_TEXT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_TEXT_HOTKEY_LABEL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
@@ -1652,6 +1704,7 @@ mod tests {
         assert!(!legacy.confirm_delete);
         assert_eq!(legacy.history_days, 7);
         assert!(legacy.save_file && legacy.copy_file && legacy.quick_access);
+        assert!(legacy.auto_close, "cards auto-close unless turned off");
         assert!(legacy.record_save_file && legacy.record_quick_access);
         assert!(!legacy.record_copy_file && !legacy.record_open_editor);
         assert!(legacy.area_hotkey.is_none());
@@ -1726,6 +1779,57 @@ mod tests {
         }
         assert_eq!(settings.active_screenshot_area_hotkey(), Some(&area));
         assert_eq!(settings.active_screenshot_screen_hotkey(), Some(&screen));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn enabling_screen_recording_clears_a_record_shortcut_shared_with_screenshots() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        let record = settings.screenshots.record_hotkey.clone().unwrap();
+        settings.screenshots.hotkey = record.clone();
+        assert_eq!(settings.active_screenshot_hotkey(), Some(&record));
+        crate::labs::Feature::ScreenRecording.set(&mut settings, true);
+        assert_eq!(settings.screenshots.record_hotkey, None);
+        assert_eq!(settings.active_screenshot_hotkey(), Some(&record));
+        assert!(settings.active_screenshot_record_hotkey().is_none());
+
+        // A developer-build direct screenshot shortcut wins the same chord.
+        if crate::dev_build::is_dev_build() {
+            let area = settings.screenshots.area_hotkey.clone().unwrap();
+            let mut direct = AppSettings::default();
+            direct.labs.screenshots = true;
+            direct.screenshots.record_hotkey = Some(area.clone());
+            crate::labs::Feature::ScreenRecording.set(&mut direct, true);
+            assert_eq!(direct.screenshots.record_hotkey, None);
+            assert_eq!(direct.active_screenshot_area_hotkey(), Some(&area));
+        }
+
+        // The text shortcut never holds a key against a saved record shortcut.
+        let text = settings.screenshots.text_hotkey.clone().unwrap();
+        let mut with_text = AppSettings::default();
+        with_text.labs.screenshots = true;
+        with_text.screenshots.record_hotkey = Some(text.clone());
+        crate::labs::Feature::ScreenRecording.set(&mut with_text, true);
+        assert_eq!(with_text.screenshots.record_hotkey, Some(text));
+
+        // A recording shortcut on its own chord stays saved.
+        let mut other = AppSettings::default();
+        other.labs.screenshots = true;
+        let unique = HotkeyBinding {
+            modifiers: HotkeyModifiers {
+                command: Some(ModifierSide::Either),
+                shift: Some(ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key: Some(HotkeyKey {
+                code: 25,
+                label: "9".into(),
+            }),
+        };
+        other.screenshots.record_hotkey = Some(unique.clone());
+        crate::labs::Feature::ScreenRecording.set(&mut other, true);
+        assert_eq!(other.screenshots.record_hotkey, Some(unique));
     }
 
     #[test]
@@ -2076,5 +2180,65 @@ mod tests {
                 .iter()
                 .any(|id| id == SCREEN_RECORDING_LAB_MIGRATION)
         );
+    }
+
+    #[test]
+    fn stack_order_defaults_newest_near_corner_and_labels_name_where_newest_sits() {
+        let defaults = ScreenshotSettings::default();
+        assert_eq!(defaults.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!defaults.dismiss_hint_shown);
+        assert_eq!(
+            ScreenshotStackOrder::ALL,
+            [
+                ScreenshotStackOrder::NewestFirst,
+                ScreenshotStackOrder::OldestFirst,
+            ]
+        );
+        assert_eq!(
+            ScreenshotStackOrder::ALL.map(ScreenshotStackOrder::id),
+            ["newest_first", "oldest_first"]
+        );
+        assert_eq!(
+            ScreenshotStackOrder::ALL.map(|order| serde_json::to_value(order).unwrap()),
+            ["newest_first", "oldest_first"]
+        );
+        for corner in [
+            ScreenshotCorner::BottomLeft,
+            ScreenshotCorner::BottomRight,
+            ScreenshotCorner::TopLeft,
+            ScreenshotCorner::TopRight,
+        ] {
+            let top = matches!(
+                corner,
+                ScreenshotCorner::TopLeft | ScreenshotCorner::TopRight
+            );
+            assert_eq!(
+                ScreenshotStackOrder::NewestFirst.label_for_corner(corner),
+                if top {
+                    "Newest at top"
+                } else {
+                    "Newest at bottom"
+                }
+            );
+            assert_eq!(
+                ScreenshotStackOrder::OldestFirst.label_for_corner(corner),
+                if top {
+                    "Newest at bottom"
+                } else {
+                    "Newest at top"
+                }
+            );
+        }
+        let saved: ScreenshotSettings =
+            serde_json::from_str(r#"{"stack_order":"oldest_first","dismiss_hint_shown":true}"#)
+                .unwrap();
+        assert_eq!(saved.stack_order, ScreenshotStackOrder::OldestFirst);
+        assert!(saved.dismiss_hint_shown);
+        let legacy: ScreenshotSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!legacy.dismiss_hint_shown);
+        let stable = effective_screenshot_settings(saved, false);
+        assert_eq!(stable.stack_order, ScreenshotStackOrder::NewestFirst);
+        assert!(!stable.dismiss_hint_shown);
     }
 }

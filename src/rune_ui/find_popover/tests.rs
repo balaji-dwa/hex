@@ -33,7 +33,7 @@ fn show(rt: &mut Runtime<Ui>, pane: Pane) {
         match pane {
             Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
             #[cfg(hex_capture)]
-            Pane::Annotate => scrawl::select_view(ui, scrawl::View::Settings, tx),
+            Pane::Capture => capture::select_view(ui, scrawl::View::Settings, tx),
             _ => {}
         }
     });
@@ -214,7 +214,7 @@ fn capture_shortcuts_focus_their_own_recorders_without_editing() {
             "region hotkey",
         ),
     ] {
-        let link = Link::Setting(Pane::Screenshots, key);
+        let link = Link::Setting(Pane::Capture, key);
         assert_eq!(top(&all, title), Some(link));
         let entry = all.iter().find(|entry| entry.link == link).unwrap();
         assert_eq!(entry.section, Some(tr("Shortcuts")));
@@ -338,7 +338,7 @@ fn find_restores_focus_and_respects_local_search() {
     send(&mut rt, Key::Tab);
     let initial = focus(&rt);
     assert!(initial.is_some());
-    send(&mut rt, Key::Command('f'));
+    send(&mut rt, Key::Command('k'));
     assert!(rt.state.find.open);
     send(&mut rt, Key::Escape);
     assert_eq!(focus(&rt), initial);

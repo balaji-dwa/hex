@@ -3,6 +3,8 @@
 //! so the layout's own springs stay out of the way.
 
 mod actions;
+pub(super) mod drag;
+mod glyphs;
 mod menu;
 mod metadata;
 mod picture;
@@ -10,6 +12,7 @@ mod picture;
 use rune::{Anim, Cursor, Cx, El, Spring, SpringPair, Transition, Tx, el};
 
 use super::flight::{lifted, mix};
+use super::swipe::HIDE_ACTIONS_EPS;
 use super::{CardKey, Cards, Entry, FADE, LEAVE, Lent, RADIUS, REDUCED, TRAVEL_SCALE};
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, Paint};
@@ -31,8 +34,12 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
                 tx.wake_after(std::time::Duration::ZERO);
             }
         })
+        .on_wheel(|s: &mut Cards, ev, _| s.wheel_root(ev))
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     for card in &s.cards {
+        if s.swipe_active(card.id) && card.lent != Lent::Away {
+            root = root.child(swipe_guard(card.id, card.flight.rect()));
+        }
         root = root.child(entry(p, card, s, reduced, reduced_transparency));
     }
     // Above everything, over exactly what was shot.
@@ -52,23 +59,33 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
 fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency: bool) -> El {
     let k = p.k;
     let id = card.id;
+    let swiping = s.swipe_active(id);
+    let swipe_offset = s.swipe_offset(id);
     let settled = card.flight.resting() && card.lent == Lent::No;
     let active = settled
+        && !swiping
+        && swipe_offset.abs() <= HIDE_ACTIONS_EPS
         && (s.hovered == Some(id) || s.focused == Some(id) || s.menu == Some(id))
         && s.file_drag.is_none()
         && s.deletion.is_none();
     card.drawn.set(true);
     let rect = card.flight.rect();
     let [x, y, w, h] = rect;
+    let shifted = [x + swipe_offset, y, w, h];
     let lift = card.flight.lift();
     let away = card.lent == Lent::Away;
+    let opacity = if away {
+        0.0
+    } else {
+        s.swipe_opacity(swipe_offset, w)
+    };
     let mut shell = el()
         .key(format!("card-{id}"))
-        .absolute(x, y)
+        .absolute(shifted[0], shifted[1])
         .size(w, h)
         .radius(mix(0.0, RADIUS, lift))
         .fill(k.c.bg_base)
-        .opacity(if away { 0.0 } else { 1.0 })
+        .opacity(opacity)
         .opacity_motion(if reduced {
             Anim::from(REDUCED)
         } else {
@@ -96,24 +113,61 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
     let shell = picture::paint(shell, p, card, w, h, lift, active, reduced_transparency)
         .child(edge.opacity(lift))
         .motion(Spring::NONE)
-        .transition(travel(rect, reduced, s));
+        .transition(travel(shifted, reduced, s));
     if away {
         return shell.a11y_hidden();
     }
     let shell = if let Some(recording) = &card.shot.recording {
         let tw = card.flight.target()[2].max(1.0);
         let arrived = (2.0 - w / tw).clamp(0.0, 1.0);
+        let opacity = if active { 0.0 } else { arrived };
+        let motion = if reduced || !settled {
+            Anim::INSTANT
+        } else {
+            Anim::from(FADE)
+        };
         shell.child(
-            metadata::badge(p, recording, w)
-                .opacity(arrived)
+            metadata::badge(p, recording, w, h, id)
+                .opacity(opacity)
+                .opacity_motion(motion)
                 .a11y_hidden(),
         )
     } else {
         shell
     };
-    // A new capture can move the source card while its OS drag is live.
-    let shell = shell.on_drag_end(move |s: &mut Cards, _, tx| s.drag_ended(id, tx));
+    // Rune tells only the element a drag began on that it ended, so a
+    // button's drag keeps the buttons mounted, unseen, until then.
+    let dragged = s.file_drag == Some(id) && s.action_drag;
+    let shell = if active || dragged {
+        let actions = actions::view(
+            p,
+            card,
+            w,
+            h,
+            s.confirm_delete,
+            reduced_transparency,
+            &s.save_folder,
+        )
+        .opacity(if dragged { 0.0 } else { 1.0 })
+        .opacity_motion(Anim::INSTANT);
+        shell.child(if dragged {
+            actions.inert().a11y_hidden()
+        } else {
+            actions
+        })
+    } else {
+        shell
+    };
     if !settled {
+        // A new capture can move the source card while its OS drag or swipe is live.
+        let shell = drag::ended(shell, id);
+        let shell = if swiping {
+            shell
+                .hit()
+                .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
+        } else {
+            shell
+        };
         return shell.a11y_hidden();
     }
     let a11y_name = match &card.shot.recording {
@@ -155,18 +209,8 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
             s.menu = Some(id);
             menu::full(id, recording, s.confirm_delete, press, tx)
         })
-        .drag_out(move |s: &Cards| {
-            if s.deletion.is_some() {
-                return None;
-            }
-            s.get(id).filter(|card| card.lent == Lent::No).map(|card| {
-                rune::DragItem::new()
-                    .file(card.shot.path.clone())
-                    .within_app()
-            })
-        })
-        .on_drag_start(move |s: &mut Cards, tx| s.drag_began(id, tx))
         .hit()
+        .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
         .on_hover_change(move |s: &mut Cards, on, tx| {
             if on {
                 s.hover(Some(id));
@@ -176,17 +220,26 @@ fn entry(p: Paint, card: &Entry, s: &Cards, reduced: bool, reduced_transparency:
             tx.animated();
             tx.wake_after(std::time::Duration::ZERO);
         });
-    let shell = if active {
-        shell.child(actions::view(p, card, w, h, s.confirm_delete))
-    } else {
-        shell
-    };
+    let shell = drag::source(shell, p, id, false, reduced_transparency);
     if let Some((text, _)) = &card.note
         && (!active || text != super::files::copied_note(recording))
     {
-        return shell.child(note(p, text, w, h, active));
+        return shell.child(note(p, text, w, h, active, recording));
     }
     shell
+}
+
+/// Transparent sibling emitted behind a card while a swipe is actively held so
+/// macOS keeps `ignoresMouseEvents == false` over the resting slot even after
+/// the card slides out from under the stationary pointer.
+fn swipe_guard(id: u64, [x, y, w, h]: [f32; 4]) -> El {
+    el().key(format!("card-{id}-swipe-guard"))
+        .absolute(x, y)
+        .size(w, h)
+        .hit()
+        .on_wheel(move |s: &mut Cards, ev, tx| s.wheel(id, ev, tx))
+        .transition(Transition::none())
+        .a11y_hidden()
 }
 
 /// How a card comes and goes. It comes as its flight brings it, so it
@@ -219,13 +272,16 @@ fn delete_label(confirm_delete: bool) -> &'static str {
     }
 }
 
-/// Leave the upper-right badge in place. With actions visible, feedback
-/// fits below the badge and above Copy; otherwise it sits at the bottom.
-fn note(p: Paint, text: &str, w: f32, h: f32, active: bool) -> El {
+/// Short status feedback pill. While actions are visible it sits in the
+/// upper band; at rest it sits at the bottom on screenshots, or at the top
+/// on recordings so it clears the bottom-center facts badge.
+fn note(p: Paint, text: &str, w: f32, h: f32, active: bool, recording: bool) -> El {
     let k = p.k;
     let height = CAPSULE.row_h - 2. * CAPSULE.chip_inset;
     let y = if active {
         CAPSULE.header_h
+    } else if recording {
+        CAPSULE.icon_gap
     } else {
         h - height - CAPSULE.icon_gap
     };

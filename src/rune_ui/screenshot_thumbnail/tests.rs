@@ -356,10 +356,11 @@ fn auto_close_closes_only_a_card_left_alone() {
     assert_eq!(cards.cards[0].id, newest);
     // Its countdown starts once the pointer leaves it.
     cards.hover(None);
-    step(&mut cards, 10.0, &mut tx, true);
-    step(&mut cards, 10.0 + AUTO_CLOSE_S - 0.1, &mut tx, true);
+    let left = 2.0 * AUTO_CLOSE_S;
+    step(&mut cards, left, &mut tx, true);
+    step(&mut cards, left + AUTO_CLOSE_S - 0.1, &mut tx, true);
     assert_eq!(cards.cards.len(), 1);
-    step(&mut cards, 10.0 + AUTO_CLOSE_S, &mut tx, true);
+    step(&mut cards, left + AUTO_CLOSE_S, &mut tx, true);
     assert!(cards.cards.is_empty());
     // Both close as ✕ closes them, for Restore Last Capture.
     assert_eq!(cards.closed.len(), 2);
@@ -468,6 +469,22 @@ fn snappier_thumbnail_and_flight_timings_stay_critically_damped() {
         REDUCED,
         crate::rune_ui::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE)
     );
+}
+
+#[test]
+#[cfg(not(target_os = "windows"))]
+fn opening_a_recording_uses_the_default_player() {
+    let path = std::path::Path::new("/tmp/clip.mov");
+    let cmd = files::open_in_player_command(path);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    #[cfg(target_os = "macos")]
+    assert_eq!(cmd.get_program(), "/usr/bin/open");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(cmd.get_program(), "xdg-open");
+    assert_eq!(args, vec!["/tmp/clip.mov".to_owned()]);
 }
 
 #[test]
@@ -598,7 +615,7 @@ fn only_the_dragged_file_is_protected_from_auto_close_until_its_drag_ends() {
 
 #[test]
 fn dragging_a_file_keeps_card_labels_and_hides_delete_until_release() {
-    fn walk<'a>(node: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+    fn walk<'a>(node: &'a rune::rune_json::Value, out: &mut Vec<&'a rune::rune_json::Value>) {
         out.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
             walk(child, out);
@@ -628,8 +645,11 @@ fn dragging_a_file_keeps_card_labels_and_hides_delete_until_release() {
     let (copy, _) = rt.presented(&format!("card-{id2}-copy")).unwrap();
     let (edit, _) = rt.presented(&format!("card-{id2}-edit")).unwrap();
     assert_eq!((copy[3], edit[3]), (44., 44.));
-    assert_eq!(copy[1] + copy[3], edit[1]);
-    assert_eq!(edit[1], card[1] + card[3] * 0.5);
+    assert_eq!(copy[1], edit[1]);
+    assert_eq!(copy[1] + copy[3] * 0.5, card[1] + card[3] * 0.5);
+    assert_eq!((copy[2], edit[2]), (92., 44.));
+    assert!(copy[0] + copy[2] <= edit[0]);
+    assert_eq!((edit[0] + 6.) - (copy[0] + copy[2]), 8.);
     rt.update(|s, tx| s.drag_began(id2, tx));
     rt.settle_all();
     rt.frame(0.0);
@@ -799,5 +819,100 @@ fn landing_frame_without_sharp_marks_changed_so_card_becomes_closable() {
     assert!(
         !step(&mut cards, now, &mut tx, false),
         "settled card should stay idle after landing frame"
+    );
+}
+
+#[test]
+fn recording_badge_centers_at_bottom_and_hides_while_active() {
+    let cards = Cards::one(recording(desktop([1280, 720], 2)), false);
+    let id = cards.cards[0].id;
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        cards,
+        card::view,
+        PREVIEW,
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let card_key = format!("card-{id}");
+    let badge_key = format!("card-{id}-badge");
+    let pill_key = format!("card-{id}-badge-pill");
+    let (card, _) = rt.presented(&card_key).expect("resting recording card");
+    let (badge, opacity) = rt.presented(&badge_key).expect("recording facts badge");
+    assert_eq!(opacity, 1.0, "resting recording shows its facts badge");
+    assert_eq!(
+        badge,
+        [card[0], card[1] + card[3] - 28.0, card[2], 18.0],
+        "the badge row spans the bottom of the card"
+    );
+    let (pill, _) = rt.presented(&pill_key).expect("recording facts pill");
+    assert!(
+        (pill[0] + pill[2] * 0.5 - (card[0] + card[2] * 0.5)).abs() < 0.01,
+        "facts pill centered on the card: pill={pill:?} card={card:?}"
+    );
+    assert!(
+        (pill[1] + pill[3] - (card[1] + card[3] - 10.0)).abs() < 0.01,
+        "facts pill bottom is flush with the corner faces: pill={pill:?} card={card:?}"
+    );
+    assert!(pill[2] <= 120.0, "facts pill stays narrow: {}", pill[2]);
+
+    rt.update(|s, _| s.hover(Some(id)));
+    rt.settle_all();
+    rt.frame(0.0);
+    let (_, opacity) = rt
+        .presented(&badge_key)
+        .expect("badge stays mounted at zero opacity");
+    assert_eq!(opacity, 0.0, "hovering fades the badge away");
+
+    rt.update(|s, tx| s.drag_began(id, tx));
+    rt.settle_all();
+    rt.frame(0.0);
+    let (_, opacity) = rt.presented(&badge_key).expect("badge during drag");
+    assert_eq!(opacity, 1.0, "dragging brings the badge back");
+
+    rt.update(|s, tx| {
+        s.drag_ended(id, tx);
+        s.hover(None);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    let (_, opacity) = rt.presented(&badge_key).expect("badge after drag");
+    assert_eq!(opacity, 1.0, "the badge stays after the pointer leaves");
+}
+
+#[test]
+fn idle_recording_note_clears_the_bottom_badge() {
+    let mut cards = Cards::one(recording(desktop([1280, 720], 2)), false);
+    let id = cards.cards[0].id;
+    cards.note(id, "Couldn't copy".into(), &mut Tx::default());
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        cards,
+        card::view,
+        PREVIEW,
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let (card, _) = rt
+        .presented(&format!("card-{id}"))
+        .expect("resting recording card");
+    let (note, _) = rt.presented("note").expect("copy failure note");
+    let (pill, _) = rt
+        .presented(&format!("card-{id}-badge-pill"))
+        .expect("recording facts pill");
+    assert_eq!(note[1], card[1] + 8.0, "resting note sits at the top inset");
+    assert!(
+        note[1] + note[3] <= pill[1],
+        "note {note:?} must clear the bottom badge {pill:?}"
     );
 }
