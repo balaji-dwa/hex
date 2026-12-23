@@ -4,6 +4,7 @@ mod dictation_pill;
 pub(crate) mod hud;
 mod hud_gesture;
 mod hud_insets;
+mod hud_message;
 mod hud_tasks_view;
 mod hud_view;
 mod pane;
