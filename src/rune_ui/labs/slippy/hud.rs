@@ -138,6 +138,7 @@ pub(in crate::rune_ui) struct SlippyHud {
     had_keys: bool,
     bg_activity_task_id: Option<String>,
     bg_activity_rotated_at: Option<Instant>,
+    pub(super) copied_message: Option<(String, Instant)>,
     pub(super) fixture: bool,
     /// Whether a fixture stands in for the visual capture Lab being on.
     pub(super) fixture_capture: bool,
@@ -217,6 +218,7 @@ impl SlippyHud {
                 self.display_id = None;
                 self.insets = ScreenInsets::default();
                 self.bg_activity_rotated_at = None;
+                self.copied_message = None;
                 self.blur_draft();
                 self.discard_empty_local_target();
                 tx.blur();
@@ -298,7 +300,7 @@ impl SlippyHud {
         {
             return capture_changed;
         }
-        let mut changed = self.expire_undo(tx) | capture_changed;
+        let mut changed = self.expire_undo(tx) | self.expire_copied(tx) | capture_changed;
         if self.mode != HudMode::Hidden {
             changed |= self.sync_insets(false);
         }

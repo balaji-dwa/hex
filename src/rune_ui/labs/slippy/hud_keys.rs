@@ -106,7 +106,7 @@ impl SlippyHud {
         }
     }
 
-    pub(super) fn choose(&mut self, target: Target, tx: &mut Tx) {
+    pub(in crate::rune_ui::labs::slippy) fn choose(&mut self, target: Target, tx: &mut Tx) {
         self.blur_draft();
         if let Target::Local(id) = &target
             && !self.session_locals.iter().any(|existing| existing == id)
@@ -114,6 +114,7 @@ impl SlippyHud {
             self.session_locals.push(id.clone());
         }
         self.at_bottom = false;
+        self.copied_message = None;
         self.rail.rename = None;
         self.rail.filter = TextEdit::default();
         let ts = match &target {
