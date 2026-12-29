@@ -10,7 +10,7 @@
 // the redirect off for local testing. Every host but production is a preview:
 // its responses carry X-Robots-Tag: noindex, nofollow, and the pages' canonicals
 // name anoma.ly, so dev.anoma.ly is never the indexed copy.
-import { ANDROID_DOWNLOAD_PATH, ANDROID_PREVIEW_URL, ANNOTATE_PATH, BASE_PATH, DEV_DOWNLOAD_PATH, DEV_NOTES_PATH, DEV_NOTES_URL, DOWNLOAD_PATH, FILES_PATH, IOS_PATH, MEETINGS_PATH, PRODUCTION_HOST, RELEASE_SERVICE, stripBase, withBase } from "./src/base"
+import { ANDROID_DOWNLOAD_PATH, ANDROID_PREVIEW_URL, ANNOTATE_PATH, BASE_PATH, BLOOD_PATH, DEV_DOWNLOAD_PATH, DEV_NOTES_PATH, DEV_NOTES_URL, DOWNLOAD_PATH, FILES_PATH, IOS_PATH, MEETINGS_PATH, PRODUCTION_HOST, RELEASE_SERVICE, stripBase, withBase } from "./src/base"
 import { parseDevNotes, renderDevNotes } from "./src/dev-notes"
 
 type Env = {
@@ -44,15 +44,20 @@ async function respond(request: Request, env: Env): Promise<Response> {
     url.port = ""
     return Response.redirect(url.toString(), 301)
   }
-  // The home page, the Meetings showcase, and the Annotate launch page load
-  // files relative to their folder, so they live at their trailing-slash address.
-  if (url.pathname === BASE_PATH || url.pathname === MEETINGS_PATH || url.pathname === ANNOTATE_PATH) {
+  // The home page, the Meetings showcase, the Annotate launch page, and the
+  // Blood Hex beta page load files relative to their folder, so they live at
+  // their trailing-slash address.
+  if (url.pathname === BASE_PATH || url.pathname === MEETINGS_PATH || url.pathname === ANNOTATE_PATH || url.pathname === BLOOD_PATH) {
     url.pathname = `${url.pathname}/`
     return Response.redirect(url.toString(), 301)
   }
   if (url.pathname === withBase("/labs/meetings") || url.pathname === withBase("/labs/meetings/")) {
     url.pathname = `${MEETINGS_PATH}/`
     return Response.redirect(url.toString(), 301)
+  }
+  if (url.pathname === withBase("/beta") || url.pathname === withBase("/beta/")) {
+    url.pathname = `${BLOOD_PATH}/`
+    return Response.redirect(url.toString(), 302)
   }
   if (url.pathname === IOS_PATH || url.pathname === `${IOS_PATH}/`) return Response.redirect(APP_STORE_URL, 302)
   if (url.pathname.startsWith(`${FILES_PATH}/`)) {
@@ -135,13 +140,16 @@ async function download(request: Request, path: string): Promise<Response> {
   const dev = path.startsWith("dev/")
   const target = dev ? path.slice("dev/".length) : path
   if (!DOWNLOAD_TARGETS.has(target)) return new Response("Not found", { status: 404 })
-  let channel = "dev"
+  // Only a 404 for stable.json means there is no stable release. Any other
+  // failure (5xx, 429, no answer) keeps the stable alias, which then fails
+  // visibly rather than quietly handing out a dev build.
+  let channel = dev ? "dev" : "stable"
   if (!dev) {
     try {
       const stable = await fetch(`${RELEASE_SERVICE}/hex/desktop/stable.json`, { headers: { "User-Agent": "hex-site" }, cache: "no-store" })
-      if (stable.ok) channel = "stable"
+      if (stable.status === 404) channel = "dev"
     } catch {
-      // The service is unreachable: the dev alias fails the same way, visibly.
+      // The service is unreachable: the stable alias fails the same way, visibly.
     }
   }
   const headers = new Headers({ Location: `${RELEASE_SERVICE}/hex/desktop/${channel}/${target}`, "Cache-Control": "no-store" })

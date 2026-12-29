@@ -227,7 +227,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub",
+      "summary": "Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub",
       "title": "Tech terms"
     },
     {
@@ -719,6 +719,17 @@
       ],
       "summary": "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
       "title": "Hide unanswered invitations"
+    },
+    {
+      "added": "2026-12-24",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meet-calendar-account",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one.",
+      "title": "Join Meet with calendar account"
     },
     {
       "added": "2026-11-09",
@@ -1289,6 +1300,18 @@
       "title": "Speaker diarization"
     },
     {
+      "added": "2026-12-25",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "speaker-voice-names",
+      "oses": [
+        "macos",
+        "windows"
+      ],
+      "summary": "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them",
+      "title": "Name voices from call apps"
+    },
+    {
       "added": "2026-12-10",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
@@ -1311,6 +1334,19 @@
       ],
       "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
       "title": "Only my languages"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "new-settings-window",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Flat groups, plainer names and one-click controls in every settings view",
+      "title": "New settings window"
     },
     {
       "added": "2026-12-14",
@@ -1380,6 +1416,19 @@
       ],
       "summary": "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does.",
       "title": "Import audio from the command line"
+    },
+    {
+      "added": "2026-12-24",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "remote-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add OpenCode Console, a Custom API, local OpenCode, or Remote OpenCode as a speech backend for Dictation and Annotate",
+      "title": "Remote dictation"
     }
   ]
 }

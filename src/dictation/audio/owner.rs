@@ -36,7 +36,13 @@ impl Owner {
 
     pub(super) fn handle(&mut self, command: Command) -> bool {
         match command {
-            Command::Start { at, kind, reply } => {
+            Command::SetHotkeyRemote(remote) => self.hotkey_remote = remote,
+            Command::Start {
+                at,
+                kind,
+                partials,
+                reply,
+            } => {
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
                 self.stop_phrase = crate::dictation::stop_phrase::Detector::new();
@@ -58,6 +64,9 @@ impl Owner {
                     mask.begin(at);
                 }
                 self.state.capture_generation.fetch_add(1, Ordering::AcqRel);
+                // Before the capture can stream: its demand decides whether
+                // the stream publishes text.
+                self.client_partials = partials.map(ClientPartials::new);
                 if self.input.is_open() {
                     self.start_capture_at(kind, at);
                 } else {
@@ -333,6 +342,8 @@ impl Owner {
         self.input.pin_capture_device(None);
         crate::audio::airpods_stereo::note_dictation_finished();
         self.first_audio = FirstAudio::default();
+        // Ends the client's text: its capture is over.
+        self.client_partials = None;
         self.slot = CaptureSlot::Idle;
         #[cfg(hex_capture)]
         if let Some(mask) = self.capture_sink.as_ref().and_then(|s| s.mask.as_ref()) {
@@ -401,6 +412,31 @@ impl Owner {
         return self.capture_sink.is_some();
         #[cfg(not(hex_capture))]
         false
+    }
+
+    /// Whether the capture recording now opens a live stream. A hotkey
+    /// capture does, unless it waits on the screen's words or is pinned to a
+    /// remote backend. A programmatic capture does only for a client that
+    /// asked for its text so far (never set for a remote-pinned one).
+    pub(super) fn streams(&self) -> bool {
+        match self.slot {
+            CaptureSlot::Recording {
+                kind: CaptureKind::Hotkey,
+            } => !crate::dictation::screen_vocabulary::awaiting_read() && !self.hotkey_remote,
+            CaptureSlot::Recording {
+                kind: CaptureKind::Programmatic,
+            } => self.client_partials.is_some(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn recording_hotkey(&self) -> bool {
+        matches!(
+            self.slot,
+            CaptureSlot::Recording {
+                kind: CaptureKind::Hotkey
+            }
+        )
     }
 
     pub(super) fn sample_rate(&self) -> u32 {

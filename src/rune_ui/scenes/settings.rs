@@ -131,8 +131,9 @@ pub(super) const SETTINGS: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
         ui.pane = Pane::Capture;
@@ -140,44 +141,42 @@ pub(super) const SETTINGS: &[Scene] = &[
     #[cfg(hex_capture)]
     ("captures-empty", |ui| {
         *ui = portal_fixture();
+        ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.capture.enabled = true;
-        ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
         ui.pane = Pane::Capture;
     }),
-    // Annotate's default Annotations tab (without Labs › Screenshots).
+    // Annotate's settings with capture history fixtures loaded.
     #[cfg(hex_capture)]
     ("mac-annotate", |ui| {
         *ui = mac_fixture();
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
-        ui.pane = Pane::Capture;
+        ui.pane = Pane::Annotate;
     }),
     ("history-empty", |ui| {
         *ui = portal_fixture();
         ui.history = history::HistoryPane::fixture_empty();
         ui.pane = Pane::History;
     }),
-    // The Paste Last picker's History (macOS): dictations, annotations, screenshots
-    // and recordings in one History, with its type filter, its search, and
-    // its empty states. The unified pane has no golden: it exists only in
-    // macOS builds, and goldens render on Linux.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    // Dictations, annotations, screenshots and recordings in one History.
+    #[cfg(hex_capture)]
     ("mac-history", |ui| {
         unified_history(ui);
         // The words a deliberate cancel kept: History-only, never pasted.
         ui.history.entries[2].cancelled = true;
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-filtered", |ui| {
         unified_history(ui);
         ui.history
             .unified
             .set_filter(history::unified::Filter::Annotations);
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-capture", |ui| {
         unified_history(ui);
         ui.history.selected = None;
@@ -226,7 +225,7 @@ pub(super) const SETTINGS: &[Scene] = &[
         *ui = mac_fixture();
         ui.paste_preview = paste_picker::Preview::empty();
     }),
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-empty", |ui| {
         unified_history(ui);
         ui.history.entries.clear();
@@ -234,7 +233,7 @@ pub(super) const SETTINGS: &[Scene] = &[
     }),
     // A search with matches, as the store and the captures' own words
     // answer it.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-search", |ui| {
         unified_history(ui);
         ui.history.search = rune::TextEdit::new("deploy".to_string());
@@ -246,7 +245,7 @@ pub(super) const SETTINGS: &[Scene] = &[
     }),
     // A search with nothing to show: the list keeps its field and says so,
     // and no card stays open.
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     ("mac-history-search-empty", |ui| {
         unified_history(ui);
         ui.history.search = rune::TextEdit::new("quarterly budget".to_string());
@@ -503,15 +502,30 @@ pub(super) const SETTINGS: &[Scene] = &[
     // (Screenshots and Annotate) available in the sidebar.
     #[cfg(hex_live_knobs)]
     ("mac-settings-rows-knobs", knobs_preview::scene),
-    // General's agent setup, installed and then finished.
+    ("mac-settings-rows-no-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
+        crate::labs::apply(&ui.settings.labs);
+    }),
+    // Labs › New settings window's agent setup, installed and then finished.
     ("mac-settings-rows-agents-installed", |ui| {
         *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-agents-done", |ui| {
         *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
         ui.settings.labs.new_settings_window_agents_done = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
+    }),
+    ("mac-settings-rows-limited-icons", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.new_settings_window = true;
+        ui.settings.labs.new_settings_window_icons =
+            crate::app_settings::SettingsRowsIcons::Limited;
+        crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
@@ -771,6 +785,7 @@ pub(super) const SETTINGS: &[Scene] = &[
     }),
     ("mac-update-finishing", |ui| {
         *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
+        ui.settings.labs.new_settings_window = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();

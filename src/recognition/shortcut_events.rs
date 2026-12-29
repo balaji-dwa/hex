@@ -195,6 +195,7 @@ pub(super) fn drain(
             if action == HotkeyAction::CancelShortcut
                 && shortcut != Shortcut::Translate
                 && dictation_worker.started_by_shortcut()
+                && !dictation_worker.remote_pinned()
                 && let Some(writer) = paste_lab.writer()
             {
                 writer.cancel(input, capture_at)?;

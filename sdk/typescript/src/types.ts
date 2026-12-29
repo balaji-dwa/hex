@@ -19,6 +19,7 @@ export const MODEL_IDS = [
   "nb_whisper_medium",
   "kb_whisper_medium",
   "granite_speech_5",
+  "koasr_nano_450m",
   "apple_speech",
 ] as const
 
@@ -131,11 +132,16 @@ export interface TranscriptionResult {
   readonly words?: readonly TimedText[]
 }
 
+/** The inference backend a dictation capture pinned when it started. */
+export type DictationBackend = "local" | "console" | "custom" | "opencode" | "opencode_remote"
+
 export interface DictationStartOptions {
   readonly source: string
   /**
    * Also stream the text so far as `partials`, where the host supports it
-   * (`capabilities().dictationPartials`).
+   * (`capabilities().dictationPartials`). A capture the running app pinned to
+   * a remote backend (`console`, `custom`, `opencode`, or `opencode_remote`)
+   * is whole-clip and publishes none.
    */
   readonly partials?: boolean
 }
@@ -157,13 +163,23 @@ export interface DictationHandle {
   readonly ownerToken: string
   /** Source sample rate for the optional mono Float32 PCM audio tap. */
   readonly sampleRate: number
+  /**
+   * The backend this capture pinned at start: `"local"` for HEX's own model,
+   * `"console"` for OpenCode Console, `"custom"` for a Custom API,
+   * `"opencode"` for a local OpenCode server, or `"opencode_remote"` for a
+   * remote OpenCode server, as selected in the running app. Hosts older than
+   * this field always transcribed locally, so an absent start field decodes as
+   * `"local"`.
+   */
+  readonly backend: DictationBackend
   readonly levels: AsyncIterable<DictationLevel>
   /** Best-effort raw mono PCM from HEX's capture; no work occurs until iterated. */
   readonly audio: AsyncIterable<Float32Array>
   /**
    * The text so far, each replacing the previous one. Ends without a value
    * unless the dictation started with `partials: true` on a host that
-   * supports it; no work occurs until iterated.
+   * supports it, and a remote-pinned capture never publishes one; no work
+   * occurs until iterated.
    */
   readonly partials: AsyncIterable<DictationPartial>
   finish(): Promise<TranscriptionResult>
@@ -256,11 +272,19 @@ export interface StreamHandle {
   readonly leaseMs: number
   /**
    * Every segment from the start, then live events, ending after `final`,
-   * `error`, or `cancelled`. Each call opens a new subscription that
-   * replaces the previous one; no work occurs until iterated.
+   * `error`, or `cancelled`. Throws an `invalid-response` `HexError` if the
+   * response closes before one of those, as when Hex quits. Each call opens a
+   * new subscription that replaces the previous one, whose iteration then
+   * throws the same way; no work occurs until iterated.
    */
   events(): AsyncIterable<StreamEvent>
-  /** Queues samples, split into requests of at most 256 KiB. Renews the lease. */
+  /**
+   * Queues samples, split into requests of at most 256 KiB. Renews the lease.
+   * The samples are copied before this returns, so the caller may reuse its buffer at once.
+   * Overlapping calls send their audio in call order, and `heartbeat` and `finish` go after
+   * every push called before them; a failed call does not block later ones. `cancel` is sent
+   * at once.
+   */
   pushSamples(samples: StreamSamples, options?: RequestOptions): Promise<void>
   /** Renews the lease while no audio is being pushed. */
   heartbeat(options?: RequestOptions): Promise<void>

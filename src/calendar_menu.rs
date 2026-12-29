@@ -259,6 +259,7 @@ mod tests {
             attendees: vec!["Ana Ruiz".into()],
             link: None,
             room_key: None,
+            account: None,
         }
     }
 

@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use scrawl_capture::sketch::smooth_ink_points;
 
-use super::style::{Shape, Style, TextStyle};
+use super::style::{Shape, Style};
 
 pub(crate) use super::image_layer::ImageMark;
 
@@ -83,21 +83,19 @@ pub(crate) enum Mark {
 pub(crate) struct Ink {
     pub(crate) tool: Tool,
     pub(crate) points: Vec<[f32; 2]>,
+    /// Optional dimensionless chord-local `(u, v)` bend for curved arrows.
+    pub(crate) bend: Option<[f32; 2]>,
     pub(crate) style: Style,
     pub(crate) text: String,
     pub(crate) comment: String,
+    /// Optional soft-wrap column width for `Tool::Text`, in shot pixels.
+    pub(crate) max_width: Option<f32>,
 }
 
 /// Default line widths in points: a shot's pixels per point scales them, so
 /// a mark looks the same on a Retina shot as on another.
 pub(crate) const PEN_PT: f32 = 4.5;
 pub(crate) const LINE_PT: f32 = 4.0;
-/// An arrow's head: its sides' angle from the shaft, and their length in
-/// points plus a share of the line width, at most 60% of the arrow.
-const HEAD_ANGLE: f32 = 0.55;
-const HEAD_BASE_PT: f32 = 9.0;
-const HEAD_WIDTH: f32 = 2.5;
-const HEAD_FRACTION: f32 = 0.6;
 /// A shape's corner radius in points, at most a quarter of either side.
 const ROUNDED_RADIUS_PT: f32 = 22.0;
 /// How many segments approximate a quarter circle or a whole ellipse.
@@ -124,9 +122,11 @@ impl Ink {
         Self {
             tool,
             points,
+            bend: None,
             style,
             text: String::new(),
             comment: String::new(),
+            max_width: None,
         }
     }
 
@@ -142,24 +142,13 @@ impl Ink {
             return [0.0; 4];
         }
         if self.tool == Tool::Text {
-            let [x, y] = self.points[0];
-            let face = super::text::font(self.style, scale);
-            let (width, _) = rune::text::measure(&self.text, &[], face, None);
-            let mut bounds = [x, y, x + width, y + face.line_height];
-            if self.style.text.backed() && !self.text.is_empty() {
-                let px = face.size
-                    * if self.style.text == TextStyle::Pill {
-                        0.56
-                    } else {
-                        0.32
-                    };
-                let py = face.size * 0.15;
-                bounds[0] -= px;
-                bounds[2] += px;
-                bounds[1] -= py;
-                bounds[3] += py;
-            }
-            return bounds;
+            return super::text::bounds(
+                self.points[0],
+                &self.text,
+                self.style,
+                self.max_width,
+                scale,
+            );
         }
         if self.tool == Tool::Pen {
             let mut x0 = f32::INFINITY;
@@ -173,6 +162,9 @@ impl Ink {
                 y1 = y1.max(y);
             }
             return [x0, y0, x1, y1];
+        }
+        if self.tool == Tool::Arrow {
+            return super::arrow::bounds(self, scale);
         }
         let Some((a, b)) = self.endpoints() else {
             return [0.0; 4];
@@ -205,10 +197,11 @@ impl Ink {
                     .windows(2)
                     .any(|pair| distance_to_segment(at, pair[0], pair[1]) <= pad),
             },
-            Tool::Line | Tool::Arrow => self
+            Tool::Line => self
                 .segments(scale)
                 .iter()
                 .any(|(a, b, _)| distance_to_segment(at, *a, *b) <= pad),
+            Tool::Arrow => super::arrow::hit(self, at, scale, pad),
             Tool::Box if self.style.filled => {
                 let Some((a, b)) = self.endpoints() else {
                     return false;
@@ -258,31 +251,7 @@ impl Ink {
                 };
                 vec![(from, to, line)]
             }
-            Tool::Arrow => {
-                let Some((from, to)) = self.endpoints() else {
-                    return Vec::new();
-                };
-                let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-                let length = dx.hypot(dy).max(f32::EPSILON);
-                let (head, angle) = if self.style.size == 0 {
-                    ((4.0 * line).min(length * 0.5), 0.5)
-                } else {
-                    let head = (length * HEAD_FRACTION)
-                        .min((HEAD_BASE_PT + f32::from(self.style.size) * HEAD_WIDTH) * scale);
-                    (head, HEAD_ANGLE)
-                };
-                let (ux, uy) = (dx / length, dy / length);
-                let side = |turn: f32| {
-                    let (sin, cos) = turn.sin_cos();
-                    let (bx, by) = (-ux * cos + uy * sin, -ux * sin - uy * cos);
-                    [to[0] + bx * head, to[1] + by * head]
-                };
-                vec![
-                    (from, to, line),
-                    (to, side(angle), line),
-                    (to, side(-angle), line),
-                ]
-            }
+            Tool::Arrow => super::arrow::segments(self, scale),
             Tool::Box => {
                 let Some((a, b)) = self.endpoints() else {
                     return Vec::new();
@@ -719,6 +688,7 @@ pub(crate) fn crop(rgba: &[u8], width: u32, rect: [u32; 4]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::style::TextStyle;
     use super::*;
 
     fn ink(tool: Tool, points: &[[f32; 2]], style: Style) -> Ink {
@@ -849,7 +819,9 @@ mod tests {
         assert_eq!(segments.len(), 3);
         let width = f32::from(style.size) * 2.0;
         assert_eq!(segments[0], ([0.0, 0.0], [200.0, 0.0], width));
-        let head = (HEAD_BASE_PT + f32::from(style.size) * HEAD_WIDTH) * 2.0;
+        let head = (super::super::arrow::HEAD_BASE_PT
+            + f32::from(style.size) * super::super::arrow::HEAD_WIDTH)
+            * 2.0;
         for (tip, end, stroke) in &segments[1..] {
             assert_eq!(*tip, [200.0, 0.0]);
             assert!(end[0] < 200.0, "{end:?}");

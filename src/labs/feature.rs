@@ -199,7 +199,7 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
-    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
+    Capture => labs(capture), "capture", Annotate, Everyone, EVERY, 20261215, extra: [
         "screenshots.hotkey",
         "screenshots.area_hotkey",
         "screenshots.window_hotkey",
@@ -227,15 +227,15 @@ define_features! {
         "screenshots.copy_file",
         "screenshots.quick_access",
         "screenshots.auto_close",
+        "screenshots.copy_closes",
         "screenshots.confirm_delete",
         "screenshots.dismiss_hint_shown",
+        "screenshots.intro_seen",
         "screenshots.destination",
         "screenshots.show_clicks",
         "screenshots.show_shortcuts",
         "screenshots.record_camera",
-        "screenshots.record_camera_frame"
-    ];
-    ScreenRecording => labs(screen_recording), "screen-recording", Annotate, Everyone, EVERY, 20261215, extra: [
+        "screenshots.record_camera_frame",
         "screenshots.record_hotkey",
         "screenshots.scale_to_1x",
         "screenshots.max_resolution",
@@ -261,6 +261,7 @@ define_features! {
     SpeakersOnly => labs(speakers_only), "speakers-only", Dictation, Everyone, EVERY, 20261109;
     CalendarMenu => labs(calendar_menu), "calendar-menu", Meetings, Everyone, MACOS, 20261114;
     HideUnansweredInvites => labs(hide_unanswered_invites), "hide-unanswered-invites", Meetings, Everyone, MACOS, 20261214;
+    MeetCalendarAccount => labs(meet_calendar_account), "meet-calendar-account", Meetings, Everyone, MACOS, 20261224;
     MoreDictationShortcuts => labs(more_dictation_shortcuts), "more-dictation-shortcuts", Shortcuts, Everyone, MACOS, 20261109;
     PauseMenu => labs(pause_menu), "pause-menu", Shortcuts, Everyone, MACOS, 20261110;
     VoicePrompt => labs(voice_prompt), "voice-prompt", Output, Everyone, EVERY, 20261112, extra: ["labs.voice_prompt_phrase"];
@@ -278,7 +279,7 @@ define_features! {
     VocabularyMenu => labs(vocabulary_menu), "vocabulary-menu", Dictation, Everyone, MACOS, 20261123;
     AnnotateAgentTools => labs(annotate_agent_tools), "annotate-agent-tools", Annotate, Everyone, EVERY, 20261121;
     AnnotateAgentInstall => labs(annotate_agent_install), "annotate-agent-install", Annotate, Everyone, EVERY, 20261121;
-    AnnotateShortcutPastes => labs(annotate_shortcut_pastes), "annotate-shortcut-pastes", Annotate, Everyone, MACOS, 20261128;
+    AnnotateShortcutPastes => labs(annotate_shortcut_pastes), "annotate-shortcut-pastes", Annotate, Everyone, MACOS_WINDOWS, 20261128;
     AnnotateLastSession => labs(annotate_last_session), "annotate-last-session", Annotate, Everyone, EVERY, 20261128;
     AnnotateRepeatSend => labs(annotate_repeat_send), "annotate-repeat-send", Annotate, Everyone, EVERY, 20261128;
     SlippyVisualCapture => labs(slippy_visual_capture), "slippy-visual-capture", Annotate, Dev, MACOS, 20261214;
@@ -294,14 +295,13 @@ define_features! {
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
-    ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
+    RecordingShiftInk => labs(recording_shift_ink), "recording-shift-ink", Annotate, Everyone, MACOS, 20261223;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
     MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
-    UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     RiseAndFallSounds => labs(rise_and_fall_sounds), "rise-and-fall-sounds", Dictation, Everyone, EVERY, 20261204;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
@@ -320,8 +320,10 @@ define_features! {
     ShortcutPicksMode => labs(shortcut_picks_mode), "shortcut-picks-mode", Shortcuts, Everyone, MACOS, 20261210;
     HistoryActions => labs(history_actions), "history-actions", History, Everyone, EVERY, 20261210;
     SpeakerDiarization => labs(speaker_diarization), "speaker-diarization", Meetings, Everyone, EVERY, 20261210;
+    SpeakerVoiceNames => labs(speaker_voice_names), "speaker-voice-names", Meetings, Everyone, MACOS_WINDOWS, 20261225;
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
+    NewSettingsWindow => labs(new_settings_window), "new-settings-window", Dictation, Everyone, EVERY, 20261214, extra: ["labs.new_settings_window_icons", "labs.new_settings_window_agents_done"];
     ToggleStopImmediately => labs(toggle_stop_immediately), "toggle-stop-immediately", Dictation, Everyone, MACOS, 20261214;
     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS_WINDOWS, 20261214;
     WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
@@ -331,6 +333,7 @@ define_features! {
     MeetingImportCli => labs(meeting_import_cli), "meeting-import-cli", Meetings, Everyone, MACOS, 20261218;
     KeyboardShortcuts => labs(keyboard_shortcuts), "keyboard-shortcuts", Shortcuts, Dev, EVERY, 20261218;
     RefinedNavigation => labs(refined_navigation), "refined-navigation", Dictation, Dev, EVERY, 20261222;
+    RemoteDictation => labs(remote_dictation), "remote-dictation", Models, Everyone, EVERY, 20261224;
 }
 
 impl Feature {
@@ -342,18 +345,6 @@ impl Feature {
     /// The group Labs lists it under. Every feature picks one.
     pub const fn group(self) -> Group {
         self.descriptor().group
-    }
-
-    /// Dev groups the screenshot controls without rewriting stable preferences.
-    pub(crate) fn card_owner(self) -> Self {
-        match self {
-            Self::UnifiedCapture | Self::ScreenshotAutoClose
-                if crate::dev_build::is_dev_build() =>
-            {
-                Self::Screenshots
-            }
-            _ => self,
-        }
     }
 
     /// The day it joined Labs, as `yyyymmdd`. Labs marks the newest as New.
@@ -402,6 +393,7 @@ impl Feature {
         match self {
             Self::KeyboardModelSwitching => crate::keyboard_input_sources::available(),
             Self::Translate => crate::translate::available() && Os::CURRENT == Os::Macos,
+            Self::Capture => cfg!(hex_capture),
             Self::AnnotateReplay => {
                 #[cfg(hex_capture)]
                 {
@@ -412,7 +404,6 @@ impl Feature {
                     false
                 }
             }
-            Self::ScreenRecording => cfg!(hex_capture),
             _ => self.oses().contains(&Os::CURRENT),
         }
     }
@@ -443,7 +434,7 @@ impl Feature {
                 // it falls back as a fresh load would.
                 settings.normalize_double_tap_settings();
             }
-            Self::ScreenRecording =>
+            Self::Capture =>
             {
                 #[cfg(hex_capture)]
                 if self.on(settings) {

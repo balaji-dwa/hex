@@ -1490,6 +1490,7 @@ mod tests {
                 url: "https://anomaly.zoom.us/j/123456789".into(),
             }),
             room_key: None,
+            account: None,
         }
     }
 

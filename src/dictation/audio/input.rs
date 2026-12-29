@@ -26,7 +26,10 @@ impl Owner {
                     self.discontinuity_at = Some(Instant::now());
                     let was_recording = matches!(self.slot, CaptureSlot::Recording { .. });
                     let capture_generation = self.state.capture_generation.load(Ordering::Acquire);
-                    let kept = self.keep_lost_capture(self.last_captured_through, false);
+                    // A recording shortcut keeps the audio heard before the
+                    // gap, as it does when the stream fails outright.
+                    let kept = self.keep_lost_capture(self.last_captured_through, true);
+                    let keep_hotkey = kept.is_some() && self.recording_hotkey();
                     self.capture = new_capture(self.sample_rate(), &self.recording_environment);
                     self.leave();
                     self.next_recognition_generation();
@@ -35,6 +38,7 @@ impl Owner {
                         capture_generation,
                         gap_ms: gap.as_millis() as u64,
                         kept,
+                        keep_hotkey,
                     });
                 }
                 self.last_captured_through = Some(captured_through);
@@ -62,15 +66,9 @@ impl Owner {
                     );
                 }
                 // Short taps and shortcut chords never reach the model; the
-                // stream starts with the backlog once the hold counts. Only
-                // hotkey captures stream; programmatic ones need no speed-up.
-                if matches!(
-                    self.slot,
-                    CaptureSlot::Recording {
-                        kind: CaptureKind::Hotkey
-                    }
-                ) && self.capture.is_intentional()
-                    && !crate::dictation::screen_vocabulary::awaiting_read()
+                // stream starts with the backlog once the hold counts.
+                if self.streams()
+                    && self.capture.is_intentional()
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);
@@ -82,7 +80,14 @@ impl Owner {
                         capture_generation: self.state.capture_generation.load(Ordering::Acquire),
                     });
                 }
-                if let Some(partial) = self.capture.report_live_text()
+                let partial = self.capture.report_live_text();
+                if let Some(partial) = &partial
+                    && let Some(client) = &self.client_partials
+                    && !client.offer(partial)
+                {
+                    self.client_partials = None;
+                }
+                if let Some(partial) = partial
                     && crate::labs::stop_phrase()
                 {
                     // Labs › Stop phrase: a capture whose committed words, or
@@ -155,13 +160,7 @@ impl Owner {
                 let was_recording = matches!(self.slot, CaptureSlot::Recording { .. });
                 let capture_generation = self.state.capture_generation.load(Ordering::Acquire);
                 let kept = self.keep_lost_capture(lost_through, true);
-                let keep_hotkey = kept.is_some()
-                    && matches!(
-                        self.slot,
-                        CaptureSlot::Recording {
-                            kind: CaptureKind::Hotkey
-                        }
-                    );
+                let keep_hotkey = kept.is_some() && self.recording_hotkey();
                 self.capture.cancel();
                 self.leave();
                 self.state.recovering.store(true, Ordering::Release);

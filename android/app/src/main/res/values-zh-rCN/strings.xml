@@ -162,6 +162,8 @@
     <string name="listen_for_language_detail">在键盘和手机的语言中，用你说的那种语言听写。</string>
     <string name="learn_fixes">从我的修改中学习</string>
     <string name="learn_fixes_detail">学习你听写后随即改正的词。内容只留在这台手机上，且仅记录词对、次数和每条修正最近一次的时间。</string>
+    <string name="field_words">输入框里的词</string>
+    <string name="field_words_detail">输入框中已有的名称和术语（如 Ghidra 或 Y700）会帮助 Hex 在这次听写中正确写出它们。开始时读取，随后即忘；从不读取密码框。</string>
     <string name="learn_fixes_count">已改正 %1$d 次</string>
     <string name="learn_fixes_empty">还没有学到内容。同一处改正两次后，Hex 就会记住。</string>
     <string name="learn_fixes_delete">删除 Hex 学到的内容</string>
@@ -278,6 +280,8 @@
     <string name="clipboard_history_detail">读取你复制的内容，并在这台手机上保留最近 20 条文字，未固定的保留一小时。跳过应用标记为敏感的内容。关闭后会全部删除。</string>
     <string name="offer_copied">提供刚复制的内容</string>
     <string name="offer_copied_detail">开启剪贴板历史记录和键盘工具后，2 分钟内复制的文字会在空白输入框的工具栏中显示一次。点按即可输入，点 ✕ 隐藏。</string>
+    <string name="clipboard_keys">剪贴板按键</string>
+    <string name="clipboard_keys_detail">在 Hex 键旁显示复制、粘贴和剪贴板图标。复制会复制所选文字，未选择时复制整个输入框。开启剪贴板历史记录后显示剪贴板图标。密码输入框中从不显示。</string>
     <string name="password_manager_suggestions">密码管理器建议</string>
     <string name="password_manager_suggestions_detail">在建议栏中显示自动填充服务提供的登录信息、验证码和卡片</string>
     <string name="voice_only_mode">仅语音模式</string>
@@ -300,10 +304,14 @@
     <string name="hardware_shortcut_hold_detail">说话时按住快捷键，松开后插入文字。短按仍会开始免手动听写</string>
     <string name="hex_key_left">Hex 键放在左侧</string>
     <string name="hex_key_left_detail">把按住说话的 Hex 键移到建议栏的左端</string>
+    <string name="split_unfolded">展开时分体键盘</string>
+    <string name="split_unfolded_detail">在展开的折叠屏手机或平板上，把按键分成左右两半，方便双手拇指打字。折叠时键盘恢复为整体</string>
     <string name="volume_in_menu">Hex 菜单中的音量</string>
     <string name="volume_in_menu_detail">在 Hex 菜单中添加“音量”，用于打开手机的音量控制</string>
     <string name="recent_languages_first">最近使用的语言优先</string>
     <string name="recent_languages_first_detail">在 Hex 菜单中，将你最近选择的语言排在“自动”之后的最前面</string>
+    <string name="silent_keys">静音按键</string>
+    <string name="silent_keys_detail">按键不再发出点击声。触感反馈和听写提示音保留</string>
     <string name="key_click_volume">按键音量</string>
     <string name="key_click_volume_detail">按你设定的音量播放按键音，而不是手机的默认音量。仍遵循触摸提示音设置</string>
     <string name="key_click_volume_percent">%1$d%%</string>

@@ -170,6 +170,7 @@ pub(super) fn report_capture_end(
     emit_state(events, false, device)
 }
 
+/// Emits the listener's voice state for the HUD and Activity.
 pub(super) fn emit_state(events: &mut EventLog, suppressed: bool, device: &str) -> Result<()> {
     emit_voice_state(events, suppressed, false, device)
 }

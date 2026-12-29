@@ -9,6 +9,9 @@
 use std::collections::HashMap;
 
 pub(crate) mod date;
+mod join;
+
+pub use join::join_url;
 
 use serde::Deserialize;
 use url::Url;
@@ -120,6 +123,10 @@ pub struct CalendarEvent {
     pub location: Option<String>,
     pub notes: Option<String>,
     pub url: Option<String>,
+    /// The user's own address on the event's calendar account, when the
+    /// account names one.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// A video call service Hex recognizes in an invitation.
@@ -227,6 +234,9 @@ pub struct CalendarMeeting {
     pub attendees: Vec<String>,
     pub link: Option<CallLink>,
     pub room_key: Option<String>,
+    /// The user's address on the event's calendar account, for joining a
+    /// Google Meet call in that account.
+    pub account: Option<String>,
 }
 
 impl CalendarMeeting {
@@ -260,6 +270,7 @@ impl CalendarMeeting {
                 .collect(),
             link: call_link(event),
             room_key: event_links(event).find_map(|url| room_key(&url)),
+            account: event.account.clone(),
         }
     }
 }
@@ -860,6 +871,7 @@ mod tests {
             attendees: vec!["Ana Ruiz".into()],
             link: None,
             room_key: None,
+            account: None,
         }
     }
 

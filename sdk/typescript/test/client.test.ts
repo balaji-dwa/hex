@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
+import { ChildProcess } from "node:child_process"
+import { once } from "node:events"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { connect, create, HexError } from "../src/index.js"
@@ -101,6 +103,31 @@ describe("Promise client", () => {
     expect(processIsAlive(pid)).toBe(false)
   })
 
+  it("retries a failed close and succeeds once the helper has exited", async () => {
+    // Announces itself, then keeps running after its lease (stdin) closes.
+    const stubborn = `console.log(JSON.stringify({ type: "ready", url: "http://127.0.0.1:1", token: "t", apiVersion: "2", pid: process.pid }))
+      process.stdin.resume(); setInterval(() => {}, 1000)`
+    const host = await create({ command: [process.execPath, "-e", stubborn], shutdownTimeoutMs: 1 })
+    const children: ChildProcess[] = []
+    // Stands in for a helper that outlives SIGKILL.
+    const kill = vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(function (this: ChildProcess) {
+      children.push(this)
+      return true
+    })
+    try {
+      const first = host.close()
+      expect(host.close()).toBe(first)
+      await expect(first).rejects.toMatchObject({ code: "shutdown-failed" })
+    } finally {
+      kill.mockRestore()
+    }
+    const child = children[0]!
+    const exited = once(child, "exit")
+    child.kill("SIGKILL")
+    await exited
+    await expect(host.close()).resolves.toBeUndefined()
+  })
+
   it("rejects an endpoint outside loopback and cleans up the child", async () => {
     const result = create({
       command: [process.execPath, helper],
@@ -108,6 +135,18 @@ describe("Promise client", () => {
     })
 
     await expect(result).rejects.toMatchObject({ code: "invalid-handshake" } satisfies Partial<HexError>)
+  })
+
+  it("limits only the handshake line, not later stdout in the same chunk", async () => {
+    const ready = 'JSON.stringify({ type: "ready", url: "http://127.0.0.1:1", token: "t", apiVersion: "2", pid: process.pid })'
+    const host = await create({
+      command: [process.execPath, "-e",
+        `process.stdout.write(${ready} + "\\n" + "x".repeat(20 * 1024)); process.stdin.resume().on("end", () => process.exit(0))`],
+    })
+    await host.close()
+    await expect(create({
+      command: [process.execPath, "-e", `process.stdout.write("x".repeat(20 * 1024) + "\\n")`],
+    })).rejects.toMatchObject({ code: "invalid-handshake", message: "HEX startup handshake exceeded its byte limit" })
   })
 
   it("reports an early helper exit", async () => {
@@ -145,6 +184,7 @@ describe("Promise client", () => {
           HEX_FAKE_SERVICE_CAPTURE: "1",
           HEX_FAKE_DISCOVERY_PATH: discoveryPath,
           HEX_FAKE_FINISH_RETRY: "1",
+          HEX_FAKE_DICTATION_BACKEND: "console",
         },
       })
       try {
@@ -153,6 +193,7 @@ describe("Promise client", () => {
         const recording = await hex.dictation.start({ source: "tp7" })
         expect(recording.ownerToken).toMatch(/^hex_capture_/)
         expect(recording.sampleRate).toBe(48_000)
+        expect(recording.backend).toBe("console")
         const levelIterator = recording.levels[Symbol.asyncIterator]()
         const first = await levelIterator.next()
         expect(first).toEqual({ value: { rmsDb: -24.5, peakDb: -8 }, done: false })

@@ -1,4 +1,4 @@
-//! The Screenshots section of the unified Capture settings pane (macOS dev).
+//! The Screenshots section of the Capture pane (macOS).
 
 use rune::El;
 
@@ -16,6 +16,7 @@ pub(super) fn section(ui: &Ui, p: Paint) -> El {
         .into_iter()
         .map(Into::into)
         .collect();
+    rows.push(screenshots::copy_closes_row(ui, p).into());
     rows.push(
         fold_row(
             p,

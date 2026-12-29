@@ -2,6 +2,7 @@ package ly.anoma.hex.keyboard
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -29,6 +30,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputMethodManager
@@ -47,7 +49,9 @@ import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.DictationFixStore
+import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.DictationPlace
+import ly.anoma.hex.speech.FieldWords
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.Signature
 import ly.anoma.hex.speech.SpeechPhase
@@ -162,6 +166,7 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.SWIFTKEY_LAYOUT) engine.swiftKeyLayoutChanged()
         if (key == TypingPreferences.COMPACT_GERMAN) engine.compactGermanChanged()
         if (key == TypingPreferences.HUNGARIAN_QWERTY) engine.hungarianQwertyChanged()
+        if (key == TypingPreferences.SPLIT_UNFOLDED) engine.splitChanged()
         // Labs › Keyboard › Arabic layout: turning it on or off draws العربية's keys, or the layout it falls back to.
         if (key == TypingPreferences.ARABIC_LAYOUT || key == TypingPreferences.KOREAN_LAYOUT) engine.configureTyping()
         if (key == TypingPreferences.LOCAL_CURRENCY) engine.localCurrencyChanged()
@@ -183,7 +188,8 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.HEX_KEY_LEFT) view?.hexKeySideChanged()
         if (key == TypingPreferences.USE_IMPORTED_WORDS || key == TypingPreferences.IMPORTED_WORDS) engine.personalWordsChanged()
         if (key == TypingPreferences.CLIPBOARD_HISTORY) clipKeeper.sync()
-        if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY) view?.toolsChanged()
+        if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY ||
+            key == TypingPreferences.CLIPBOARD_KEYS) view?.toolsChanged()
     }
     // The strip's Paste tool comes and goes with the clipboard (Labs › Keyboard › Keyboard tools): the
     // listener exists only while the lab is on and the input view is shown.
@@ -538,6 +544,18 @@ class HexKeyboard : InputMethodService() {
     internal fun pasteClipboard() {
         if (!engine.secure && currentInputConnection?.performContextMenuAction(android.R.id.paste) == true) engine.pasted()
     }
+    /** Labs › Keyboard › Clipboard keys' Copy: the selection, or the whole field when nothing is selected, as an ordinary
+     * copy (Android 13 and later show their own copied preview), so Clipboard history keeps it by its usual rules.
+     * Never in a password field; a field whose text Hex can't read (a terminal's `TYPE_NULL` editor) copies nothing. */
+    internal fun copyField() {
+        if (engine.secure) return
+        val ic = currentInputConnection ?: return
+        val text = ClipboardKeys.copied(ic.getSelectedText(0)) {
+            ic.getExtractedText(ExtractedTextRequest(), 0)?.text
+                ?: "${ic.getTextBeforeCursor(COPY_FALLBACK_CHARS, 0) ?: ""}${ic.getTextAfterCursor(COPY_FALLBACK_CHARS, 0) ?: ""}"
+        } ?: return
+        clipboard?.setPrimaryClip(ClipData.newPlainText(null, text))
+    }
     /** The strip's Settings tool: Hex opens on its Keyboard page, not Home. */
     internal fun openKeyboardSettings() = startActivity(Intent(this, MainActivity::class.java)
         .putExtra(MainActivity.EXTRA_PAGE, MainActivity.PAGE_KEYBOARD)
@@ -595,6 +613,27 @@ class HexKeyboard : InputMethodService() {
         view?.notice(StripNotice(getString(R.string.keyboard_note_swipe, language), getString(R.string.keyboard_note_dismiss),
             tap = {}, dismiss = {}))
     }
+    /** The next dictation's options. With Labs › Dictation › Words in the field on, the names and terms around the
+     * cursor and in the selection join its hints, read once now and dropped with the dictation: never in a password,
+     * email or number field, a terminal's, or one that asks not to be learned from. Nothing read is kept or logged. */
+    private fun dictationOptions(): SpeechOptions {
+        val options = preferences.options(nextEnglish)
+        if (!preferences.fieldWords) return options
+        val editor = currentInputEditorInfo ?: return options
+        val kind = FieldTyping.of(editor.inputType, editor.imeOptions)
+        if (!FieldWords.allowed(kind.secure, kind.words, kind.keyEvents, kind.learns)) return options
+        val ic = currentInputConnection ?: return options
+        // Each read waits on the app's main thread (up to 2 s) before the microphone opens, so the selection is asked
+        // for only while the one the field last reported is unknown or not empty, as KeyboardEngine does.
+        val start = engine.selectionStart
+        val end = engine.selectionEnd
+        val selected = if (start >= 0 && end >= 0 && start == end) null else ic.getSelectedText(0)?.toString()
+        val text = FieldWords.around(ic.getTextBeforeCursor(FieldWords.BEFORE, 0)?.toString(), selected,
+            ic.getTextAfterCursor(FieldWords.AFTER, 0)?.toString())
+        // German capitalizes every noun, so a capital alone says nothing about a name there.
+        val capitals = DictationLanguage.German !in options.languages
+        return options.withFieldHints(FieldWords.extract(text, options.recognitionHints, capitals))
+    }
     internal fun beginSpeech(): Boolean {
         if (engine.secure || currentInputConnection == null || !capture.canStart ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -602,7 +641,7 @@ class HexKeyboard : InputMethodService() {
             return false
         }
         engine.clearForDictation()
-        capture.start(preferences.options(nextEnglish), field.current)
+        capture.start(dictationOptions(), field.current)
         nextEnglish = null
         return true
     }
@@ -632,7 +671,7 @@ class HexKeyboard : InputMethodService() {
         }
         if (blocked != null) { voice.status(SpeechPhase.Idle, blocked); return }
         engine.clearForDictation()
-        capture.start(preferences.options(nextEnglish), field.current)
+        capture.start(dictationOptions(), field.current)
         nextEnglish = null
     }
     /** The bar's ✓: finish the dictation, or start one again after a blocked or failed start. */
@@ -884,5 +923,7 @@ class HexKeyboard : InputMethodService() {
         const val KEPT_MS = 120_000L
         /** Labs › Keyboard › Learn new words' line gives the strip back after this long. */
         const val LEARNED_NOTICE_MS = 4_000L
+        /** Clipboard keys' Copy reads this much either side of the cursor from an editor with no extracted text. */
+        const val COPY_FALLBACK_CHARS = 10_000
     }
 }

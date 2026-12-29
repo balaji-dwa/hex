@@ -14,7 +14,7 @@ use crate::app_settings::AppSettings;
 use crate::control::{
     self, CaptureReport, CaptureSnapshot, CaptureState, ControlCall, ControlCommand, ControlError,
     ControlReply, ControlResponse, FeatureReport, ListenerReport, MeetingReport, ModelReport, Pane,
-    PermissionReport, StatusReport, WindowReport, settings,
+    PermissionReport, RemoteStatusReport, StatusReport, WindowReport, settings,
 };
 use crate::desktop::host::{DesktopAction, DesktopUpdateStatus};
 use crate::desktop::onboarding::PermissionState;
@@ -179,6 +179,9 @@ impl Pump {
             ControlCommand::Screenshot { pick } => screenshot(pick, reply),
             ControlCommand::MeetingRecord { title } => self.meeting(false, title, None, reply),
             ControlCommand::MeetingStop { id } => self.meeting(true, None, id.as_deref(), reply),
+            ControlCommand::MeetingMicrophone { muted, id } => {
+                Some(self.meeting_microphone(muted, id.as_deref()))
+            }
             ControlCommand::MeetingDelete { id } => {
                 Some(control::meeting_deleted(crate::meeting::delete(&id)))
             }
@@ -227,11 +230,15 @@ impl Pump {
             ControlCommand::SettingsApply { values } => {
                 Some(reply_with(self.apply_settings(&values)))
             }
-            ControlCommand::ModelList => {
-                Some(reply_with(load().map(|settings| ControlReply::Models {
-                    models: control::model_infos(&settings.transcription),
-                })))
-            }
+            ControlCommand::ModelList => Some(reply_with(load().map(|settings| {
+                let mut models = control::model_infos(&settings.transcription);
+                if crate::app_settings::remote_transcription_enabled(&settings) {
+                    for model in &mut models {
+                        model.selected = false;
+                    }
+                }
+                ControlReply::Models { models }
+            }))),
             ControlCommand::ModelUse { model, language } => {
                 let (selection, languages) = match load().and_then(|settings| {
                     control::model_request(&settings, &model, language.as_deref())
@@ -437,6 +444,29 @@ impl Pump {
         None
     }
 
+    /// `hex meetings mute|unmute` (Labs › Mute the microphone while
+    /// recording): flips the switch here, as the recording capsule does, so
+    /// `hex status` reads it at once, then hands the recorder the same request.
+    fn meeting_microphone(&mut self, muted: bool, expected_id: Option<&str>) -> ControlReply {
+        let (request, answer) = match control::meetings::plan_mute(
+            &self.meeting_state,
+            control::meetings::MuteGates::current(),
+            muted,
+            expected_id,
+        ) {
+            Ok(planned) => planned,
+            Err(reply) => return reply,
+        };
+        let before = crate::meeting::microphone_muted();
+        crate::meeting::set_microphone_muted(muted);
+        if let Err(error) = self.runtime.meeting(request) {
+            crate::meeting::set_microphone_muted(before);
+            return ControlReply::error("unavailable", error);
+        }
+        self.meeting_dirty = true;
+        answer
+    }
+
     /// `hex meetings import` (Labs › Import audio from the command line):
     /// hands the file to the recorder, answering with the new meeting's id
     /// once it is on its way. Meetings shows any later failure, as for
@@ -621,13 +651,9 @@ fn listener_command(
             listener_ready(&runtime)?;
             let microphone = connected_microphone(mic.as_deref())?;
             let (print, printed) = control::PrintReply::channel();
-            // A printing start answers only when its dictation ends; a
-            // printing stop answers once the recording stopped.
-            let wait = if printing_start {
-                control::PRINT_START_WAIT
-            } else {
-                control::PRINT_WAIT
-            };
+            // A printing start waits inside the recording's bounded length; a
+            // printing stop has no deadline and waits for the transcript.
+            let wait = printing_start.then_some(control::PRINT_START_WAIT);
             match ask(&runtime, |reply| RecognitionControl::Capture {
                 action,
                 print: Some(print),
@@ -676,10 +702,10 @@ fn listener_command(
 fn screenshot(pick: bool, reply: &SyncSender<ControlResponse>) -> Option<ControlReply> {
     #[cfg(hex_capture)]
     {
-        if !crate::labs::screenshots() {
+        if !crate::labs::capture() {
             return Some(ControlReply::error(
                 "disabled",
-                "Labs › Screenshots is off; turn it on with `hex settings set labs.screenshots on`",
+                "Labs › Capture is off; turn it on with `hex settings set labs.capture on`",
             ));
         }
         if pick {
@@ -1013,6 +1039,17 @@ fn status(
     let open = window.is_visible();
     let settings = &published.settings;
     let setup = crate::desktop::onboarding::status(&settings.transcription);
+    let remote_dictation = crate::app_settings::remote_transcription_enabled(settings);
+    let readiness = crate::app_settings::remote_readiness(settings);
+    let remote = crate::app_settings::remote_dictation_available(settings).then(|| {
+        let selected = &settings.remote_transcription;
+        RemoteStatusReport {
+            backend: selected.backend,
+            model: selected.model_label(),
+            readiness,
+            use_for: selected.use_for,
+        }
+    });
     Ok(ControlReply::Status(Box::new(StatusReport {
         app_version: crate::VERSION.into(),
         pid: std::process::id(),
@@ -1052,7 +1089,11 @@ fn status(
             ready: setup.ready(),
             microphone: permission(setup.microphone),
             accessibility: permission(setup.accessibility),
-            transcription_model: setup.transcription_model,
+            transcription_model: if remote_dictation {
+                readiness.is_ready()
+            } else {
+                setup.transcription_model
+            },
         },
         window: WindowReport {
             open,
@@ -1061,6 +1102,7 @@ fn status(
         update: control::update_label(&published.update_status).into(),
         labs: crate::labs::active_names(settings),
         capabilities: crate::rune_ui::capabilities(),
+        remote,
     })))
 }
 
