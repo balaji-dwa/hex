@@ -54,6 +54,7 @@ pub(super) const TRAFFIC_LIGHTS: (f32, f32) =
 struct Panel {
     epoch: u64,
     open: bool,
+    refined: bool,
     pending_close: u64,
     size: (f32, f32),
     listing: Listing,
@@ -249,7 +250,7 @@ pub(crate) fn toggle() {
             }
             return;
         }
-        if !crate::labs::screenshots() {
+        if !crate::labs::capture() {
             return;
         }
         let displays = screens::current();
@@ -258,6 +259,8 @@ pub(crate) fn toggle() {
             .map_or([0., 0., 800., 600.], |i| displays[i].visible);
         let (position, size) = frame(visible);
         s.size = size;
+        s.refined =
+            crate::labs::refined_navigation(&crate::app_settings::AppSettings::saved_labs());
         s.open = true;
         OPEN.store(true, Ordering::Release);
         s.actions = worker(handle, s.epoch);
@@ -281,7 +284,7 @@ fn worker(handle: &'static Handle, epoch: u64) -> Option<SyncSender<(Shot, Actio
         .spawn(move || {
             let mut previous = None;
             loop {
-                if !crate::labs::screenshots() {
+                if !crate::labs::capture() {
                     handle.app.update(move |s, _| {
                         if s.epoch == epoch {
                             s.close();

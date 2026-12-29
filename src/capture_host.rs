@@ -88,7 +88,7 @@ mod own_windows;
 #[cfg(test)]
 mod recording_tests;
 pub(crate) use microphone::recording_level;
-#[cfg(target_os = "macos")]
+#[cfg(hex_capture)]
 pub(crate) mod paste_source;
 mod permissions;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -643,7 +643,7 @@ fn shared_engine(
     thread::Builder::new()
         .name("capture-events".into())
         .spawn(move || log_events(received))?;
-    let made = Arc::new(scrawl_engine(events, Arc::new(ChosenTranscriber)));
+    let made = Arc::new(scrawl_engine(events, ChosenTranscriber::arc()));
     *engine = Some(made.clone());
     Ok(made)
 }
@@ -2124,10 +2124,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_host_is_absent_while_captures_are_off() {
-        // While captures are off, no host, engine, thread, or sink exists
-        // and the listener answers `feature-off`.
-        if !crate::app_settings::capture_on() {
+    fn the_host_is_absent_while_annotate_and_capture_are_off() {
+        // While Annotate and Labs › Capture are off, no host, engine, thread,
+        // or sink exists.
+        if !crate::app_settings::capture_on() && !crate::labs::capture() {
             assert!(CaptureHost::start(None, &Environment::for_test()).is_none());
         }
     }

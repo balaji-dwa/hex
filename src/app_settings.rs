@@ -24,11 +24,14 @@ mod meeting_folder;
 mod meetings;
 mod microphone_key;
 mod persistence;
+mod remote_transcription;
 mod screenshot_exports;
 mod screenshots;
 #[cfg(target_os = "linux")]
 pub(crate) use persistence::LaunchLoad;
 pub(crate) use persistence::LaunchNote;
+#[cfg(test)]
+pub(crate) use persistence::sort_keys;
 mod shortcut_repair;
 mod slots;
 mod typing_speed;
@@ -53,6 +56,8 @@ pub use meeting_folder::default_meeting_output_folder;
 pub use meetings::*;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
+pub(crate) use remote_transcription::valid_http_base_url;
+pub use remote_transcription::*;
 pub use screenshot_exports::*;
 pub use slots::{HotkeySlot, ShortcutRefusal, ShortcutValidationError, validate_shortcut};
 pub use typing_speed::{
@@ -215,7 +220,6 @@ pub enum UpdateChannel {
 }
 
 impl UpdateChannel {
-    #[cfg(test)]
     pub const ALL: [Self; 2] = [Self::Stable, Self::Dev];
 
     pub const fn name(self) -> &'static str {
@@ -379,6 +383,8 @@ pub struct AppSettings {
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
+    /// General's Remote Dictation settings: backend, use_for, model choices, and context.
+    pub remote_transcription: RemoteTranscriptionSettings,
     pub keyboard_model_switching: KeyboardModelSwitching,
     pub dictation_processing: DictationProcessingSettings,
     /// Retired Voice Action settings, kept untouched in `settings.json`.
@@ -408,8 +414,8 @@ pub struct AppSettings {
     pub experimental: ExperimentalSettings,
     /// The Labs features' own switches (`crate::labs`).
     pub labs: LabsSettings,
-    /// Labs › Screenshots' and screen recording's shortcuts, folder and
-    /// delivery choices on macOS, Windows and Linux.
+    /// Screenshots' and screen recording's shortcuts, folder and delivery
+    /// choices on macOS, Windows and Linux.
     pub screenshots: ScreenshotSettings,
     /// Start listening when Hex opens (Windows and Linux, where the
     /// listener can be off).
@@ -453,8 +459,8 @@ const STREAMING_ENGLISH_MIGRATION: &str = "streaming-english-model";
 /// Annotate became a default feature: on for everyone once.
 #[cfg(hex_capture)]
 const ANNOTATE_DEFAULT_MIGRATION: &str = "annotate-on-by-default";
-/// Labs › Screenshots' still timer used to default to 0 (Off). On macOS dev
-/// builds it now defaults to 2 seconds; the old automatic 0 becomes 2 once.
+/// Screenshots' still timer used to default to 0 (Off). On macOS it now
+/// defaults to 2 seconds; the old automatic 0 becomes 2 once.
 const SCREENSHOT_TIMER_DEFAULT_MIGRATION: &str = "screenshot-timer-default";
 const SCREENSHOT_FREEZE_MIGRATION: &str = "screenshot-freeze-default";
 /// Settings saved by an `anomaly.hex` build. Up to 2.3.1 Hex was
@@ -472,16 +478,16 @@ const MIGRATIONS: &[&str] = &[
     MEETING_SUMMARIES_MIGRATION,
     MEETING_LABS_SETTINGS_MIGRATION,
     labs::YEARLY_STATS_MERGE_MIGRATION,
+    labs::CAPTURE_LAB_MERGE_MIGRATION,
+    screenshots::CAPTURE_INTRO_SEEN_MIGRATION,
     SCREENSHOT_TIMER_DEFAULT_MIGRATION,
     SCREENSHOT_FREEZE_MIGRATION,
-    screenshots::SCREEN_RECORDING_LAB_MIGRATION,
+    labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
 ];
-/// Scrawl's settings were read into `capture` once. Left out of
-/// `MIGRATIONS` so new settings import them too.
+/// Scrawl's settings were read into `capture` once; left out of `MIGRATIONS` so new settings import them too.
 #[cfg(hex_capture)]
 const SCRAWL_IMPORT_MIGRATION: &str = "scrawl-capture-settings";
-/// Scrawl's router settings were read into `capture.routing` once: its own
-/// migration, as it came after the first import.
+/// Scrawl's router settings were read into `capture.routing` once: its own migration, as it came after the first import.
 #[cfg(hex_capture)]
 const SCRAWL_ROUTING_IMPORT_MIGRATION: &str = "scrawl-routing-settings";
 /// Meeting retention first saved `forever` as its default; that default is
@@ -544,6 +550,7 @@ impl Default for AppSettings {
             learn_from_corrections: dictation_defaults::default_learn_from_corrections(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
+            remote_transcription: RemoteTranscriptionSettings::default(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
             dictation_processing: DictationProcessingSettings::default(),
             retired_voice_action: None,
@@ -901,6 +908,7 @@ impl AppSettings {
         crate::labs::apply(&self.labs);
         #[cfg(target_os = "macos")]
         crate::translate::configure(self);
+        remote_transcription::apply_runtime(self);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
         {
@@ -1056,6 +1064,9 @@ impl AppSettings {
         self.migrate_meeting_summaries();
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
+        self.migrate_capture_lab();
+        self.migrate_capture_intro();
+        self.migrate_sidebar_search_lab();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1535,11 +1546,11 @@ mod tests {
         assert!(!settings.capture.enabled, "only once");
     }
 
-    /// The old dev default `screenshots.timer_seconds` 0 becomes the new
-    /// 2-second default once on macOS dev builds; valid nonzero delays stay,
-    /// and Off chosen under the new version survives later loads.
+    /// The old `screenshots.timer_seconds` 0 becomes the 2-second default once
+    /// on macOS; valid nonzero delays stay, and Off chosen under the new
+    /// version survives later loads.
     #[test]
-    fn the_old_screenshot_timer_default_becomes_two_once_on_macos_dev_builds() {
+    fn the_old_screenshot_timer_default_becomes_two_once_on_macos() {
         let old_migrations = || {
             let mut settings = AppSettings::default();
             settings
@@ -1551,7 +1562,7 @@ mod tests {
         let mut zero = old_migrations();
         zero.screenshots.timer_seconds = 0;
         zero.apply_one_time_migrations_with(|_| true);
-        if cfg!(target_os = "macos") && crate::dev_build::is_dev_build() {
+        if cfg!(target_os = "macos") {
             assert_eq!(zero.screenshots.timer_seconds, 2);
             assert!(zero.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
         } else {
@@ -1572,11 +1583,8 @@ mod tests {
             let mut stable = old_migrations();
             stable.screenshots.timer_seconds = 0;
             stable.apply_one_time_migrations_with(|_| true);
-            assert_eq!(
-                stable.screenshots.timer_seconds, 0,
-                "stable keeps its old immediate default"
-            );
-            assert!(!stable.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
+            assert_eq!(stable.screenshots.timer_seconds, 2);
+            assert!(stable.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION));
         }
 
         // Off chosen under the new version survives a restart: the saved
@@ -1697,37 +1705,101 @@ mod tests {
         assert!(AppSettings::default().has_migration(MEETING_LABS_SETTINGS_MIGRATION));
     }
 
-    /// The graduated New settings window switches and Inline settings search
-    /// load cleanly, are never written back, and the General agent setup's
-    /// finished flag still reads the key it first shipped under.
+    /// The retired Screenshots and Screen recording labs are one Capture lab
+    /// now: a saved switch turns Capture on once, and the old switches are
+    /// never written back.
     #[test]
-    fn retired_new_settings_window_keys_are_ignored_and_agents_done_keeps_its_alias() {
-        let settings: AppSettings = serde_json::from_str(
-            r#"{"labs":{"sidebar_search":true,"settings_rows":true,"settings_rows_icons":"none","new_settings_window":true,"new_settings_window_icons":"limited","settings_rows_agents_done":true}}"#,
+    fn retired_capture_labs_merge_into_capture_once() {
+        let migrated = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
+            settings.apply_one_time_migrations_with(|_| true);
+            assert!(settings.has_migration(labs::CAPTURE_LAB_MERGE_MIGRATION));
+            let written = serde_json::to_value(&settings).unwrap();
+            assert!(written["labs"].get("screenshots").is_none());
+            assert!(written["labs"].get("screen_recording").is_none());
+            assert!(settings.labs.screenshots.is_none());
+            assert!(settings.labs.screen_recording.is_none());
+            settings.labs
+        };
+        assert!(migrated(r#"{"labs":{"screenshots":true}}"#).capture);
+        assert!(migrated(r#"{"labs":{"screen_recording":true}}"#).capture);
+        assert!(!migrated(r#"{"labs":{"screenshots":false}}"#).capture);
+        assert!(!migrated(r#"{"labs":{"screen_recording":false}}"#).capture);
+        assert!(!migrated("{}").capture);
+
+        // A later choice sticks, even beside stale retired switches.
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"labs":{"capture":false,"screenshots":true,"screen_recording":true},"migrations":["capture-lab-merge"]}"#,
         )
         .unwrap();
-        assert!(settings.labs.new_settings_window_agents_done);
-        let written = serde_json::to_value(&settings).unwrap();
-        for retired in [
-            "sidebar_search",
-            "settings_rows",
-            "settings_rows_icons",
-            "new_settings_window",
-            "new_settings_window_icons",
-        ] {
-            assert!(
-                written["labs"].get(retired).is_none(),
-                "{retired} is never written"
-            );
-        }
-        assert_eq!(
-            written["labs"]["new_settings_window_agents_done"],
-            serde_json::json!(true)
-        );
+        settings.apply_one_time_migrations_with(|_| true);
+        assert!(!settings.labs.capture);
+        assert!(settings.labs.screenshots.is_none());
+        assert!(settings.labs.screen_recording.is_none());
+        assert!(AppSettings::default().has_migration(labs::CAPTURE_LAB_MERGE_MIGRATION));
+    }
 
-        let current: AppSettings =
-            serde_json::from_str(r#"{"labs":{"new_settings_window_agents_done":true}}"#).unwrap();
-        assert!(current.labs.new_settings_window_agents_done);
+    /// The one-time Capture intro is skipped by people who already had
+    /// Capture (or the retired Screenshots / Screen recording labs) on, while
+    /// fresh installs and people turning Capture on later see it.
+    #[test]
+    fn capture_intro_migration_skips_only_existing_capture_users() {
+        let defaults = AppSettings::default();
+        assert!(defaults.has_migration(screenshots::CAPTURE_INTRO_SEEN_MIGRATION));
+        assert!(!defaults.screenshots.intro_seen);
+
+        let migrated = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
+            settings.apply_one_time_migrations_with(|_| true);
+            assert!(settings.has_migration(screenshots::CAPTURE_INTRO_SEEN_MIGRATION));
+            settings
+        };
+
+        let legacy_screenshots = migrated(r#"{"labs":{"screenshots":true}}"#);
+        assert!(legacy_screenshots.labs.capture);
+        assert!(legacy_screenshots.screenshots.intro_seen);
+
+        let legacy_recording = migrated(r#"{"labs":{"screen_recording":true}}"#);
+        assert!(legacy_recording.labs.capture);
+        assert!(legacy_recording.screenshots.intro_seen);
+
+        let capture_on = migrated(r#"{"labs":{"capture":true}}"#);
+        assert!(capture_on.screenshots.intro_seen);
+
+        let capture_off = migrated(r#"{"labs":{"capture":false}}"#);
+        assert!(!capture_off.screenshots.intro_seen);
+
+        let mut already_migrated: AppSettings = serde_json::from_str(
+            r#"{"labs":{"capture":true},"screenshots":{"intro_seen":false},"migrations":["capture-intro-seen"]}"#,
+        )
+        .unwrap();
+        already_migrated.apply_one_time_migrations_with(|_| true);
+        assert!(!already_migrated.screenshots.intro_seen);
+    }
+
+    /// The retired Inline settings search lab is part of New settings window
+    /// now: a saved switch turns that lab on once, and is never written back.
+    #[test]
+    fn retired_sidebar_search_becomes_new_settings_window_once() {
+        let migrated = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
+            settings.apply_one_time_migrations_with(|_| true);
+            assert!(settings.has_migration(labs::SIDEBAR_SEARCH_MERGE_MIGRATION));
+            let written = serde_json::to_value(&settings).unwrap();
+            assert!(written["labs"].get("sidebar_search").is_none());
+            settings.labs
+        };
+        assert!(migrated(r#"{"labs":{"sidebar_search":true}}"#).new_settings_window);
+        assert!(!migrated(r#"{"labs":{"sidebar_search":false}}"#).new_settings_window);
+        assert!(!migrated("{}").new_settings_window);
+
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"labs":{"new_settings_window":false,"sidebar_search":true},"migrations":["sidebar-search-merge"]}"#,
+        )
+        .unwrap();
+        settings.apply_one_time_migrations_with(|_| true);
+        assert!(!settings.labs.new_settings_window, "a later choice sticks");
+        assert!(AppSettings::default().has_migration(labs::SIDEBAR_SEARCH_MERGE_MIGRATION));
     }
 
     /// The retired Yearly stats lab is part of Dictation stats now: a saved
@@ -1985,10 +2057,10 @@ mod tests {
     }
 
     /// A saved Screenshots record shortcut and Annotate's own capture
-    /// shortcuts never share a key, whether Annotate or the Lab is on:
-    /// turning either on can't leave the record shortcut dead and let
-    /// Annotate record the whole screen. Other shortcuts see the record key
-    /// only while a recording is available.
+    /// shortcuts never share a key while Capture is on, whether Annotate is
+    /// on or off: turning Annotate on can't leave the record shortcut dead and
+    /// let Annotate record the whole screen. Other shortcuts see the record
+    /// key while Capture is on.
     #[test]
     fn the_record_shortcut_and_annotates_capture_shortcuts_never_share_a_key() {
         let key = |label: &str| HotkeyKey {
@@ -2020,11 +2092,10 @@ mod tests {
         };
         settings.capture.replay_hotkey = Some(replay.clone());
         settings.screenshots.record_hotkey = Some(record.clone());
-        // With Screen recording off, the saved record shortcut doesn't hold
-        // Annotate's keys; turning Screen recording on clears one Annotate
-        // took.
+        // With Capture off, the saved record shortcut holds no key.
         assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
         assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
+        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
         // The record check counts Annotate's saved capture shortcut while
         // Annotate is on, and on macOS always because its tap isn't filtered
         // at runtime; replay is macOS-only.
@@ -2036,19 +2107,12 @@ mod tests {
             settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &replay),
             cfg!(target_os = "macos")
         );
-        // Another shortcut only sees the record key while the independent
-        // Screen recording Lab is on.
-        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-        settings.labs.screenshots = true;
-        assert!(!settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-        assert!(!settings.hotkey_in_use(HotkeySlot::Capture, &record));
-        assert!(!settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
-        settings.labs.screen_recording = true;
-        assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
-        // With Screen recording on, Annotate's checks count it, Annotate on
-        // or off.
+        // With Capture on, the record shortcut holds its key against Annotate
+        // and other shortcuts even with Annotate off.
+        settings.labs.capture = true;
         assert!(settings.hotkey_in_use(HotkeySlot::Capture, &record));
         assert!(settings.hotkey_in_use(HotkeySlot::CaptureReplay, &record));
+        assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
         settings.capture.enabled = true;
         assert!(settings.hotkey_in_use(HotkeySlot::RawDictation, &record));
         assert!(settings.hotkey_in_use(HotkeySlot::ScreenshotRecord, &settings.capture.hotkey));
@@ -2062,12 +2126,13 @@ mod tests {
     /// capture shortcuts were kept apart has its record shortcut cleared on
     /// load: Annotate's shortcut isn't filtered at runtime, so the chord
     /// would still record the whole screen, and a replay saved on the record
-    /// chord turned replay off even with the Lab off (its default).
+    /// chord turned replay off even with replay at its default off switch.
     #[test]
     fn a_saved_record_shortcut_sharing_annotates_chord_is_cleared_on_load() {
         let dir = TestSettingsDir::new("record-shortcut-overlap");
         let load = |record: HotkeyBinding, replay: Option<HotkeyBinding>| {
             let mut settings = AppSettings::default();
+            settings.labs.capture = true;
             settings.labs.annotate_replay = true;
             settings.capture.replay_hotkey = replay;
             settings.screenshots.record_hotkey = Some(record);
@@ -2097,22 +2162,15 @@ mod tests {
             serde_json::Value::Null
         );
 
-        let (saved, loaded) = load(replay.clone(), Some(replay.clone()));
+        let (_, loaded) = load(replay.clone(), Some(replay.clone()));
         if cfg!(target_os = "macos") {
-            let mut lab = saved.clone();
-            lab.labs.screenshots = true;
-            assert!(
-                !lab.hotkey_in_use(HotkeySlot::CaptureReplay, &replay),
-                "Screenshots alone does not reserve the recording shortcut"
-            );
-            lab.labs.screen_recording = true;
-            assert!(lab.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
             assert_eq!(loaded.screenshots.record_hotkey, None);
+            assert!(!loaded.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
         } else {
             // Replay is macOS-only; its saved chord cannot claim a portable shortcut.
             assert_eq!(loaded.screenshots.record_hotkey.as_ref(), Some(&replay));
+            assert!(loaded.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
         }
-        assert!(!loaded.hotkey_in_use(HotkeySlot::CaptureReplay, &replay));
 
         // Any other chord stays saved.
         let (_, loaded) = load(replay.clone(), None);
@@ -2144,116 +2202,63 @@ mod tests {
         }
     }
 
-    /// Upgrading from the combined Screenshots Lab preserves recording, its
-    /// shortcut and its preferences only when recording was available before,
-    /// and records the migration so a later opt-out sticks.
+    /// Old settings files listing the retired screenshot labs or the legacy
+    /// screen-recording migration still load cleanly and keep working.
     #[test]
-    #[cfg(all(target_os = "macos", hex_capture))]
-    fn screen_recording_lab_migration_preserves_legacy_recording() {
-        let migration = screenshots::SCREEN_RECORDING_LAB_MIGRATION;
-        let dir = TestSettingsDir::new("screen-recording-lab");
-        let custom = HotkeyBinding {
-            modifiers: HotkeyModifiers {
-                command: Some(ModifierSide::Either),
-                shift: Some(ModifierSide::Either),
-                ..HotkeyModifiers::default()
-            },
-            key: Some(HotkeyKey {
-                code: 25,
-                label: "9".into(),
-            }),
-        };
-        let legacy = |screenshots: bool, annotate: bool, record: serde_json::Value| {
-            let mut value = serde_json::to_value(AppSettings::default()).unwrap();
-            value["labs"]["screenshots"] = serde_json::json!(screenshots);
-            value["capture"]["enabled"] = serde_json::json!(annotate);
-            value["labs"]
-                .as_object_mut()
-                .unwrap()
-                .remove("screen_recording");
-            value["migrations"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|id| id.as_str() != Some(migration));
-            value["screenshots"]["record_hotkey"] = record;
-            fs::write(&dir.path, serde_json::to_vec(&value).unwrap()).unwrap();
-            AppSettings::load_from(&dir.path).unwrap()
-        };
-
-        let loaded = legacy(true, true, serde_json::to_value(&custom).unwrap());
-        assert!(loaded.labs.screen_recording);
-        assert_eq!(loaded.screenshots.record_hotkey, Some(custom.clone()));
-        assert!(loaded.migrations.iter().any(|id| id == migration));
-        let written: serde_json::Value =
-            serde_json::from_slice(&fs::read(&dir.path).unwrap()).unwrap();
-        assert_eq!(written["labs"]["screen_recording"], true);
-        assert_eq!(
-            written["screenshots"]["record_hotkey"],
-            serde_json::to_value(&custom).unwrap()
-        );
-
-        // Turning the Lab off after the migration sticks on the next load.
-        let mut off = loaded.clone();
-        off.labs.screen_recording = false;
-        fs::write(&dir.path, serde_json::to_vec(&off).unwrap()).unwrap();
+    fn retired_screenshot_labs_and_legacy_migration_load_cleanly() {
+        let dir = TestSettingsDir::new("retired-screenshot-labs");
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["labs"]["screenshots"] = serde_json::json!(true);
+        value["labs"]["screen_recording"] = serde_json::json!(true);
+        value["labs"]["screenshot_auto_close"] = serde_json::json!(true);
+        value["labs"]["screenshot_copy_closes"] = serde_json::json!(false);
+        value["labs"]["unified_capture"] = serde_json::json!(true);
+        value["migrations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|id| id.as_str() != Some(labs::CAPTURE_LAB_MERGE_MIGRATION));
+        value["migrations"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("screen-recording-lab"));
+        fs::write(&dir.path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = AppSettings::load_from(&dir.path).unwrap();
+        let no_backup = fs::read_dir(&dir.directory)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".unreadable-"));
+        assert!(no_backup, "retired labs need no backup");
+        assert!(loaded.labs.capture, "the retired labs merge into Capture");
+        assert!(loaded.has_migration(labs::CAPTURE_LAB_MERGE_MIGRATION));
         assert!(
-            !AppSettings::load_from(&dir.path)
-                .unwrap()
-                .labs
-                .screen_recording
+            loaded.screenshots.copy_closes,
+            "a retired lab value leaves the new default on"
         );
-
-        // A legacy file where recording wasn't active does not enable the Lab.
-        let inactive = legacy(true, false, serde_json::Value::Null);
-        assert!(!inactive.labs.screen_recording);
-        assert!(inactive.screenshots.record_hotkey.is_none());
-        let inactive = legacy(false, true, serde_json::to_value(&custom).unwrap());
-        assert!(!inactive.labs.screen_recording);
-        assert_eq!(inactive.screenshots.record_hotkey, Some(custom));
-
-        // An explicitly cleared recording shortcut stays cleared even while
-        // the inherited Lab turns on.
-        let cleared = legacy(true, true, serde_json::Value::Null);
-        assert!(cleared.labs.screen_recording);
-        assert!(cleared.screenshots.record_hotkey.is_none());
+        if cfg!(hex_capture) {
+            assert!(loaded.screen_recording_on());
+        }
+        // The retired settings keys load as defaults and serialize out.
+        let output = serde_json::to_value(&loaded).unwrap();
+        assert!(output["labs"].get("screenshots").is_none());
+        assert!(output["labs"].get("screen_recording").is_none());
+        assert!(output["labs"].get("screenshot_copy_closes").is_none());
     }
 
     #[test]
     #[cfg(all(not(target_os = "macos"), hex_capture))]
-    fn non_mac_screen_recording_ignores_legacy_migration_and_keeps_shortcut_with_annotate_off() {
+    fn non_mac_screen_recording_keeps_shortcut_with_annotate_off() {
         let dir = TestSettingsDir::new("screen-recording-portable");
-        let migration = screenshots::SCREEN_RECORDING_LAB_MIGRATION;
-
-        // A legacy file with both old switches on still starts the Lab off.
-        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
-        legacy["labs"]["screenshots"] = serde_json::json!(true);
-        legacy["capture"]["enabled"] = serde_json::json!(true);
-        legacy["labs"]
-            .as_object_mut()
-            .unwrap()
-            .remove("screen_recording");
-        legacy["migrations"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|id| id.as_str() != Some(migration));
-        fs::write(&dir.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let loaded = AppSettings::load_from(&dir.path).unwrap();
-        assert!(
-            !loaded.labs.screen_recording,
-            "the Mac legacy migration never enables recording here"
-        );
-        assert!(!loaded.screen_recording_on());
 
         // With Annotate off, a configured record shortcut on Annotate's saved
         // chord still loads and takes effect; with Annotate on, it is cleared.
         let chord = HotkeyBinding::capture_default();
         let mut portable = AppSettings::default();
         portable.capture.enabled = false;
-        portable.labs.screenshots = false;
-        portable.labs.screen_recording = true;
+        portable.labs.capture = true;
         portable.screenshots.record_hotkey = Some(chord.clone());
         fs::write(&dir.path, serde_json::to_vec(&portable).unwrap()).unwrap();
         let loaded = AppSettings::load_from(&dir.path).unwrap();
+        assert!(loaded.labs.capture);
         assert!(loaded.screen_recording_on());
         assert_eq!(loaded.screenshots.record_hotkey, Some(chord.clone()));
         assert_eq!(loaded.active_screenshot_record_hotkey(), Some(&chord));

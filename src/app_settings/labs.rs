@@ -28,6 +28,34 @@ impl CapsLockLight {
     }
 }
 
+/// Which rows lead with an icon under Labs › New settings window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRowsIcons {
+    /// Every row that has an icon shows it.
+    All,
+    /// Only General's groups of unlike rows (Transcription, App, Agents) keep
+    /// theirs; the rest read by their heading.
+    Limited,
+    /// No row shows an icon.
+    #[default]
+    None,
+}
+
+impl SettingsRowsIcons {
+    /// Every choice, in the order the window shows them.
+    pub const ALL: [Self; 3] = [Self::All, Self::Limited, Self::None];
+
+    /// The English label the window shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Limited => "Limited",
+            Self::None => "None",
+        }
+    }
+}
+
 /// How a normal dictation's text is written (Labs › Dictation style): the
 /// iPhone app's four styles. Every choice is punctuation and case rules
 /// only, with no model.
@@ -100,7 +128,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.slippy_hud`, `labs.fn_slippy`, `labs.slippy_tasks`, `labs.new_settings_window`, `labs.new_settings_window_icons`, `labs.settings_rows`, `labs.settings_rows_icons`, `labs.sidebar_search`, and the earlier graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, `labs.live_chapters`, `labs.meeting_import`, `labs.transcript_edits`, `labs.meeting_speaker_names`, `labs.failure_notices`, `labs.confirm_long_cancels`, `labs.meeting_indicator_display`, `labs.calendar_bulk_select`, `labs.paste_last_picker`, `labs.slippy_hud`, `labs.fn_slippy`, `labs.slippy_tasks`, `labs.screenshots` and `labs.screen_recording` (migrated once into `labs.capture`), `labs.screenshot_auto_close`, `labs.screenshot_copy_closes`, `labs.unified_capture`, and the earlier graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -338,13 +366,10 @@ pub struct LabsSettings {
     /// On Wayland, a screen capture asks the desktop for the monitor under the
     /// pointer, and each monitor keeps its own ScreenCast choice (Linux).
     pub annotate_pointer_screen: bool,
-    /// The capture toolbar opens from a shortcut on macOS; direct capture
-    /// shortcuts, still settings and delivery live under `screenshots.*`.
-    pub screenshots: bool,
-    /// Records the screen independently of Annotate and Screenshots, with its
-    /// own shortcut, settings and start/stop flow (macOS, Windows and Linux
-    /// capture builds; Labs › Screen recording).
-    pub screen_recording: bool,
+    /// Turn on Capture: screenshots, OCR text copy, and screen recording with
+    /// the unified capture bar and 30-second auto-close cards on macOS; screen
+    /// recording on Windows and Linux (Labs › Capture, off by default).
+    pub capture: bool,
     /// A written Annotate capture copies as one light zip file (macOS,
     /// Linux, and Windows).
     pub copy_capture_zip: bool,
@@ -397,6 +422,11 @@ pub struct LabsSettings {
     /// audio as Speaker 1, Speaker 2, and so on, using ephemeral in-RAM
     /// embeddings that never touch disk (every OS; Labs › Speaker diarization).
     pub speaker_diarization: bool,
+    /// With Speaker names and Speaker diarization on, voice clusters still
+    /// run after the call app named someone, and a cluster whose clean named
+    /// speech is consistently one person names that person's other lines
+    /// (macOS and Windows; Labs › Name voices from call apps, issue 4473).
+    pub speaker_voice_names: bool,
     /// A meeting's computer audio records one app or one output device
     /// instead of every output (every OS; Labs › Choose meeting audio).
     pub meeting_audio_source: bool,
@@ -452,8 +482,16 @@ pub struct LabsSettings {
     /// Auto picks only among `auto_languages` on a model that can be
     /// limited (Labs › Only my languages).
     pub only_my_languages: bool,
-    /// The agent setup on General is finished (a prompt was copied), so its
-    /// steps fold away.
+    /// Every settings view in flat groups, with General grouped by job, plainer
+    /// names and one-click controls (Labs › New settings window).
+    /// Also read from the key this lab first shipped under.
+    #[serde(alias = "settings_rows")]
+    pub new_settings_window: bool,
+    /// Labs › New settings window: which rows lead with an icon.
+    #[serde(alias = "settings_rows_icons")]
+    pub new_settings_window_icons: SettingsRowsIcons,
+    /// Labs › New settings window: the agent setup on General is finished
+    /// (a prompt was copied), so its steps fold away.
     #[serde(alias = "settings_rows_agents_done")]
     pub new_settings_window_agents_done: bool,
     /// Labs › Translate: hold `translate_hotkey` to translate a dictation
@@ -473,6 +511,11 @@ pub struct LabsSettings {
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
     pub auto_languages: Vec<String>,
+    /// General's speech model picker offers Remote Dictation sources
+    /// (OpenCode Console, Custom API, local OpenCode), listener dictations
+    /// may use the selected remote backend, and full Annotate screen captures
+    /// may use it too (every OS; Labs › Remote dictation).
+    pub remote_dictation: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -481,8 +524,8 @@ pub struct LabsSettings {
     /// (Labs › Install agent skill from Annotate).
     pub annotate_agent_install: bool,
     /// Pressing the Annotate shortcut while a finished capsule shows Paste,
-    /// with no list open, pastes as clicking Paste does (macOS; Labs ›
-    /// Shortcut pastes a capture).
+    /// with no list open, pastes as clicking Paste does (macOS and Windows;
+    /// Labs › Shortcut pastes a capture).
     pub annotate_shortcut_pastes: bool,
     /// A capture's suggestions lead with the session the last capture of the
     /// same site, terminal folder or app was sent to by hand (Labs › Suggest
@@ -496,14 +539,10 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
-    /// A screenshot card left alone in the corner closes by itself after a
-    /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
-    /// screenshot cards).
-    pub screenshot_auto_close: bool,
-    /// With Screenshots on, the screenshot and record shortcuts open one picker
-    /// with a capture bar, a finer crosshair, Shift to annotate, and a Trash
-    /// target while dragging a card (macOS; Labs › Unified capture).
-    pub unified_capture: bool,
+    /// Holding Shift alone while a screen recording runs draws short-lived
+    /// ink as the pointer moves over the recorded area, without a click
+    /// (macOS; Labs › Draw with Shift alone).
+    pub recording_shift_ink: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -533,6 +572,9 @@ pub struct LabsSettings {
     /// Calendar invitations the user hasn't answered stay out of upcoming
     /// meetings, reminders, and call matching (macOS, issue 4026).
     pub hide_unanswered_invites: bool,
+    /// Google Meet calls joined from Hex open in the event calendar's
+    /// Google account (`authuser`), when it names one (macOS, issue 4444).
+    pub meet_calendar_account: bool,
     /// The menu bar offers Pause Hex, which makes every capture shortcut
     /// inert until Resume (macOS).
     pub pause_menu: bool,
@@ -608,6 +650,21 @@ pub struct LabsSettings {
     /// heatmap are part of Dictation stats now. Never written.
     #[serde(skip_serializing)]
     pub yearly_stats: Option<bool>,
+    /// Retired: `labs.sidebar_search`, read into `new_settings_window` once by the
+    /// `sidebar-search-merge` migration, since the inline sidebar search is
+    /// part of New settings window now. Never written.
+    #[serde(skip_serializing)]
+    pub sidebar_search: Option<bool>,
+    /// Retired: `labs.screenshots`, read into `capture` once by the
+    /// `capture-lab-merge` migration, since screenshots and recording are one
+    /// Capture lab now. Never written.
+    #[serde(skip_serializing)]
+    pub screenshots: Option<bool>,
+    /// Retired: `labs.screen_recording`, read into `capture` once by the
+    /// `capture-lab-merge` migration, since screenshots and recording are one
+    /// Capture lab now. Never written.
+    #[serde(skip_serializing)]
+    pub screen_recording: Option<bool>,
 }
 
 /// Default loopback origin offered by Labs › Team sign-in for local backend tests.
@@ -632,7 +689,39 @@ pub const KEEP_MICROPHONE_OPEN_SECONDS: [u32; 5] = [30, 60, 180, 300, 1_800];
 /// rollup and year heatmap are part of the one lab now.
 pub(super) const YEARLY_STATS_MERGE_MIGRATION: &str = "yearly-stats-merge";
 
+/// The retired Inline settings search lab merged into New settings window:
+/// its sidebar field is part of the one lab now.
+pub(super) const SIDEBAR_SEARCH_MERGE_MIGRATION: &str = "sidebar-search-merge";
+
+/// The retired Screenshots and Screen recording labs merged into Capture:
+/// screenshots, OCR text copy, and screen recording are one lab now.
+pub(super) const CAPTURE_LAB_MERGE_MIGRATION: &str = "capture-lab-merge";
+
 impl AppSettings {
+    /// A saved `labs.screenshots` or `labs.screen_recording` reads into
+    /// `labs.capture` once, so someone who had either on keeps Capture without
+    /// a second switch. A later choice sticks.
+    pub(super) fn migrate_capture_lab(&mut self) {
+        if !self.has_migration(CAPTURE_LAB_MERGE_MIGRATION) {
+            self.labs.capture |=
+                self.labs.screenshots == Some(true) || self.labs.screen_recording == Some(true);
+            self.migrations.push(CAPTURE_LAB_MERGE_MIGRATION.into());
+        }
+        self.labs.screenshots = None;
+        self.labs.screen_recording = None;
+    }
+
+    /// A saved `labs.sidebar_search` reads into `labs.new_settings_window` once, so
+    /// someone who had the inline search on keeps it without a second
+    /// switch. A later choice sticks.
+    pub(super) fn migrate_sidebar_search_lab(&mut self) {
+        if !self.has_migration(SIDEBAR_SEARCH_MERGE_MIGRATION) {
+            self.labs.new_settings_window |= self.labs.sidebar_search == Some(true);
+            self.migrations.push(SIDEBAR_SEARCH_MERGE_MIGRATION.into());
+        }
+        self.labs.sidebar_search = None;
+    }
+
     /// A saved `labs.yearly_stats` reads into `labs.history_stats` once, so
     /// someone who had Yearly stats on keeps their heatmap and all-time
     /// totals without a second switch. A later choice sticks.
@@ -804,20 +893,22 @@ impl Default for LabsSettings {
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
             only_my_languages: false,
+            new_settings_window: false,
+            new_settings_window_icons: SettingsRowsIcons::None,
             new_settings_window_agents_done: false,
             translate: false,
             local_ocr: false,
             keyboard_shortcuts: false,
             refined_navigation: false,
             auto_languages: Vec::new(),
+            remote_dictation: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
-            screenshot_auto_close: false,
-            unified_capture: false,
+            recording_shift_ink: false,
             api_processing: false,
             api_timestamps: false,
             team_auth: false,
@@ -827,6 +918,7 @@ impl Default for LabsSettings {
             model_switch_shortcut: false,
             calendar_menu: false,
             hide_unanswered_invites: false,
+            meet_calendar_account: false,
             pause_menu: false,
             dictation_menu: false,
             voice_prompt: false,
@@ -845,8 +937,7 @@ impl Default for LabsSettings {
             gnome_meeting_capsules: false,
             gnome_annotate: false,
             annotate_pointer_screen: false,
-            screenshots: false,
-            screen_recording: false,
+            capture: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
             meeting_api_status: false,
@@ -860,6 +951,7 @@ impl Default for LabsSettings {
             meeting_tags: false,
             meeting_retranscribe: false,
             speaker_diarization: false,
+            speaker_voice_names: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,
@@ -871,6 +963,9 @@ impl Default for LabsSettings {
             meeting_notes_file: None,
             expire_meeting_audio: None,
             yearly_stats: None,
+            sidebar_search: None,
+            screenshots: None,
+            screen_recording: None,
         }
     }
 }

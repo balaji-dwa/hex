@@ -7,7 +7,6 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
         "Couldn't reach team sign-in. Try again.",
         "Impossibile raggiungere l’accesso del team. Riprova.",
     ),
-    ("Sign out", "Esci"),
     ("Working…", "Elaborazione…"),
     ("Filter…", "Filtra…"),
     ("Working", "In corso"),
@@ -136,7 +135,6 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Waiting on your reply", "In attesa della tua risposta"),
     ("Slippy", "Slippy"),
     ("Open Slippy chat", "Apri la chat di Slippy"),
-    ("Sign in", "Accedi"),
     ("Team sign-in", "Accesso del team"),
     (
         "Sends this image and transcript to Slippy",

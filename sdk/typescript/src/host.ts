@@ -72,13 +72,15 @@ const readHandshake = (
     else reject(result.error)
   }
   const onData = (chunk: Buffer) => {
-    buffer = Buffer.concat([buffer, chunk])
-    if (buffer.length > MAX_HANDSHAKE_BYTES) {
+    // Only the first line is the handshake; later stdout in the same chunk does not count.
+    const newline = chunk.indexOf(0x0a)
+    const head = newline >= 0 ? chunk.subarray(0, newline) : chunk
+    if (buffer.length + head.length + (newline >= 0 ? 1 : 0) > MAX_HANDSHAKE_BYTES) {
       finish({ error: new HexError("invalid-handshake", "HEX startup handshake exceeded its byte limit") })
       return
     }
-    const newline = buffer.indexOf(0x0a)
-    if (newline >= 0) finish({ line: buffer.subarray(0, newline).toString("utf8") })
+    buffer = Buffer.concat([buffer, head])
+    if (newline >= 0) finish({ line: buffer.toString("utf8") })
   }
   const onStderr = (chunk: Buffer) => {
     stderr = `${stderr}${chunk.toString("utf8")}`.slice(-MAX_STDERR_BYTES)
@@ -122,11 +124,17 @@ export const startHost = async (options: Omit<CreateOptions, "model"> = {}): Pro
   const lifetime = new AbortController()
   let closed: Promise<void> | undefined
   const close = (): Promise<void> => {
-    closed ??= (async () => {
+    if (closed !== undefined) return closed
+    const attempt: Promise<void> = (async () => {
       lifetime.abort(new HexError("service-exited", "HEX host closed"))
       await stop(child, options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS)
-    })()
-    return closed
+    })().catch((error: unknown) => {
+      // Concurrent calls share this attempt; a later call checks the child again.
+      if (closed === attempt) closed = undefined
+      throw error
+    })
+    closed = attempt
+    return attempt
   }
   try {
     const line = await readHandshake(child, options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, options.signal)

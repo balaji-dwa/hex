@@ -64,8 +64,7 @@ impl Feature {
             Self::GnomeMeetingCapsules => "Call recording controls on GNOME",
             Self::GnomeAnnotate => "Annotate on GNOME",
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
-            Self::Screenshots => "Screenshots",
-            Self::ScreenRecording => "Screen recording",
+            Self::Capture => "Capture",
             Self::AnnotateReplay => "Annotate last 15 seconds",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
@@ -76,6 +75,7 @@ impl Feature {
             Self::PauseMenu => "Pause from menu bar",
             Self::CalendarMenu => "Upcoming meetings in menu bar",
             Self::HideUnansweredInvites => "Hide unanswered invitations",
+            Self::MeetCalendarAccount => "Join Meet with calendar account",
             Self::VoicePrompt => "Rewrite by voice",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
@@ -109,14 +109,13 @@ impl Feature {
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::ScreenshotAutoClose => "Auto-close screenshot cards",
+            Self::RecordingShiftInk => "Draw with Shift alone",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
             Self::VoiceRemote => "Voice remote",
             Self::MeetingRadar => "Meeting radar",
             Self::MeetingShortcut => "Meeting shortcut",
-            Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
             Self::RiseAndFallSounds => "Rise and fall sounds",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
@@ -129,12 +128,14 @@ impl Feature {
             Self::MeetingTags => "Meeting tags",
             Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::SpeakerDiarization => "Speaker diarization",
+            Self::SpeakerVoiceNames => "Name voices from call apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
+            Self::NewSettingsWindow => "New settings window",
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::MeetingPause => "Pause meeting recordings",
@@ -144,6 +145,7 @@ impl Feature {
             Self::LocalOcr => "Read text from screen",
             Self::KeyboardShortcuts => "Keyboard shortcuts",
             Self::RefinedNavigation => "Refined navigation",
+            Self::RemoteDictation => "Remote dictation",
         }
     }
 
@@ -203,7 +205,7 @@ impl Feature {
                 "Remove filler words such as um and uh from dictations, without an AI model"
             }
             Self::TechWords => {
-                "Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub"
+                "Write common tech terms the standard way in English, French, and Italian dictations: spoken letters such as a p i become API, and github becomes GitHub"
             }
             Self::ItalianCleanup => {
                 "Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model"
@@ -309,8 +311,8 @@ impl Feature {
             Self::AnnotatePointerScreen => {
                 "On Wayland, a capture records the monitor you point at, and each monitor remembers its own screen"
             }
-            Self::Screenshots => {
-                "Press ⌘⇧4 to capture an area, or press Space for a window. The shot goes on the clipboard and into a folder"
+            Self::Capture => {
+                "Use unified capture to take screenshots, record your screen or copy text"
             }
             Self::AnnotateReplay => {
                 "Save the last 15 seconds of your screen. macOS shows the screen-recording dot the whole time it's on"
@@ -341,6 +343,9 @@ impl Feature {
             }
             Self::HideUnansweredInvites => {
                 "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching."
+            }
+            Self::MeetCalendarAccount => {
+                "Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one."
             }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
@@ -449,11 +454,8 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
             }
-            Self::ScreenRecording => {
-                "Record an area, a window or an entire screen with optional audio"
-            }
-            Self::ScreenshotAutoClose => {
-                "Close each screenshot card in the corner by itself after 30 seconds, unless your pointer is on it"
+            Self::RecordingShiftInk => {
+                "While recording the screen, hold Shift and move the pointer to draw quick ink, without clicking"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
@@ -471,9 +473,6 @@ impl Feature {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
-            Self::UnifiedCapture => {
-                "One capture bar for screenshots and recordings, a finer crosshair, and Shift to annotate"
-            }
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"
             }
@@ -510,6 +509,9 @@ impl Feature {
             Self::SpeakerDiarization => {
                 "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device"
             }
+            Self::SpeakerVoiceNames => {
+                "With Speaker names and Speaker diarization on, give a named speaker's other lines in the same voice their name instead of Them"
+            }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
             }
@@ -528,6 +530,9 @@ impl Feature {
             Self::OnlyMyLanguages => {
                 "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
+            Self::NewSettingsWindow => {
+                "Flat groups, plainer names and one-click controls in every settings view"
+            }
             Self::ToggleStopImmediately => {
                 "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word."
             }
@@ -541,9 +546,12 @@ impl Feature {
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context"
             }
-            Self::KeyboardShortcuts => "List available shortcuts.",
+            Self::KeyboardShortcuts => "List available shortcuts. Requires New settings window.",
             Self::RefinedNavigation => {
                 "Underline rail in Labs, drill-in Settings, and anchored split dividers"
+            }
+            Self::RemoteDictation => {
+                "Add OpenCode Console, a Custom API, local OpenCode, or Remote OpenCode as a speech backend for Dictation and Annotate"
             }
         }
     }

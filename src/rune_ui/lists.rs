@@ -10,7 +10,9 @@ use rune::{
 };
 
 use super::Ui;
-use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
+use super::controls::{
+    self, ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot,
+};
 use crate::desktop::i18n::tr;
 
 /// A [`list_row`]'s text inset.
@@ -79,9 +81,12 @@ pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
         )
 }
 
-/// The Lab tag on a row a lab adds: 16 pt tall, 4 pt in, layer-04 fill,
-/// base text, no border.
+/// The Lab tag on a row a lab adds. Under Labs › New settings window it is
+/// the Figma Badge: 16 pt tall, 4 pt in, layer-04 fill, base text, no border.
 pub(super) fn lab_tag(p: Paint) -> El {
+    if !p.rows_v2 {
+        return tone_tag(p, "lab", tr("Lab"), Tone::Accent);
+    }
     let label = tr("Lab");
     row()
         .key("lab")
@@ -344,27 +349,52 @@ pub(super) fn dismissible_error_panel(
         )
 }
 
-/// The list column and the detail beside it, split by a hairline.
+/// The list column and the detail beside it, split by a hairline. Under
+/// refined navigation a full-width top rule caps both columns so the
+/// vertical divider meets it in a T-junction.
 pub(super) fn split(p: Paint, key: &str, width: f32, list: El, detail: El) -> El {
+    let column = col()
+        .key("list-column")
+        .w(width)
+        .h_full()
+        .px(super::controls::page_or_hang(p))
+        .child(list);
+    let rule = el()
+        .key("rule")
+        .w(p.hair)
+        .h_full()
+        .fill(p.k.c.border_weak)
+        .a11y_hidden();
+    if p.refined {
+        return col()
+            .key(key)
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(
+                el().key("split-top-rule")
+                    .w_full()
+                    .h(p.hair)
+                    .fill(p.k.c.border_weak)
+                    .a11y_hidden(),
+            )
+            .child(
+                row()
+                    .key("split")
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .child(column)
+                    .child(rule)
+                    .child(detail),
+            );
+    }
     row()
         .key(key)
         .grow(1.0)
         .shrink()
-        .child(
-            col()
-                .key("list-column")
-                .w(width)
-                .h_full()
-                .px(METRICS.edge())
-                .child(list),
-        )
-        .child(
-            el().key("rule")
-                .w(p.hair)
-                .h_full()
-                .fill(p.k.c.border_weak)
-                .a11y_hidden(),
-        )
+        .child(column)
+        .child(rule)
         .child(detail)
 }
 
@@ -725,11 +755,15 @@ pub(super) fn row_button(
         ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,
         ButtonKind::Danger => rune_kit::ButtonVariant::Danger,
     };
-    let button = rune_kit::Button::new(label)
-        .variant(variant)
-        .on_press(press)
-        .build_small_push(p.k)
-        .key(key);
+    let button = controls::style_primary_button(
+        p,
+        kind,
+        rune_kit::Button::new(label)
+            .variant(variant)
+            .on_press(press),
+    )
+    .build_small_push(p.k)
+    .key(key);
     #[cfg(hex_live_knobs)]
     let button = p.action(button, true);
     button

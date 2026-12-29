@@ -167,6 +167,8 @@
     <string name="listen_for_language_detail">Диктует на том языке, на котором вы говорите, из языков вашей клавиатуры и телефона.</string>
     <string name="learn_fixes">Учиться на моих исправлениях</string>
     <string name="learn_fixes_detail">Учится на словах, которые вы исправляете сразу после диктовки. Остаётся на этом телефоне; хранятся только пары слов, счётчики и время последнего исправления.</string>
+    <string name="field_words">Слова в поле</string>
+    <string name="field_words_detail">Имена и термины, которые уже есть в текстовом поле, например Ghidra или Y700, помогают Hex написать их в этой диктовке. Читаются при старте и сразу забываются; никогда в полях паролей.</string>
     <string name="learn_fixes_count">Исправлено раз: %1$d</string>
     <string name="learn_fixes_empty">Пока ничему не научился. Исправьте одно и то же слово дважды, и Hex его запомнит.</string>
     <string name="learn_fixes_delete">Удалить то, чему научился Hex</string>
@@ -295,6 +297,8 @@
     <string name="clipboard_history_detail">Читает то, что вы копируете, и хранит последние 20 текстов на этом телефоне, каждый по часу, если вы его не закрепите. Пропускает текст, который приложение помечает как конфиденциальный. Выключение удаляет их.</string>
     <string name="offer_copied">Предлагать только что скопированное</string>
     <string name="offer_copied_detail">Когда включены история буфера обмена и инструменты клавиатуры, текст, скопированный за последние 2 минуты, один раз появляется в панели пустого поля. Нажмите, чтобы ввести его, или ✕, чтобы скрыть.</string>
+    <string name="clipboard_keys">Кнопки буфера обмена</string>
+    <string name="clipboard_keys_detail">Значки «Копировать», «Вставить» и «Буфер обмена» рядом с клавишей Hex. «Копировать» берёт выделенный текст или всё поле, если ничего не выделено. «Буфер обмена» появляется, когда включена история буфера обмена. Никогда в полях паролей.</string>
     <string name="password_manager_suggestions">Подсказки менеджера паролей</string>
     <string name="password_manager_suggestions_detail">Показывает логины, коды и карты из сервиса автозаполнения в панели подсказок</string>
     <string name="voice_only_mode">Режим «Только голос»</string>
@@ -317,10 +321,14 @@
     <string name="hardware_shortcut_hold_detail">Удерживайте сочетание, пока говорите, и отпустите, чтобы вставить текст. Короткое нажатие по-прежнему начинает диктовку без рук</string>
     <string name="hex_key_left">Клавиша Hex слева</string>
     <string name="hex_key_left_detail">Переносит клавишу Hex, которую вы удерживаете, чтобы говорить, на левый край панели подсказок</string>
+    <string name="split_unfolded">Разделённая клавиатура в разложенном виде</string>
+    <string name="split_unfolded_detail">На разложенном складном телефоне или планшете делит клавиши на две половины по краям, чтобы печатать двумя большими пальцами. В сложенном виде клавиатура цельная</string>
     <string name="volume_in_menu">Громкость в меню Hex</string>
     <string name="volume_in_menu_detail">Добавляет в меню Hex пункт «Громкость», который открывает регуляторы громкости телефона</string>
     <string name="recent_languages_first">Недавние языки первыми</string>
     <string name="recent_languages_first_detail">Показывает языки, недавно выбранные в меню Hex, первыми после «Автоматически»</string>
+    <string name="silent_keys">Беззвучные клавиши</string>
+    <string name="silent_keys_detail">Клавиши не щёлкают. Вибрация и звуки диктовки остаются</string>
     <string name="key_click_volume">Громкость щелчка клавиш</string>
     <string name="key_click_volume_detail">Воспроизводит щелчок клавиш с заданной вами громкостью вместо громкости телефона. Учитывает звуки при касании</string>
     <string name="key_click_volume_percent">%1$d%%</string>

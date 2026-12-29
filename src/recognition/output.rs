@@ -18,12 +18,14 @@ use super::{DictationSink, FinishResult};
 
 /// Finishes a recording capture the microphone cut short. A kept clip becomes
 /// a copy-only dictation, or answers a print-only one; anything else keeps
-/// the previous failure, with its error tone and Failed HUD, and tells a
-/// printing command it failed.
+/// the previous failure (`failure`), with its error tone and Failed HUD, and
+/// tells a printing command it failed.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn interrupted_dictation(
     salvaged: Option<(DictationClip, ContextSnapshot)>,
     mut print: Option<crate::control::PrintReply>,
     raw: bool,
+    failure: String,
     worker: &DictationWorker,
     device: &str,
     events: &mut EventLog,
@@ -44,7 +46,16 @@ pub(super) fn interrupted_dictation(
             Some(reply) => worker.transcribe_printed(clip, reply, raw, context, None),
             None => worker.transcribe(clip, target, context, None),
         };
-        if salvage_dictation(clip, retain_diagnostics, submit, device, events, indicator)?.is_some()
+        if salvage_dictation(
+            clip,
+            retain_diagnostics,
+            worker.remote_pinned(),
+            submit,
+            device,
+            events,
+            indicator,
+        )?
+        .is_some()
         {
             // The capture ended with a job, not a failure: the HUD keeps
             // transcribing until the copy completes.
@@ -60,13 +71,7 @@ pub(super) fn interrupted_dictation(
             crate::control::PrintedTranscript::Failed("the microphone was interrupted".into())
         });
     }
-    super::fail_capture(
-        "Microphone capture was interrupted; reconnecting.".into(),
-        worker,
-        device,
-        events,
-        indicator,
-    )
+    super::fail_capture(failure, worker, device, events, indicator)
 }
 
 /// A shortcut dictation or `hex dictation start` control capture whose
@@ -81,12 +86,13 @@ pub(super) fn interrupted_dictation(
 pub(super) fn salvage_dictation(
     clip: DictationClip,
     retain_diagnostics: bool,
+    remote_pinned: bool,
     submit: impl FnOnce(DictationClip) -> Result<DictationJobId, &'static str>,
     device: &str,
     events: &mut EventLog,
     indicator: DictationSink<'_>,
 ) -> Result<Option<FinishResult>> {
-    if clip.is_near_silent() {
+    if clip.is_near_silent_for(remote_pinned) {
         if retain_diagnostics {
             crate::dictation::diagnostics::persist_near_silent(&clip.into_transcription_samples());
         }
@@ -113,6 +119,7 @@ pub(super) fn finish_dictation(
         ended_at,
         tail,
         target.may_retain_audio(),
+        worker.remote_pinned(),
         |clip, salvaged| {
             let target = match target {
                 TranscriptionTarget::Paste if salvaged => TranscriptionTarget::CopyOnlyPaste,
@@ -150,17 +157,18 @@ pub(super) fn finish_dictation_with(
     ended_at: CaptureInstant,
     tail: FinishTail,
     retain_diagnostics: bool,
+    remote_pinned: bool,
     submit: impl FnOnce(DictationClip, bool) -> Result<DictationJobId, &'static str>,
     device: &str,
     events: &mut EventLog,
     indicator: DictationSink<'_>,
 ) -> Result<FinishResult> {
     let clip = match capture.finish_with_tail(ended_at, tail)? {
-        Finish::Transcribe(clip) if !clip.is_near_silent() => clip,
+        Finish::Transcribe(clip) if !clip.is_near_silent_for(remote_pinned) => clip,
         // The microphone failed first and the audio owner kept what it
         // heard. Claim it now, under this capture's own target and context:
         // a press after this finish makes its loss notification stale.
-        Finish::Discard if let Some(clip) = capture.take_kept_hotkey() => {
+        Finish::Discard if let Some(clip) = capture.take_kept_hotkey_for(remote_pinned) => {
             return submit_dictation(
                 clip,
                 |clip| submit(clip, true),

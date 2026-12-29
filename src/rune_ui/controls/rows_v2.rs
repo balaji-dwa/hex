@@ -1,7 +1,34 @@
-//! Settings layout spacing, group surfaces, and window panel tokens.
+//! Labs › New settings window: the Figma rows-v2 spacing, groups and
+//! window panel, which `Paint::rows_v2` turns on for every settings view.
 use rune::{El, TextStyle, col, row, text};
 
 use super::{METRICS, Paint};
+
+/// A settings row's horizontal padding under the lab.
+pub(in crate::rune_ui) const ROW_PAD: f32 = 20.0;
+
+/// A settings row's title under the lab: medium weight on the label line.
+pub(in crate::rune_ui) fn row_title(p: Paint) -> TextStyle {
+    if p.rows_v2 {
+        p.k.ty.ui_medium.lh(16.0)
+    } else {
+        p.row_title()
+    }
+}
+
+/// A settings row's description line under the lab.
+pub(in crate::rune_ui) fn row_description(p: Paint) -> TextStyle {
+    if p.rows_v2 {
+        p.k.ty.ui.lh(18.0)
+    } else {
+        p.k.ty.text_xsmall
+    }
+}
+
+/// A settings row's horizontal padding under the lab.
+pub(in crate::rune_ui) fn row_px(p: Paint) -> f32 {
+    tune!(p, row_px, if p.rows_v2 { ROW_PAD } else { METRICS.row_px })
+}
 
 /// A row's description line. The row reads it to assistive technology as
 /// its description ([`described`]), so the line itself stays out of the
@@ -14,19 +41,24 @@ pub(super) fn described_copy(p: Paint, copy: impl Into<String>, color: rune::Col
     };
     pickable!(Description, text(copy.into()))
         .key("description")
-        .font(tune!(p, desc_font, description_type, p.k.ty.text_xsmall))
+        .font(tune!(p, desc_font, description_type, row_description(p)))
         .color(ink)
         .wrap()
         .a11y_hidden()
 }
 
 /// A pane's title, after the Figma view header. Custom: the theme has no
-/// 15 pt style.
-pub(in crate::rune_ui) const VIEW_TITLE: TextStyle = TextStyle::new(15.0, 610.0).lh(20.0);
+/// 17 pt style.
+pub(in crate::rune_ui) const VIEW_TITLE: TextStyle = TextStyle::new(17.0, 600.0).lh(22.0);
 
-/// A section heading's type: 13 pt at 530.
+/// A section heading's type: the Figma `SectionHeader`, 13 pt at 530, under
+/// the lab; the theme's section title otherwise.
 pub(super) fn heading_font(p: Paint) -> TextStyle {
-    p.k.ty.ui_medium.lh(16.0)
+    if p.rows_v2 {
+        p.k.ty.ui_medium.lh(16.0)
+    } else {
+        p.title().lh(p.row_title().line_px())
+    }
 }
 
 impl Paint {
@@ -36,7 +68,11 @@ impl Paint {
     }
 
     pub(super) fn heading_inset(self) -> f32 {
-        tune!(self, heading_pad, 0.0)
+        tune!(
+            self,
+            heading_pad,
+            if self.rows_v2 { 0.0 } else { METRICS.row_px }
+        )
     }
 
     /// A section label: above its card, on the page's text edge. Screen
@@ -50,11 +86,21 @@ impl Paint {
             .role("heading")
             .level(2)
             .font(tune!(self, heading_font, heading_type, heading_font(self)))
-            .color(tune!(self, heading_ink, heading_color, self.muted()))
+            .color(tune!(
+                self,
+                heading_ink,
+                heading_color,
+                if self.rows_v2 {
+                    self.text()
+                } else {
+                    self.muted()
+                }
+            ))
     }
     /// Let the taller of the label and its actions set the height. The gap to the
     /// card belongs below both, including when a translated title wraps.
     pub(in crate::rune_ui) fn section_header(self, title: &str, accessory: El) -> El {
+        // Labs › New settings window: the heading starts on its group's edge.
         row()
             .key("header-row")
             .mx(self.heading_inset())
@@ -66,30 +112,38 @@ impl Paint {
 }
 
 /// A row's padding, its copy's padding, the gap between title and subtitle,
-/// and the copy's tail: the copy sits 14 pt from the row's edges, and a
-/// taller control takes up to 4 pt of that, so a row with a button stays as
-/// tall as one with text.
-pub(super) const ROW_SPACING: (f32, f32, f32, f32) = (10.0, 4.0, 4.0, 0.0);
+/// and the copy's tail: the copy sits 20 pt from the row's edges, and a
+/// taller control (24 pt select or 26 pt shortcut button) takes up to 5 pt on
+/// each side so single-line rows stay an even 56 pt tall.
+pub(super) const ROW_SPACING: (f32, f32, f32, f32) = (15.0, 5.0, 4.0, 0.0);
 
-/// The content panel: the raised elevation's hairline ring and soft drop on
-/// the theme's larger corner.
-pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
-    #[cfg(hex_live_knobs)]
-    let panel = panel.padding(tune!(p, panel_inset, 0.0));
-    let mut panel = panel.radius(tune!(p, panel_radius, corner, p.k.radius.xl));
-    for shadow in &p.k.elevation.raised {
-        panel = panel.box_shadow(*shadow);
+/// The window's paint, with the lab's layout and icon choice when it's on.
+pub(in crate::rune_ui) fn settings_paint(mut p: Paint, ui: &crate::rune_ui::Ui) -> Paint {
+    if crate::labs::Feature::NewSettingsWindow.on(&ui.settings) {
+        p.rows_v2 = true;
+        // Limited is General's choice; it narrows the icons in
+        // `general::page_v2`, and every other view keeps them.
+        p.icons = ui.settings.labs.new_settings_window_icons
+            != crate::app_settings::SettingsRowsIcons::None;
     }
-    panel
+    p
 }
 
-/// Contrast shortcut keys: the other theme's keys, so they stand out
-/// from the group (dark on light, light on dark).
-pub(in crate::rune_ui) fn key_paint(p: Paint) -> Paint {
-    Paint {
-        k: rune_theme_opencode::kit(!p.k.dark),
-        ..p
+/// The content panel: a hairline ring on the theme's larger corner under the
+/// lab, else a bordered panel.
+pub(in crate::rune_ui) fn panel_surface(p: Paint, panel: El) -> El {
+    if !p.rows_v2 {
+        return panel
+            .radius(tune!(p, panel_radius, corner, p.k.radius.lg))
+            .border(p.hair, p.k.c.border_weak)
+            // Children sit inside the border, so their fills never paint over it.
+            .padding(p.hair + tune!(p, panel_inset, 0.0));
     }
+    panel
+        .radius(tune!(p, panel_radius, corner, p.k.radius.xl))
+        .border(p.hair.max(0.5), p.k.c.border_muted)
+        // Children sit inside the border, so their fills never paint over it.
+        .padding(p.hair.max(0.5) + tune!(p, panel_inset, 0.0))
 }
 
 /// A page of cards. Section labels and their controls sit `row_px` in.
@@ -103,17 +157,27 @@ pub(in crate::rune_ui) fn page(p: Paint, key: &str) -> El {
     page
 }
 
-/// The space between a page's sections: 28 pt.
-fn section_gap(_p: Paint) -> f32 {
-    tune!(_p, section_gap, METRICS.section_gap + 4.0)
+/// The space between a page's sections: 32 pt under the lab, whose groups
+/// sit further apart.
+fn section_gap(p: Paint) -> f32 {
+    tune!(
+        p,
+        section_gap,
+        if p.rows_v2 {
+            METRICS.section_gap + 8.0
+        } else {
+            METRICS.section_gap
+        }
+    )
 }
 
-/// Where a pane's title and its groups start: 20 pt in.
-pub(in crate::rune_ui) fn page_edge(_p: Paint) -> f32 {
-    tune!(_p, edge, 20.0)
+/// Where a pane's title and its groups start: 20 pt in under the lab.
+pub(in crate::rune_ui) fn page_edge(p: Paint) -> f32 {
+    tune!(p, edge, if p.rows_v2 { 20.0 } else { METRICS.edge() })
 }
 
-/// A section header and its card.
+/// A section header and its card, including the original agent card which
+/// keeps its own gap even when painted with the new theme.
 pub(in crate::rune_ui) fn section_stack(key: &str, gap: f32) -> El {
     let section = col().key(key).gap(gap);
     #[cfg(hex_live_knobs)]
@@ -121,17 +185,21 @@ pub(in crate::rune_ui) fn section_stack(key: &str, gap: f32) -> El {
     section
 }
 
-/// Between a section's heading and its card: 12 pt.
-pub(super) fn label_gap(_p: Paint) -> f32 {
-    tune!(_p, label_gap, 12.0)
+/// Between a section's heading and its card: 16 pt under the lab.
+pub(in crate::rune_ui) fn label_gap(p: Paint) -> f32 {
+    tune!(
+        p,
+        label_gap,
+        if p.rows_v2 { 16.0 } else { METRICS.label_gap }
+    )
 }
 
-/// The group surface: a pale fill on the larger corner with a half-point ring.
+/// The Figma group: a pale fill on the larger corner with a half-point ring.
 pub(super) fn group_surface(p: Paint, key: &str) -> El {
     col()
         .key(key)
         .fill(tune!(p, group_fill, surface, p.k.c.layer_01))
-        .radius(tune!(p, group_radius, corner, p.k.radius.xl))
+        .radius(tune!(p, group_radius, corner, p.k.radius.lg))
         .border(p.hair.max(0.5), p.k.c.border_muted)
 }
 
@@ -142,7 +210,32 @@ pub(super) fn row_icon(p: Paint, glyph: &'static rune::Icon) -> El {
     let size = tune!(p, row_icon, METRICS.icon);
     rune::icon(glyph, size)
         .key("icon")
-        .mt(copy_top + (p.row_title().line_px() - size) / 2.0)
+        .mt(copy_top + (row_title(p).line_px() - size) / 2.0)
         .color(p.k.c.icon_muted)
         .a11y_hidden()
+}
+
+/// Applies the calmer dark-mode primary skin under Labs › New settings window:
+/// a `layer_03` fill and `border_strong` hairline on the standard kit `Button`.
+pub(in crate::rune_ui) fn style_primary_button(
+    p: Paint,
+    kind: super::ButtonKind,
+    button: rune_kit::Button,
+) -> rune_kit::Button {
+    if !(p.rows_v2 && p.k.dark && kind == super::ButtonKind::Primary) {
+        return button;
+    }
+    let k = p.k;
+    let width = p.hair.max(0.5);
+    button.skin_with(move |mut skin| {
+        skin.fill = k.c.layer_03;
+        skin.sheen = None;
+        skin.shadows.clear();
+        skin.ring = Some((width, k.c.border_strong));
+        skin.hover = k.c.hover;
+        skin.pressed = k.c.pressed;
+        skin.ink = k.c.text_base;
+        skin.icon = k.c.text_base;
+        skin
+    })
 }

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use super::{
     CaptureAction, CaptureReport, CaptureSnapshot, CaptureState, ControlCommand, ControlError,
     ControlReply, ControlRequest, ControlResponse, FeatureReport, ListenerReport, MeetingReport,
-    ModelReport, Pane, PermissionReport, PrintReply, StatusReport, WindowReport, settings,
+    ModelReport, Pane, PermissionReport, PrintReply, RemoteStatusReport, StatusReport,
+    WindowReport, settings,
 };
 use crate::app_settings::AppSettings;
 use crate::desktop::host::{
@@ -88,7 +89,7 @@ pub(crate) fn unsupported(message: impl Into<String>) -> ControlReply {
 }
 
 /// Answers the local API's `POST /control` calls until it stops, each on
-/// a thread of its own: a printing stop waits up to a minute.
+/// a thread of its own: a printing stop waits for its transcript.
 pub(crate) fn serve(
     calls: std::sync::mpsc::Receiver<super::ControlCall>,
     host: std::sync::Arc<dyn Host + Send + Sync>,
@@ -202,7 +203,9 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             super::check_flags(action, true, raw, false).and_then(|action| {
                 let (print, printed) = PrintReply::channel();
                 host.dictation(action, Some(print), false)?;
-                Ok(super::await_printed(&printed, super::PRINT_WAIT))
+                // A printing stop has no fixed deadline: a remote request may
+                // take as long as the provider needs.
+                Ok(super::await_printed(&printed, None))
             }),
         ),
         ControlCommand::Dictation { action, raw, .. } => reply(
@@ -222,6 +225,7 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
         ControlCommand::ModelSwitch => reply(switch_model(host)),
         ControlCommand::MeetingRecord { title } => meeting(false, title, None),
         ControlCommand::MeetingStop { id } => meeting(true, None, id.as_deref()),
+        ControlCommand::MeetingMicrophone { muted, id } => meeting_microphone(muted, id.as_deref()),
         ControlCommand::MeetingCopyLast => match crate::meeting::runtime::copy_last_transcript() {
             Ok(()) => ControlReply::done("Copied the last meeting transcript"),
             Err(error) => ControlReply::error("failed", format!("couldn't copy it: {error}")),
@@ -250,15 +254,24 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
         })),
         ControlCommand::SettingsSet { key, value } => reply(set_setting(host, &key, &value)),
         ControlCommand::SettingsApply { values } => reply(apply_settings(host, &values)),
-        ControlCommand::ModelList => reply(load().map(|settings| ControlReply::Models {
-            models: super::model_infos(&settings.transcription),
+        ControlCommand::ModelList => reply(load().map(|settings| {
+            let mut models = super::model_infos(&settings.transcription);
+            if crate::app_settings::remote_transcription_enabled(&settings) {
+                for model in &mut models {
+                    model.selected = false;
+                }
+            }
+            ControlReply::Models { models }
         })),
         ControlCommand::ModelUse { model, language } => {
-            reply(use_model(host, &model, language.as_deref(), false))
+            reply(load().and_then(|settings| {
+                use_model(host, &settings, &model, language.as_deref(), false)
+            }))
         }
-        ControlCommand::ModelInstall { model, language } => {
-            reply(use_model(host, &model, language.as_deref(), true))
-        }
+        ControlCommand::ModelInstall { model, language } => reply(
+            load()
+                .and_then(|settings| use_model(host, &settings, &model, language.as_deref(), true)),
+        ),
         ControlCommand::ModelCancel => {
             reply(
                 host.state()
@@ -347,6 +360,24 @@ fn dictation_message(action: CaptureAction) -> &'static str {
 /// What the meeting recorder is doing (`meeting_runtime`).
 fn meeting_report() -> MeetingReport {
     super::meetings::report(&crate::meeting::runtime::state())
+}
+
+/// `hex meetings mute|unmute`: Labs › Mute the microphone while recording is
+/// macOS only, so this answers `disabled` here; the shared plan keeps the
+/// refusals the same everywhere.
+fn meeting_microphone(muted: bool, expected_id: Option<&str>) -> ControlReply {
+    match super::meetings::plan_mute(
+        &crate::meeting::runtime::state(),
+        super::meetings::MuteGates::current(),
+        muted,
+        expected_id,
+    ) {
+        Ok((request, answer)) => match crate::meeting::runtime::request(request) {
+            Ok(()) => answer,
+            Err(error) => ControlReply::error("unavailable", error),
+        },
+        Err(reply) => reply,
+    }
 }
 
 /// `hex meetings record|stop`, as the tray's items do; waits a moment for
@@ -442,12 +473,12 @@ fn commit(
 /// first). Both switch once the model is ready.
 fn use_model(
     host: &dyn Host,
+    settings: &AppSettings,
     model: &str,
     language: Option<&str>,
     install: bool,
 ) -> Result<ControlReply, ControlError> {
-    let settings = load()?;
-    let (selection, languages) = super::model_request(&settings, model, language)?;
+    let (selection, languages) = super::model_request(settings, model, language)?;
     let definition = crate::transcription::models::definition(selection.model);
     let status = crate::transcription::readiness::readiness(&definition, &selection.language);
     if !status.installed && !install {
@@ -462,7 +493,13 @@ fn use_model(
         _ => false,
     };
     let state = host.state()?;
-    if same_model(&state.settings.transcription, &selection) && status.ready {
+    // Remote dictation may be using another source while the local pair it
+    // leaves saved is this very one. An explicit local choice still prepares
+    // the model and never changes `remote_transcription.use_for`.
+    if !crate::app_settings::remote_transcription_enabled(&state.settings)
+        && same_model(&state.settings.transcription, &selection)
+        && status.ready
+    {
         let message = format!(
             "{} ({}) is already in use",
             definition.name, selection.language
@@ -603,9 +640,24 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
     let state = host.state()?;
     let settings = &state.settings;
     let ready = crate::desktop::onboarding::model_ready(&settings.transcription);
+    let remote_dictation = crate::app_settings::remote_transcription_enabled(settings);
+    let remote = crate::app_settings::remote_dictation_available(settings).then(|| {
+        let selected = &settings.remote_transcription;
+        RemoteStatusReport {
+            backend: selected.backend,
+            model: selected.model_label(),
+            readiness: crate::app_settings::remote_readiness(settings),
+            use_for: selected.use_for,
+        }
+    });
+    // A missing or reopening microphone reads "No microphone", as on macOS.
+    let mut microphone_unavailable = false;
     let capture = if state.listener.running {
         match host.capture() {
-            Ok(snapshot) => CaptureReport::from(snapshot),
+            Ok(snapshot) => {
+                microphone_unavailable = snapshot.microphone_unavailable;
+                CaptureReport::from(snapshot)
+            }
             Err(_) => CaptureReport {
                 state: CaptureState::Unknown,
                 ..Default::default()
@@ -629,6 +681,7 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
                 .as_ref()
                 .or(state.listener.warning.as_ref())
             {
+                _ if microphone_unavailable => "No microphone".into(),
                 Some(warning) => format!("{} ({warning})", state.listener.status),
                 None => state.listener.status.to_string(),
             },
@@ -668,7 +721,11 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
             ready,
             microphone: "ready".into(),
             accessibility: "ready".into(),
-            transcription_model: ready,
+            transcription_model: if remote_dictation {
+                crate::app_settings::remote_readiness(settings).is_ready()
+            } else {
+                ready
+            },
         },
         window: WindowReport {
             open: state.window_open,
@@ -677,6 +734,7 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
         update: super::update_label(&state.update).into(),
         labs: crate::labs::active_names(settings),
         capabilities: crate::rune_ui::capabilities(),
+        remote,
     })))
 }
 
@@ -688,12 +746,15 @@ mod tests {
 
     #[derive(Default)]
     struct FakeHost {
+        settings: AppSettings,
         recording: bool,
         service: bool,
         pending_jobs: usize,
         unresponsive: bool,
+        microphone_unavailable: bool,
         quits: Mutex<Vec<bool>>,
         dictations: Mutex<Vec<CaptureAction>>,
+        chosen: Mutex<Vec<TranscriptionSelection>>,
         history: Option<crate::history::History>,
         backend: Option<crate::transcription::SpeechBackend>,
     }
@@ -701,7 +762,7 @@ mod tests {
     impl Host for FakeHost {
         fn state(&self) -> Result<HostState, ControlError> {
             Ok(HostState {
-                settings: AppSettings::default(),
+                settings: self.settings.clone(),
                 listener: DesktopListenerSnapshot {
                     running: true,
                     warming: false,
@@ -736,7 +797,7 @@ mod tests {
                         .then_some(super::super::CaptureKind::Dictation)
                 },
                 pending_jobs: self.pending_jobs,
-                ..Default::default()
+                microphone_unavailable: self.microphone_unavailable,
             })
         }
         fn dictation(
@@ -769,7 +830,8 @@ mod tests {
         fn onboarding_reset(&self) -> ControlReply {
             ControlReply::done("Opened onboarding")
         }
-        fn choose_model(&self, _: TranscriptionSelection) -> Result<(), ControlError> {
+        fn choose_model(&self, selection: TranscriptionSelection) -> Result<(), ControlError> {
+            self.chosen.lock().unwrap().push(selection);
             Ok(())
         }
         fn model_switch(&self) -> Result<(), ControlError> {
@@ -876,6 +938,109 @@ mod tests {
         }
     }
 
+    /// An import is a model Hex can run, so a test reaches a ready pair
+    /// without downloading or loading anything.
+    fn imported_model(
+        directory: &std::path::Path,
+    ) -> crate::transcription::custom_models::CustomModelId {
+        use crate::transcription::gguf_header::TensorTypes;
+        use crate::transcription::gguf_header::tests::gguf;
+        let path = directory.join("fixture.gguf");
+        std::fs::write(
+            &path,
+            gguf(
+                &[
+                    ("general.architecture", "parakeet"),
+                    ("stt.variant", "tdt-0.6b-primeline"),
+                ],
+                &[("general.languages", &["en"])],
+                &[],
+                &[("encoder.weight", 8, 64)],
+            ),
+        )
+        .unwrap();
+        crate::transcription::custom_models::import_with_types(
+            &path,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            TensorTypes::STANDARD,
+        )
+        .unwrap()
+    }
+
+    /// Console can be the speech source while the ready local pair it leaves
+    /// saved is the one asked for: `hex model use` must still reach the
+    /// host's local choice, which saves Local and prepares the model, instead
+    /// of answering "already in use". Under Local the same pair keeps the
+    /// unchanged answer and starts nothing.
+    #[test]
+    fn console_still_uses_the_pair_the_saved_local_model_names() {
+        use crate::app_settings::{
+            RemoteTranscriptionBackend, RemoteTranscriptionSettings, RemoteUseFor,
+        };
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+        let directory =
+            std::env::temp_dir().join(format!("hex-control-model-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        crate::transcription::models::set_test_models_dir(Some(directory.clone()));
+        let imported = imported_model(&directory);
+        let id = TranscriptionModelId::Custom(imported);
+        let selection = TranscriptionSelection {
+            model: id,
+            language: "en".into(),
+        };
+        let local = AppSettings {
+            transcription: selection.clone(),
+            ..Default::default()
+        };
+        let host = FakeHost {
+            settings: local.clone(),
+            ..Default::default()
+        };
+        let reply = use_model(&host, &local, id.as_str(), Some("en"), false).unwrap();
+        assert!(
+            matches!(reply, ControlReply::Done { changed: false, .. }),
+            "{reply:?}"
+        );
+        assert!(
+            host.chosen.lock().unwrap().is_empty(),
+            "Local prepares nothing"
+        );
+
+        let mut console = AppSettings {
+            remote_transcription: RemoteTranscriptionSettings {
+                backend: RemoteTranscriptionBackend::Console,
+                use_for: RemoteUseFor {
+                    dictation: true,
+                    annotate: false,
+                },
+                ..Default::default()
+            },
+            ..local.clone()
+        };
+        console.labs.remote_dictation = true;
+        let host = FakeHost {
+            settings: console.clone(),
+            ..Default::default()
+        };
+        let reply = use_model(&host, &console, id.as_str(), Some("en"), false).unwrap();
+        assert!(
+            matches!(reply, ControlReply::Done { changed: true, .. }),
+            "{reply:?}"
+        );
+        assert_eq!(
+            *host.chosen.lock().unwrap(),
+            [selection],
+            "Console reaches the host's local choice"
+        );
+
+        crate::transcription::custom_models::remove(imported).unwrap();
+        crate::transcription::models::set_test_models_dir(None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     #[test]
     fn quit_and_status_use_the_owner_even_without_dictating_log_events() {
         for (host, expected) in [
@@ -932,6 +1097,22 @@ mod tests {
             panic!("expected status");
         };
         assert_eq!(status.model.backend, host.backend);
+    }
+
+    #[test]
+    fn status_says_no_microphone_while_none_is_open() {
+        let status = |microphone_unavailable| {
+            let host = FakeHost {
+                microphone_unavailable,
+                ..Default::default()
+            };
+            let ControlReply::Status(status) = ask(&host, ControlCommand::Status) else {
+                panic!("expected status");
+            };
+            status.listener.status
+        };
+        assert_eq!(status(true), "No microphone");
+        assert_eq!(status(false), "Enabled");
     }
 
     #[test]

@@ -3,10 +3,10 @@
 
 use std::sync::LazyLock;
 
-use rune::{Color, TextStyle};
+use rune::{Color, El, TextStyle};
 use rune_kit::Kit;
 
-use super::{DESCRIPTION, DISPLAY};
+use super::{DESCRIPTION, DISPLAY, METRICS};
 
 /// Everything a control needs to paint itself.
 #[derive(Clone, Copy)]
@@ -15,12 +15,20 @@ pub(crate) struct Paint {
     pub(in crate::rune_ui) tuning: Option<crate::rune_ui::knobs::Values>,
     pub(in crate::rune_ui) k: &'static Kit,
     pub(in crate::rune_ui) hair: f32,
+    /// Labs › New settings window: rows on the Figma rows-v2 rhythm (14 pt
+    /// above and below, 4 pt between title and subtitle) on flat groups.
+    pub(in crate::rune_ui) rows_v2: bool,
+    /// Whether rows lead with their icon (Labs › New settings window can hide
+    /// them).
+    pub(in crate::rune_ui) icons: bool,
+    /// Which rows keep their icon, by row key, when only some do (Labs › New
+    /// settings layout's Limited icons, on General).
+    pub(in crate::rune_ui) icon_rows: Option<fn(&str) -> bool>,
     /// The row settings search just opened, shaded while it lands.
     pub(in crate::rune_ui) landing: Option<&'static str>,
     /// The zoomed window viewport in view points, or `(0.0, 0.0)` off-window.
     pub(in crate::rune_ui) viewport: (f32, f32),
     /// Whether the refined navigation chrome variant is active.
-    #[allow(dead_code)] // Used in PR 4 behind RefinedNavigation.
     pub(in crate::rune_ui) refined: bool,
 }
 
@@ -32,7 +40,7 @@ fn window_kit(dark: bool, refined: bool) -> Kit {
         ..rune_kit::SegmentedMetrics::kit(&kit)
     });
     if refined {
-        // TODO(PR 4): kit.metrics.segmented_look = Some(rune_kit::SegmentedLook::recessed(&kit));
+        kit.metrics.segmented_look = Some(rune_kit::SegmentedLook::recessed(&kit));
     }
     kit
 }
@@ -44,6 +52,9 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
             refined: false,
@@ -52,13 +63,13 @@ impl Paint {
 
     /// The window gives each segment a groove, so a 6 pt track encloses a
     /// 4 pt indicator.
+    #[cfg(test)]
     pub(in crate::rune_ui) fn window(dark: bool, scale: f32) -> Self {
         Self::window_with(dark, scale, false)
     }
 
     /// Like [`Self::window`], selecting the refined navigation kit variant when
     /// `refined` is `true`.
-    #[allow(dead_code)] // Called with `true` in PR 4 behind RefinedNavigation.
     pub(in crate::rune_ui) fn window_with(dark: bool, scale: f32, refined: bool) -> Self {
         static DARK: LazyLock<Kit> = LazyLock::new(|| window_kit(true, false));
         static LIGHT: LazyLock<Kit> = LazyLock::new(|| window_kit(false, false));
@@ -74,6 +85,9 @@ impl Paint {
             hair: 1.0 / scale,
             #[cfg(hex_live_knobs)]
             tuning: None,
+            rows_v2: false,
+            icons: true,
+            icon_rows: None,
             landing: None,
             viewport: (0.0, 0.0),
             refined,
@@ -86,6 +100,16 @@ impl Paint {
             landing: key,
             ..self
         }
+    }
+
+    /// The icon sits on the title's first line even when the explanation wraps.
+    pub(in crate::rune_ui) fn row_icon(self, glyph: &'static rune::Icon) -> El {
+        let size = tune!(self, row_icon, METRICS.icon);
+        rune::icon(glyph, size)
+            .key("icon")
+            .mt((self.row_title().line_px() - size) / 2.0)
+            .color(self.k.c.icon_muted)
+            .a11y_hidden()
     }
 
     /// Section and kind detail titles.
@@ -169,11 +193,10 @@ impl Paint {
     }
 }
 
-/// Returns `page_edge(p)` when refined navigation is active, else the legacy
-/// `METRICS.edge()` horizontal inset.
-#[allow(dead_code)] // Used in PR 4 behind RefinedNavigation.
+/// Returns `page_edge(p)` when refined navigation or rows-v2 is active, else
+/// the legacy `METRICS.edge()` horizontal inset.
 pub(in crate::rune_ui) fn page_or_hang(p: Paint) -> f32 {
-    if p.refined {
+    if p.refined || p.rows_v2 {
         super::page_edge(p)
     } else {
         super::METRICS.edge()

@@ -129,9 +129,6 @@ impl Sessions {
                         partials,
                         reply,
                     }) => {
-                        // A programmatic capture doesn't stream here, so it
-                        // has no live text: a client's partials end at once.
-                        drop(partials);
                         if self.active.is_some() || input.is_recording() || hotkeys.any_recording()
                         {
                             let _ = reply.send(Err("dictation-busy".into()));
@@ -139,8 +136,17 @@ impl Sessions {
                         }
                         let id = self.next_id;
                         self.next_id = self.next_id.wrapping_add(1).max(1);
+                        // Pin before the stream starts, exactly like a press,
+                        // but audio-only: the programmatic origin starts no
+                        // screenshot worker.
+                        let remote = crate::transcription::remote::RemoteCapture::start_current_for(
+                            crate::transcription::remote::CaptureOrigin::Programmatic,
+                        );
                         let boundary = capture_boundary(input, release.press);
-                        match input.start_programmatic(boundary) {
+                        // A remote-pinned capture is whole-clip: it never
+                        // streams locally, so its client's partials end at once.
+                        let partials = partials.filter(|_| remote.is_none());
+                        match input.start_programmatic(boundary, partials) {
                             Ok(()) => {
                                 hotkeys.disarm_pending_gestures();
                                 crate::translate::interrupt();
@@ -150,12 +156,17 @@ impl Sessions {
                                     source,
                                     "programmatic dictation started"
                                 );
+                                let backend = remote.as_ref().map_or(
+                                    PinnedBackend::Local,
+                                    crate::transcription::remote::RemoteCapture::pinned_backend,
+                                );
                                 self.active = Some(ProgrammaticDictation {
                                     id,
                                     owner_token,
                                     source,
                                     levels,
                                     audio: None,
+                                    remote,
                                     pressed_cold: release.press,
                                     last_level: Instant::now() - Duration::from_millis(30),
                                     lease_deadline: Instant::now() + LEASE,
@@ -163,6 +174,7 @@ impl Sessions {
                                 let _ = reply.send(Ok(ProgrammaticDictationStart {
                                     id,
                                     sample_rate: input.sample_rate(),
+                                    backend,
                                 }));
                             }
                             Err(error) => {
@@ -217,11 +229,11 @@ impl Sessions {
                             let _ = reply.send(result);
                             continue;
                         }
-                        let (source, finish) = if let Some(lost) = self
+                        let (source, finish, remote) = if let Some(lost) = self
                             .lost
                             .take_if(|lost| lost.matches_owner(id, &owner_token))
                         {
-                            (lost.source, Finish::Transcribe(lost.clip))
+                            (lost.source, Finish::Transcribe(lost.clip), lost.remote)
                         } else if self
                             .active
                             .as_ref()
@@ -250,7 +262,7 @@ impl Sessions {
                                 },
                                 finish => finish,
                             };
-                            (active.source, finish)
+                            (active.source, finish, active.remote)
                         } else {
                             let _ = reply.send(Err("dictation-not-active".into()));
                             continue;
@@ -258,12 +270,7 @@ impl Sessions {
                         match finish {
                             Finish::Transcribe(clip) => {
                                 let duration_ms = clip.duration_ms();
-                                match dictation_worker.transcribe(
-                                    clip,
-                                    TranscriptionTarget::Service,
-                                    ContextSnapshot::default(),
-                                    None,
-                                ) {
+                                match dictation_worker.transcribe_service(clip, remote) {
                                     Ok(job_id) => {
                                         self.results.insert(
                                             job_id,

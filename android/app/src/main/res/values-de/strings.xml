@@ -170,6 +170,8 @@
     <string name="listen_for_language_detail">Diktiert in der Sprache, die du sprichst, aus den Sprachen deiner Tastatur und deines Telefons.</string>
     <string name="learn_fixes">Aus meinen Korrekturen lernen</string>
     <string name="learn_fixes_detail">Lernt aus Wörtern, die du direkt nach dem Diktieren korrigierst. Bleibt auf diesem Telefon; gespeichert werden nur Wortpaare, Zählwerte und wann du jede Korrektur zuletzt gemacht hast.</string>
+    <string name="field_words">Wörter im Textfeld</string>
+    <string name="field_words_detail">Namen und Begriffe, die schon im Textfeld stehen, etwa Ghidra oder Y700, helfen Hex, sie in diesem Diktat richtig zu schreiben. Beim Start gelesen, danach vergessen; nie in Passwortfeldern.</string>
     <string name="learn_fixes_count">%1$d-mal korrigiert</string>
     <string name="learn_fixes_empty">Noch nichts gelernt. Korrigiere dasselbe Wort zweimal, dann merkt Hex es sich.</string>
     <string name="learn_fixes_delete">Löschen, was Hex gelernt hat</string>
@@ -290,6 +292,8 @@
     <string name="clipboard_history_detail">Liest, was du kopierst, und behält die letzten 20 Texte auf diesem Telefon, jeden eine Stunde lang, außer du pinnst ihn an. Überspringt Text, den eine App als vertraulich markiert. Ausschalten löscht sie.</string>
     <string name="offer_copied">Gerade Kopiertes anbieten</string>
     <string name="offer_copied_detail">Mit eingeschaltetem Zwischenablage-Verlauf und Tastaturwerkzeugen erscheint ein in den letzten 2 Minuten kopierter Text einmal in der Leiste eines leeren Felds. Tippe darauf, um ihn einzufügen, oder auf ✕, um ihn auszublenden.</string>
+    <string name="clipboard_keys">Zwischenablage-Tasten</string>
+    <string name="clipboard_keys_detail">Symbole zum Kopieren, Einfügen und für die Zwischenablage neben der Hex-Taste. Kopieren nimmt den markierten Text oder das ganze Feld, wenn nichts markiert ist. Zwischenablage erscheint mit eingeschaltetem Zwischenablage-Verlauf. Nie in Passwortfeldern.</string>
     <string name="password_manager_suggestions">Vorschläge des Passwortmanagers</string>
     <string name="password_manager_suggestions_detail">Zeigt Anmeldedaten, Codes und Karten aus deinem Autofill-Dienst in der Vorschlagsleiste</string>
     <string name="voice_only_mode">Nur-Stimme-Modus</string>
@@ -312,10 +316,14 @@
     <string name="hardware_shortcut_hold_detail">Halte das Tastenkürzel, während du sprichst, und lass los, um den Text einzufügen. Kurz drücken startet weiter das freihändige Diktat</string>
     <string name="hex_key_left">Hex-Taste links</string>
     <string name="hex_key_left_detail">Verschiebt die Hex-Taste, die du zum Sprechen hältst, an das linke Ende der Vorschlagsleiste</string>
+    <string name="split_unfolded">Geteilte Tastatur im aufgeklappten Zustand</string>
+    <string name="split_unfolded_detail">Teilt die Tasten auf einem aufgeklappten Foldable oder Tablet in zwei Hälften an den Seiten, zum Tippen mit beiden Daumen. Zugeklappt ist die Tastatur wieder ganz</string>
     <string name="volume_in_menu">Lautstärke im Hex-Menü</string>
     <string name="volume_in_menu_detail">Fügt dem Hex-Menü „Lautstärke“ hinzu, das die Lautstärkeregler des Telefons öffnet</string>
     <string name="recent_languages_first">Zuletzt verwendete Sprachen zuerst</string>
     <string name="recent_languages_first_detail">Listet die Sprachen, die du zuletzt im Hex-Menü gewählt hast, zuerst, nach Automatisch</string>
+    <string name="silent_keys">Lautlose Tasten</string>
+    <string name="silent_keys_detail">Die Tasten klicken nicht. Haptik und Diktiertöne bleiben</string>
     <string name="key_click_volume">Lautstärke des Tastenklicks</string>
     <string name="key_click_volume_detail">Spielt den Tastenklick in der eingestellten Lautstärke statt der des Telefons. Folgt den Touch-Tönen</string>
     <string name="key_click_volume_percent">%1$d%%</string>

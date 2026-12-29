@@ -47,6 +47,7 @@ hex
 │   ├── record [--title T]         as the menu bar's Record Meeting; needs meetings.enabled
 │   │                              (busy while the last meeting stops or transcribes)
 │   ├── stop                       Stop & Transcribe; unchanged once it is stopping
+│   ├── mute|unmute [--id ID]      Labs (macOS): leave the recording's microphone out or bring it back (below)
 │   ├── copy-last                  copy the last meeting transcript to the clipboard
 │   ├── delete <id>                move a finished meeting's Markdown and recording to the Trash
 │   ├── import <file> [--title T] [--started-at TIME]  Labs (macOS): import an audio file as a meeting (below)
@@ -112,15 +113,17 @@ was still opening) or a silent one is dropped with `discarded`, and nothing
 shows as transcribing.
 
 `dictation stop --print` stops the recording at once, exactly as `stop`
-does, so a following `start` isn't blocked; only this command then waits, up
-to 60 s, for the transcript and writes it to stdout instead of pasting it. The
-text gets the same processing as a paste (global replacements, the mode's
-corrections, OpenCode rewriting, and transformations). History keeps it as
-`printed`, and Paste Last skips it. No speech (nothing recorded yet, a silent
-clip, or an empty transcript) exits 4 with code `no-speech` and prints
-nothing; with nothing recording it refuses with `not-recording`. A failure,
-or the 60 s timeout prints nothing, exits 1, and never
-falls back to pasting. `--print` with `toggle` or `cancel` is a usage error
+does, so a following `start` isn't blocked; only this command then waits,
+however long the backend takes, for the transcript and writes it to stdout
+instead of pasting it. Hex sets no fixed deadline for that wait, so a remote
+request may take as long as the provider needs, and a caller's own client or
+runtime may give up first. The text gets the same processing as a paste
+(global replacements, the mode's corrections, OpenCode rewriting, and
+transformations). History keeps it as `printed`, and Paste Last skips it. No
+speech (nothing recorded yet, a silent clip, or an empty transcript) exits 4
+with code `no-speech` and prints nothing; with nothing recording it refuses
+with `not-recording`. A failure prints nothing, exits 1, and never falls back
+to pasting. `--print` with `toggle` or `cancel` is a usage error
 (exit 2). The command is the same on Linux and Windows, where `hex dictation`
 and `hex paste-last` reach the listener's own queue as its shortcut would;
 Linux's `hex typed-text` does too.
@@ -132,19 +135,20 @@ or copying it. It starts exactly as `start` does and locks the recording; the
 shortcut press that finishes it, `dictation stop`, `dictation toggle`, and a
 microphone loss that keeps the audio all hand the text to that command, never
 to whatever app has focus. A discarded or silent clip answers `no-speech`
-(exit 4), a cancel (`dictation cancel` or Toggle's cancel shortcut) answers
+(exit 4), a cancel (`dictation cancel` or the Cancel binding) answers
 `failed` (exit 1), and any other end, such as a microphone loss with no kept
 audio or suspended shortcuts, answers `failed` too, so the command never
-hangs. A printing `start` while anything already records is refused with
-`busy`: it never takes over the person's own dictation or a programmatic one.
+hangs. A printing `start` while the listener already records is refused with
+`busy`: it never takes over an active recording or a programmatic capture.
 A plain `dictation stop` of a print-only recording answers as any plain stop
 does (`done`, or `discarded` for no audio or silence) and the transcript still
 goes to the start; `stop --print` of it answers `done` too, and both commands
 wait for the one transcript. On Linux and Windows it answers `unsupported`.
 The text gets the same
 processing as a paste and History keeps it as `printed`, as `stop --print`
-does; Paste Last skips it. A printing start waits at most 31 minutes; if it
-gives up, the recording stays print-only and is never pasted. `--raw` is
+does; Paste Last skips it. A printing start waits at most 31 minutes, its
+recording cap; if it gives up, the recording stays print-only and is never
+pasted. `--raw` is
 allowed: the transcript comes back as heard. `--print` with `toggle` or
 `cancel` is a usage error (exit 2).
 
@@ -236,7 +240,8 @@ so Hex holds about one piece rather than the whole file; the pieces' text is
 joined with one space.
 
 Each piece goes to the local API's `POST /transcriptions` with that model
-named. With Hex running, that is the app's own API: a piece that short runs
+named. File transcription and this route always stay local, even while Remote
+Dictation is active. With Hex running, that is the app's own API: a piece that short runs
 on Hex's dictation engine when it already holds that model, so no second copy
 loads and dictation can run between pieces. With Hex stopped, the command
 starts its own `hex service --embedded` (the TypeScript SDK's direct child),
@@ -290,19 +295,23 @@ hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
 in full and uses it where it is. `remove` deletes a downloaded catalog model
 (or Hex's copy of an import) as the picker's Delete does, and refuses the
 selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
-`model list --json` also gives each model `supports_language_detection`
+While remote dictation is active, `model list` clears `selected` on the local
+entries so it does not star a local model. `model list --json` also gives each model `supports_language_detection`
 (it offers `auto`), `accepts_language_hint` (whether the selected language
 reaches transcription; `false` for models that transcribe every language they
 know whatever is selected), `realtime` (seconds of speech per second of
 transcription, `~33x` → `33`; `null` where Hex has no figure, as for imports),
 and `architecture` (`parakeet`, `whisper`, `qwen3_asr`, `cohere_asr`,
-`cohere_v2`, `gigaam`, `sensevoice`, or `granite_speech5_ctc`). A found file
-Hex hasn't checked reports `null` for the first three and the architecture its
-header declares. All four are optional, so a reply from an older Hex reads
-without them.
+`cohere_v2`, `gigaam`, `sensevoice`, `granite_speech5_ctc`, or `voxtral`). A
+found file Hex hasn't checked reports `null` for the first three and the
+architecture its header declares. All four are optional, so a reply from an
+older Hex reads without them.
 
 `model use` switches only to a downloaded model and checks it on disk; it never
-downloads or repairs one (`model install` does). It keeps that model's own
+downloads or repairs one (`model install` does). It changes only the local
+`transcription` selection: choosing a local model never turns
+`remote_transcription.use_for.dictation` off, and local speech and Remote
+Dictation coexist. It keeps that model's own
 remembered language, as the menu bar does; `--language`
 overrides only the language, and must be one the model supports.
 With Labs › Only my languages on, `--language` also takes a comma list such
@@ -446,6 +455,21 @@ whatever is recording, as before. A `meetings record` reply sent once the
 recording has started carries that id as `"id"` (`--json`), ready for
 `meetings stop --id`; the reply sent after 8 s without a confirmed recording
 has no `"id"`.
+
+`meetings mute` and `meetings unmute` (`meeting-microphone` with `"muted"`
+and an optional `"id"`; Labs › Mute the microphone while recording,
+`labs.meeting_microphone_mute`, macOS) are the recording capsule's
+microphone switch: the recording leaves your microphone out, or takes it
+back, while the call's audio keeps recording. `--id` acts only on that
+meeting, as for `meetings stop --id`. Either answers at once; `changed` is
+false when the microphone was already so. Each recording starts with the
+microphone in, and the switch clears when it ends. So a caller never wrongly
+believes the microphone is muted, nothing changes and the command exits 1
+when the lab is off (`disabled`), Meetings is off (`feature-off`), no meeting
+is recording (`not-recording`), the meeting is still starting or is stopping
+(`busy`), or another meeting than `--id` records (`meeting-mismatch`). Linux
+and Windows answer `disabled`. While a meeting records or stops with the lab
+on, `hex status --json` reports `meeting.microphone_muted`.
 
 `meetings delete <id>` is the Meetings pane's Delete, carried out by the
 running Hex on every OS: it moves the meeting's exported Markdown, any
@@ -607,16 +631,24 @@ The CLI reads the owner-only discovery file
 `~/Library/Application Support/hex/local-api.json` (`HEX_APPLICATION_SUPPORT_DIR`
 overrides the folder), checks that its pid is alive, and sends one
 `POST /control` to `127.0.0.1:<port>` with `Authorization: Bearer <token>`.
-The route is always on in the macOS desktop app; the headless `hex service`
-doesn't offer it. Linux and Windows Hex publish the same local API (the
-discovery file lives in `~/.local/share/hex` and `%APPDATA%\hex`) for
-transcription and `/streams`, but answer `/control` with
-`404 control-unavailable` until their hosts carry the commands.
+The route is on in the desktop apps on macOS, Linux, and Windows, and in
+Linux's headless `hex service` (which runs the same app without a window); the
+transcription-only `hex service` on macOS and Windows, and `service --embedded`
+everywhere, doesn't offer it (`404 control-unavailable`). Linux and Windows
+Hex publish the same local API (the discovery file lives in
+`~/.local/share/hex` and `%APPDATA%\hex`) and answer `/control` through the
+shared `control::host` adapter.
 
 - Request bodies are JSON up to 64 KiB; replies are at most 1 MiB.
-- The app answers within 10 s (`504 control-timeout` otherwise); the CLI waits
-  15 s. `dictation stop --print` gets 65 s, and the CLI waits 70 s;
-  `dictation start --print` gets 31 min 5 s, and the CLI waits 31 min 10 s.
+- Every command with a fixed wait answers within 10 s (`504
+  control-timeout` otherwise); the CLI waits 15 s. `dictation start --print`
+  gets 31 min 5 s, its recording cap, and the CLI waits 31 min 10 s.
+  `dictation stop --print` has no fixed deadline: the CLI waits until the
+  transcript, a failure, or a cancel answers it, so a remote request may take
+  as long as the provider needs. A caller's own runtime may impose a limit.
+- A waiting `dictation stop --print` runs on its own local API thread rather
+  than one of the four connection workers, so `/health` and other routes keep
+  answering; a CLI that goes away is answered harmlessly.
 - A waiting `dictation start --print` holds one of the local API's four
   connection workers until its recording ends or it hits that cap, even if
   the CLI that asked is killed: it answers a dropped receiver harmlessly,
@@ -656,6 +688,7 @@ dictation {action, print?, raw?}                 action: start | stop | toggle |
 paste-last
 typed-text
 meeting-record {title?} | meeting-stop {id?} | meeting-copy-last | meeting-delete {id}
+meeting-microphone {muted, id?}                  Labs › Mute the microphone while recording; macOS
 meeting-retranscribe {id, language?} | meeting-retranscribe-cancel {id} | meeting-restore-transcript {id}
 meeting-import {path, title?, started_at_ms?}     path absolute; macOS
 settings-get {key?} | settings-set {key, value} | settings-apply {values}
@@ -737,6 +770,9 @@ recording", "The window isn't open"). Setting `kind` is one of `bool`,
             "backend": {"kind": "vulkan", "device": "AMD Radeon RX 9060 XT",
                         "crash_fallback": false},
             "fallback": null},
+  "remote": {"backend": "console", "model": "gemini-helium",
+             "readiness": {"state": "ready"},
+             "use_for": {"dictation": true, "annotate": false}},
   "features": {"meetings": true, "release_microphone_while_idle": false,
                "history_retention": "week"},
   "permissions": {"ready": true, "microphone": "ready", "accessibility": "ready",
@@ -763,6 +799,9 @@ meeting.id          the recording's meeting id while recording or stopping (and,
 meeting.started_at_ms  Unix epoch milliseconds the recording started, the same on every poll,
                     while recording or stopping with Labs › Meeting status in the API on;
                     absent otherwise
+meeting.microphone_muted  whether the recording leaves the microphone out, while recording or
+                    stopping with Labs › Mute the microphone while recording on (macOS);
+                    absent otherwise
 meeting.transcription  {"transcribed_ms", "total_ms"} while transcribing with Labs › Meeting
                     status in the API on and audio left to read; absent otherwise
 model               the saved selection; installed is about that model
@@ -773,15 +812,29 @@ model.backend       {"kind", "device", "crash_fallback"} for the model actually 
                     the CPU. macOS omits it (null)
 model.fallback      {"id", "name", "language", "reason": "missing" | "changed" | "labs-off"}, the
                     model Hex runs while the saved one can't, or null
+remote              optional object when the Remote dictation lab is on: backend
+                    (console | custom | opencode | opencode_remote), model (selected label or null),
+                    readiness ({state:"ready"} | {state:"needs_setup", reason: "sign_in_required" |
+                    "model_missing" | "invalid_server_url" | "invalid_base_url"} | {state:"blocked",
+                    reason: "open_code_processing_disabled"}), and use_for ({dictation, annotate});
+                    absent when the lab is off
 permissions.*       ready | needs-request | needs-settings | needs-restart
 window.pane         settings | modes | history | meetings | …
 update              current | checking | available | unavailable
 ```
 
 `memory_footprint_bytes` is the physical footprint Activity Monitor shows.
-`permissions.transcription_model` is about the model Hex runs, the fallback
-included, so a missing import with a downloaded fallback is ready.
-`labs` lists the Labs features turned on; older Hex omits it.
+When `remote` is present, human `hex status` labels the local line
+`Local model` (appending `, unloaded` when the installed local model has no
+backend loaded), adds `Remote model` with the model, backend, and readiness
+summary, and adds `Use remote` with the active routes (`dictation`,
+`annotate`, `dictation, annotate`, or `none`); without `remote`, the upstream `Model` line is
+unchanged. `permissions.transcription_model` is about the model Hex runs, the
+fallback included, so a missing import with a downloaded fallback is ready;
+while remote dictation is active (lab on, backend allowed,
+`use_for.dictation` true), it instead reflects `remote_readiness(&settings).is_ready()`
+(Console sign-in and selected model, model fields, or a valid `http(s)`
+Remote OpenCode URL). `labs` lists the Labs features turned on; older Hex omits it.
 
 ### Error codes
 
@@ -798,7 +851,7 @@ shortcut-in-use        another Hex shortcut already uses that binding
 not-found              no such capture (or no readable supported annotation manifest), no meeting with that id,
                        or no connected microphone for `dictation --mic`
 meeting-recording      deleting a meeting that is still recording
-meeting-mismatch       `meeting-stop` named an id, but another meeting (or one still
+meeting-mismatch       `meeting-stop` or `meeting-microphone` named an id, but another meeting (or one still
                        starting) is recording; it keeps recording
 meeting-transcribing   deleting a meeting that is still transcribing
 meeting-notes          deleting a meeting while Hex writes its notes
@@ -823,7 +876,8 @@ busy                   something is in progress (recording, a meeting stopping o
 resource-exhausted     a running Hex refused a `hex transcribe` piece as too large or too long
 discarded              `stop` dropped the clip: no audio yet, or silent; nothing transcribes
 no-speech              `dictation start --print` or `stop --print` heard no speech, or `hex transcribe`'s file had none; nothing printed (exit 4)
-not-recording          `dictation stop --print` with nothing recording
+not-recording          `dictation stop --print` with nothing recording, or `meeting-microphone`
+                       with no meeting recording
 unavailable            a part of Hex the command needs isn't available
 unsupported            this build or OS can't do it (e.g. restart from a development binary)
 failed                 Hex tried and failed (the message has the cause)
@@ -934,7 +988,7 @@ support this lab.
   excluded calendars) take the JSON value the file stores.
 - `ui_language` takes `en`, `pl`, `zh` (Simplified Chinese), `zh-Hant`
   (Traditional Chinese), `ja`, `de`, `es`, `uk`, `pt`, `fr`, `ru`, `hu`,
-  `tr`, `it`, or `none` (follow the system language), the same languages Settings offers.
+  `tr`, `it`, `nl`, or `none` (follow the system language), the same languages Settings offers.
   Following the system, a Chinese locale with the Hant script or the TW, HK,
   or MO region shows Traditional Chinese; other Chinese locales show
   Simplified.
@@ -943,7 +997,91 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
-- Annotate exposes `capture.*` keys:
+- **Labs › Remote dictation** (`labs.remote_dictation`, CLI
+  `remote-dictation`) gates the Remote dictation row and remote routing
+  (`remote_transcription.*` keys remain ordinary settings that can be read
+  and written with the lab off). Local speech (`transcription`) and remote
+  dictation coexist: General always shows the local Speech model and language
+  rows, and choosing a local model never turns `use_for.dictation` off.
+  Turning the lab off returns all dictation and Annotate routing to local while
+  preserving the saved remote backend, model selections, sign-in, and
+  `use_for` flags; turning it back on restores them.
+  - `remote_transcription.backend` takes `console` (default), `custom`,
+    `opencode`, or `opencode_remote`.
+  - `remote_transcription.use_for.dictation` and
+    `remote_transcription.use_for.annotate` (booleans, default false) choose
+    the routes explicitly. Listener dictation uses the selected remote backend
+    only when the lab is on, the backend is allowed by policy, and
+    `use_for.dictation` is true; full Annotate captures (including replay) use
+    it only when those conditions hold for `use_for.annotate` and
+    `DisableAnnotate` is not set. An unconfigured or signed-out active remote
+    route fails explicitly, never falling back to local.
+  - Annotate image input is optional: if the selected backend/model does not
+    accept images, Annotate sends audio-only to the remote model (no error and
+    no silent local fallback). Meetings, `/transcriptions`, `/streams`,
+    drop-transcribe, `hex transcribe`, Screenshots/standalone clips, phone
+    captures, and History's local Transcribe again always stay local.
+  - Remote dictation skips Silero VAD (keeping the pure-math LevelGate) and
+    CleanupTagger; switching dictation to remote parks the local engine to free
+    VRAM and cancels in-flight local preparation, while Meetings and
+    `/streams` lazily reload it when needed. `labs.local_ocr` is strictly
+    local-only and never adds OCR context to remote requests.
+  - OpenCode Console: `remote_transcription.console.provider_key`,
+    `remote_transcription.console.model_id`,
+    `remote_transcription.console.variant`, and
+    `remote_transcription.console.api` (`chat` or `transcription`).
+  - Custom API: `remote_transcription.custom.provider_id` (a bundled
+    models.dev v2 provider ID, `"custom"` for the manual Custom provider, or
+    `""` for the legacy manual slot), `remote_transcription.custom.protocol`
+    (`openai-chat`, `openai-responses`, `google-gemini`,
+    `openai-transcriptions`, `google-transcriptions`, `deepgram`,
+    `elevenlabs`, or `assemblyai`), `remote_transcription.custom.base_url`,
+    `remote_transcription.custom.model_id`,
+    `remote_transcription.custom.image_input` (default true),
+    `remote_transcription.custom.variant`, and
+    `remote_transcription.custom.extra_body` (Advanced JSON body, not accepted by
+    Deepgram). The dialog's provider/model picker uses Hex's static bundled models.dev v2 snapshot
+    (`src/models_dev/snapshot.json.gz`, offline only, regenerated by
+    maintainers with `scripts/update-models-dev.py`), and Advanced sits on
+    Card 1 above Card 2's Screenshot switch (Screenshot itself appears under
+    **Use remote for › Dictation** when `use_for.dictation` is on and the
+    model accepts images). API keys and custom headers are not settings or
+    control fields: they stay in the owner-only `remote-secrets.json` file,
+    isolated per provider (`api_key`/`headers` for the manual slot; per-provider
+    `provider_api_keys`/`provider_headers` entries for catalog provider IDs).
+  - OpenCode (local): `remote_transcription.opencode.provider_key`,
+    `remote_transcription.opencode.model_id`,
+    `remote_transcription.opencode.variant`, and
+    `remote_transcription.opencode.api`.
+  - Remote OpenCode: `remote_transcription.opencode_remote.base_url`
+    (`http://` or `https://`; loopback bypasses the proxy),
+    `remote_transcription.opencode_remote.provider_key`,
+    `remote_transcription.opencode_remote.model_id`,
+    `remote_transcription.opencode_remote.variant`, and
+    `remote_transcription.opencode_remote.api`;
+    `opencode_remote.image_input` is internal `settings.json` bookkeeping,
+    not a CLI key. Its
+    optional password is sent as Basic auth (`opencode:<password>`) and stays
+    as `opencode_remote_password` in the owner-only `remote-secrets.json`,
+    never in `settings.json` or `history.json`. Choosing Local or Remote in
+    the dialog's OpenCode Server row persists `backend` as `opencode` or
+    `opencode_remote`, and each slot keeps its own saved selection.
+  - `remote_transcription.include_screenshot` is the context switch (drawn
+    under **Use remote for › Dictation** on Card 2 when `use_for.dictation` is
+    on and the model accepts images); hotkey remote dictation always includes
+    canonical Vocabulary hotwords.
+  - Full dictation failure messages appear in the in-app multi-line failure
+    notice and the Settings status banner. `hex logs` tails `live.ndjson`, `hex logs --process`
+    tails `process.log`, and Linux services also log to `journalctl`;
+    passwords, tokens, and raw response bodies are never logged.
+  - `use_for.dictation` and `use_for.annotate` both default to false when
+    absent, keeping local speech active until explicitly enabled.
+    `DisableOpenCodeProcessing` locks the OpenCode Console, local OpenCode, and
+    Remote OpenCode backends (refusing those `backend` values as `managed`)
+    but leaves Custom API and local speech available; `DisableLabs` closes the
+    whole Lab and returns all routing to local; `DisableAnnotate` keeps Remote
+    Dictation available for dictation and turns the remote Annotate route off.
+- Annotate (`capture.enabled`, on by default) exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),
   `capture.transcriber`, `capture.folder`, `capture.media_days`,
@@ -955,14 +1093,18 @@ support this lab.
   recordings, Hex's captures included, show its overlays). Capture shortcuts
   require a non-modifier key and must not collide with active dictation or
   Paste Last bindings.
-- Screenshots exposes `screenshots.*` keys (stills on macOS; the grouped
-  options and new still behavior are dev-build features). In macOS dev
-  builds the defaults use `control+option+command` plus a number:
-  1 for `screenshots.hotkey` (Open capture toolbar), 2 for
-  `screenshots.area_hotkey`, 3 for `screenshots.text_hotkey` (OCR),
-  4 for `screenshots.window_hotkey`, 5 for `screenshots.screen_hotkey`,
-  and 6 for `screenshots.history_hotkey`. In stable builds
-  `screenshots.hotkey` defaults to `command+shift+4`.
+- Capture (Labs › Capture, `labs.capture`, off by default) turns on
+  screenshots, OCR text copy, and screen recording with the unified capture
+  bar and 30-second auto-close cards on macOS, and screen recording on
+  Windows and Linux capture builds. Screenshots exposes `screenshots.*` keys
+  (stills on macOS; screen recording on macOS, Windows and Linux). On macOS
+  the defaults use `control+option+command` plus a number: 1 for
+  `screenshots.hotkey` (Open capture toolbar), 2 for
+  `screenshots.area_hotkey`, 3 for `screenshots.text_hotkey` (OCR), 4 for
+  `screenshots.window_hotkey`, 5 for `screenshots.screen_hotkey`, 6 for
+  `screenshots.history_hotkey`, and 7 for `screenshots.record_hotkey`. Off
+  macOS `screenshots.hotkey` defaults to `control+shift+4` and
+  `screenshots.text_hotkey` to `control+shift+2`.
   Other settings include `screenshots.folder`, `screenshots.format` (`png` or
   `jpeg`), `screenshots.jpeg_quality`, `screenshots.freeze_screen`,
   `screenshots.timer_seconds` (0, 2, 3, 5, or 10),
@@ -985,13 +1127,10 @@ support this lab.
   stills only and never deletes saved exports. `screenshots.copy_only` (off
   by default) copies a still as image bytes only without a file,
   quick-access card, or history.
-- Labs › Screen recording (`labs.screen_recording`, macOS, Windows and Linux,
-  off by default; `hex labs on screen-recording`) is independent of
-  `labs.screenshots` and `capture.enabled`. Its shortcut is
-  `screenshots.record_hotkey`: `control+option+command+7` by default in
-  macOS dev builds, `command+shift+5` in stable macOS builds, unbound
-  by default on Windows and Linux, and `none` clears it. Start and stop
-  from the Lab card or that shortcut. Recordings save to
+- Screen recording (with Capture on; `screenshots.record_hotkey`, macOS,
+  Windows and Linux) is independent of `capture.enabled`. Its shortcut is
+  `control+option+command+7` by default on macOS, unbound by default on
+  Windows and Linux, and `none` clears it. Recordings save to
   `screenshots.folder` (default `<Pictures>/Hex` on macOS, Windows and
   Linux). `screenshots.record_microphone` is `none` (None) or `default`
   (Same as dictation), plus an input device's name on macOS.
@@ -1002,17 +1141,15 @@ support this lab.
   `screenshots.record_camera_frame` chooses the camera overlay's shape:
   `circle` (default), `square`, or `portrait`. Values are trimmed and
   bounded, and `record_camera` refuses on/off words (`none`, `on`, `off`,
-  `true`, `false`) and control characters. Both keys work in stable and dev
-  builds.
-- On macOS with Screenshots and Screen recording enabled,
-  `screenshots.show_clicks` and `screenshots.show_shortcuts` control whether
-  the recording controls show the click and keyboard shortcut tiles. Both
-  default to `true`. Each effect starts off for every recording. Hiding a
-  tile turns its effect off; showing it again leaves the effect off.
-  The **Recording effects** switches apply to the current take. Turning an
-  effect off keeps its tile visible. Turning on an effect with a hidden
-  tile also saves the preference to show that tile.
-- On macOS, recording's dev-build outputs are `screenshots.record_save_file`
+  `true`, `false`) and control characters.
+- On macOS, `screenshots.show_clicks` and `screenshots.show_shortcuts`
+  control whether the recording controls show the click and keyboard
+  shortcut tiles. Both default to `true`. Each effect starts off for every
+  recording. Hiding a tile turns its effect off; showing it again leaves the
+  effect off. The **Recording effects** switches apply to the current take.
+  Turning an effect off keeps its tile visible. Turning on an effect with a
+  hidden tile also saves the preference to show that tile.
+- On macOS, recording's outputs are `screenshots.record_save_file`
   (on by default), `screenshots.record_copy_file` (off by default),
   `screenshots.record_quick_access` (on by default), and
   `screenshots.record_open_editor` (off by default), with at least one
@@ -1023,8 +1160,8 @@ support this lab.
   `screenshots.record_kind`, and `screenshots.record_system_audio`.
 - On Windows and Linux, `screenshots.record_save_file` (on by default) is
   required and saves the MP4 to `screenshots.folder`;
-  `screenshots.record_copy_file` (off by default, dev builds only) copies
-  the saved movie to the clipboard after saving. Hex embeds Same as
+  `screenshots.record_copy_file` (off by default) copies the saved movie to
+  the clipboard after saving. Hex embeds Same as
   dictation audio as AAC when available, otherwise writes a matching `.wav`
   beside the MP4. Quick-access cards are not offered there, and
   `screenshots.record_open_editor`, the encoding choices above, and
@@ -1058,7 +1195,7 @@ Writable keys: `release_microphone_while_idle`,
 `labs.model_switch_shortcut`, `extra_dictation_hotkeys`, `labs.second_dictation_shortcut`,
 `labs.more_dictation_shortcuts`, `labs.standalone_special_keys`, `labs.app_model_switching`, `show_dock_icon`, `vocabulary_boost`,
 `labs.keep_microphone_open`, `labs.keep_microphone_open_seconds`,
-`labs.hud_height`, `labs.hud_bottom_gap`,
+`labs.capture`, `labs.hud_height`, `labs.hud_bottom_gap`,
 `dictation_processing.default_mode`, `dictation_processing.modes`,
 `history_retention`, `meetings.enabled`,
 `meetings.output_folder`, `meetings.summaries`, `meetings.opencode_model`,

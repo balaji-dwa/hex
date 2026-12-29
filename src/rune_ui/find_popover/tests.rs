@@ -26,15 +26,13 @@ impl Drop for RestoreLanguage {
     }
 }
 
-/// Shows `pane` as a result would, its settings view included.
+/// Shows `pane` as a result would.
 fn show(rt: &mut Runtime<Ui>, pane: Pane) {
     rt.update(move |ui, tx| {
+        ui.close_modal();
         ui.select_pane(pane, tx);
-        match pane {
-            Pane::Meetings => meetings::select_view(ui, meetings::View::Settings, tx),
-            #[cfg(hex_capture)]
-            Pane::Capture => capture::select_view(ui, scrawl::View::Settings, tx),
-            _ => {}
+        if pane == Pane::Meetings {
+            meetings::select_view(ui, meetings::View::Settings, tx);
         }
     });
     rt.settle_all();
@@ -198,6 +196,10 @@ fn top(all: &[Entry], query: &str) -> Option<Link> {
 #[test]
 fn capture_shortcuts_focus_their_own_recorders_without_editing() {
     let mut rt = runtime("mac-screenshots");
+    rt.state.settings.labs.capture = true;
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
     let before = rt.state.settings.clone();
     let all = entries(&rt.state);
     for (title, key, recorder, alias) in [
@@ -226,6 +228,19 @@ fn capture_shortcuts_focus_their_own_recorders_without_editing() {
         assert!(rt.state.capture == settings::Capture::Idle);
         assert!(rt.state.settings == before);
     }
+}
+
+#[cfg(all(target_os = "macos", hex_capture))]
+#[test]
+fn searching_capture_setting_dismisses_intro() {
+    let mut rt = runtime("mac-capture-intro");
+    assert!(crate::rune_ui::capture::intro_shown(&rt.state));
+    let link = Link::Setting(Pane::Capture, "screenshot-shortcut");
+    rt.update(|ui, tx| assert!(reveal(ui, tx, link)));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.settings.screenshots.intro_seen);
+    assert!(rt.find("screenshot-shortcut").is_some());
 }
 
 #[test]
@@ -338,7 +353,7 @@ fn find_restores_focus_and_respects_local_search() {
     send(&mut rt, Key::Tab);
     let initial = focus(&rt);
     assert!(initial.is_some());
-    send(&mut rt, Key::Command('k'));
+    send(&mut rt, Key::Command('f'));
     assert!(rt.state.find.open);
     send(&mut rt, Key::Escape);
     assert_eq!(focus(&rt), initial);

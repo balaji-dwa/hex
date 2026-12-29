@@ -18,8 +18,8 @@ language:
 
 The window follows OpenCode Desktop's layout: a deep-background sidebar and a
 raised, rounded content panel. A pane's header reads the same in every pane:
-the title, then the pane's view switch beside it, then search, filters, and
-actions at the end. A feature that is off shows its setup screen without that
+the title (with a leading back button on a drill-in subpage), then search,
+filters, and actions at the end. A feature that is off shows its setup screen without that
 header: the setup's own icon, heading, and line name the pane, and its one
 button turns the feature on. Search settings (⌘K or Ctrl+K) lives in the
 sidebar, including during setup. A result names its destination and moves
@@ -31,11 +31,12 @@ its title in the interface language, its English source, English keywords
 (former titles included), and the heading the row sits under.
 `scripts/check find_popover` renders every scene and fails when a row has no
 entry or its title or section drifts; a row of a feature that is off says so
-("Meetings is off") and leads to where it turns on. The sidebar's search
-field is a filled field as tall as the sidebar's items: typing replaces the
-navigation with results grouped by sidebar item, and labs stop at three before
-"Show all N labs". ⌘F (Ctrl+F) focuses the field, except in Labs, which keeps
-its own search; ⌘K still opens the popover. Results stay after a pick, the first
+("Meetings is off") and leads to where it turns on. Labs › New settings
+layout (off by default, `labs.new_settings_window`) turns the button into a
+filled 32 pt search field above a 216 pt sidebar with 32 pt items and plain
+outline icons: typing replaces the navigation with results grouped by sidebar
+item, and labs stop at three before "Show all N labs". ⌘F (Ctrl+F) focuses the
+field, except in Labs, which keeps its own search; ⌘K still opens the popover. Results stay after a pick, the first
 Escape clears them, the next leaves the field. Pane search stays local: Labs
 and Annotations search from the header, while a list with a detail view
 keeps search over the list. Scroll bars rest hidden, whatever the system
@@ -116,6 +117,19 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   `border_muted` hairlines from edge to edge between rows. Save elevation for controls
   and overlays. Labs gives a category the full column, with switches on
   the same right edge and enabled options under their own switch.
+- **Labs › New settings layout (`rows_v2`).** The window fills `page`, the
+  content panel `bg_base`, and groups `layer_01` with a `0.5 pt`
+  `border_muted` ring and `r: 8` (`radius.lg`). Rows use `ROW_PAD` (`20`)
+  above and below, `row_px` (`20`) inside, `row_title` (`13/530/16`) and
+  `row_description` (`13/440/18`), with plain 16 pt outline icons that are
+  opt-in (`SettingsRowsIcons::None` by default) and no tiles. Sections sit
+  `32` apart and headings `16` above their cards. The sidebar is 216 wide
+  with 32 pt items (`r: 8`, edge 10, inset 8, label gap 8), Search 32 tall,
+  and Labs last with a 12 pt tail gap; shortcut keycaps are flat 18 pt
+  squares with 3 pt gaps and no tray, and dark-mode row primary buttons use
+  `layer_03` with a `border_strong` hairline. Classic keeps its raised
+  `surface_base` cards, 16 pt inset rows, 44 pt minimums and recessed key
+  trays.
 - **Leave room for the words.** A heading with actions takes the height of
   the taller side, then the full label gap. Titles and descriptions can wrap.
   Output stacks the preview below the example if the pair doesn't fit.
@@ -126,31 +140,82 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
   selected page a stronger label and an accent glyph. Labs participates in
   the same arrow navigation as the other panes. Select on press, cancel an
   outgoing recorder or confirmation, and give each scroll body its own key.
-  What's new follows Labs. A full-width rule separates the two 24 pt
-  footer rows from navigation. Update messages appear above the version
-  and credit so the refresh button stays put without an empty status row.
+  Labs follows What's new. Update messages appear above the version and
+  credit so the refresh button stays put without an empty status row.
+
+## Navigation
+
+### View switching & filtering
+
+These rules govern the `RefinedNavigation` (`Dev`-only) lab and all new
+panes until graduation.
+
+- **One control per job.** Never put a `SegmentedControl` in a pane header
+  to switch between content and settings (`Recordings | Settings`). Move
+  subordinate configuration behind a trailing `Settings` (or `Retention`)
+  button that drills into a subpage with a leading back button (`←`,
+  `Escape` returns). When a pane's list lives in unified `History` (such as
+  `Capture`), keep the pane settings-only with no header switch (`Capture`
+  is already settings-only on macOS; Linux and Windows join it under
+  `RefinedNavigation`).
+- **No stacked tab rows.** At most one horizontal filter or sub-view strip
+  per pane. Reuse the shared underline rail
+  (`controls::rail::underline_rail`: `28 pt` height, `2 pt` `text_accent`
+  bottom bar, `16 pt` horizontal scroll fade, `role="tablist"`) directly
+  beneath search or the pane header for fixed category/kind sets that stay
+  scannable at once, always including `All`. Show per-tab counts only when
+  volume matters (`History` kinds); omit counts on static category rails
+  (`Labs`). Keep orthogonal boolean filters (`Show enabled`) as a separate
+  toggle button in the header beside search (keeping its own count) rather
+  than a competing rail tab; in `Labs`, hide the category rail while
+  `Show enabled` is active (showing all enabled labs grouped by category and
+  restoring the selected category when toggled off). Reserve dropdowns and
+  menus for unbounded sets (such as user-created tags).
+- **Segmented controls stay local.** Reserve `SegmentedControl` for `2–5`
+  mutually exclusive inline setting values (e.g. `System | Light mode | Dark
+  mode`) and same-item lenses (`Cleaned | Raw`). Use
+  `SegmentedLook::recessed` (single-border recessed track + lifted pill, no
+  concentric double ring, never an active pill darker than its track).
+  Always supply an AccessKit `label` and build via `Paint::window_with`.
+- **Search stays uniform.** One filled search field
+  (`controls::search::FilledSearch`: `30 pt`, `r: 8`, borderless surface
+  fill, focus border, clear button when non-empty; Labs › New settings
+  layout's sidebar field is `sidebar_v2::SEARCH_H` = `32 pt`, `r: 8`).
+- **Consistent rails and anchored split borders.** Pane title, underline
+  rail, section headings, card outer edges, `list_detail`, and `lists::split`
+  align to `page_edge` (`20 pt` under Labs › New settings layout, `16 pt`
+  Classic; headings stay flush in the new layout). Non-empty split panes (`list_detail::body`
+  in `Normal`/`Compact` and `lists::split`) open with a full-width
+  `border_weak` top hairline (`split-top-rule`) so the vertical divider ends
+  in a crisp T-junction; omit that rule on empty states and settings views.
+- **Honest empty states.** When a list is empty because of an active filter
+  or search, name the active filter/search and offer a `Clear filters`
+  button.
 
 ## Spatial scale (4 pt base)
 
 Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 6,
 8, 10, 12, 16, 24, 32, 48**. Use 6 and 10 pt for intermediate gaps and padding.
 Reserve 14 pt for derived concentric capsule values and kit controls.
-The page has two edges on each side:
-the pane title, toolbar actions, cards and fields sit 16 pt into the
-panel. Section headings, row icons and controls sit 32 pt in. A heading
-with an action uses that same inset at both ends. A fold button or chip
-extends past its label so the words stay aligned even on hover. A sheet
-keeps its title, headings and footer on the 32 pt line too. A split list
-uses the search icon's inset (10) for the text inside its selection.
+Under Labs › New settings layout the pane has one edge on each side: the pane
+title, section headings, cards, fields, and toolbar actions all sit
+`page_edge` (`20 pt`) in, with `heading_inset = 0` so headings stay flush with
+their cards. Classic keeps its 16 pt page edge with headings 16 pt inside the
+cards. A heading with an action uses that same inset at both ends. A fold
+button or chip extends past its label so the words stay aligned even on hover.
+A sheet keeps its title, headings and footer on the 32 pt line too. A split
+list uses the search icon's inset (10) for the text inside its selection.
 
 | Token | Value | Use |
 |---|---:|---|
-| `METRICS.gutter` | 32 | Section headings, row marks and controls; modal titles and footers |
-| `METRICS.row_px` / `edge()` | 16 / 16 | Row inset inside cards; the page's edge = `gutter - row_px`: pane title, header actions, cards, fields |
-| `METRICS.section_gap` | 24 | Between sections on a page |
-| `METRICS.label_gap` | 8 | Section label to its card |
-| `METRICS.sidebar_w` / `nav_h` | 200 / 32 | Sidebar width and navigation item height |
-| `METRICS.header_h` | 56 | Pane header height |
+| `page_edge` / `heading_inset` | 20 / 0 (16 / 16 Classic) | Labs › New settings layout: pane title, headings, cards, fields, and toolbar actions share one 20 pt edge; headings stay flush with cards |
+| `METRICS.gutter` | 32 | Modal titles and footers (Classic gutter) |
+| `METRICS.row_px` / `edge()` | 16 | Row inset inside Classic cards and the Classic page edge; `controls::row_px(p)` = `ROW_PAD` (`20`) in the new layout |
+| `controls::ROW_PAD` | 20 | Vertical padding above and below rows under Labs › New settings layout |
+| `section_gap` (`METRICS.section_gap + 8`) | 32 | Between sections under Labs › New settings layout (`24` Classic) |
+| `label_gap` | 16 | Section label to its card under Labs › New settings layout (`8` Classic) |
+| `sidebar_v2::{WIDTH, ITEM_H, SEARCH_H}` | 216 / 32 / 32 | Sidebar width, navigation item and Search height (`r: 8`, edge 10, inset 8, label gap 8, tail gap 12; plain outline icons) |
+| `pane_header` (`METRICS.header_h - 4`) | 52 | Pane header height under Labs › New settings layout, `pt: 2` |
 | `METRICS.row_h_compact` | 28 | Menu row |
 | `METRICS.row_h` | 44 | Minimum for a one-line setting |
 | `METRICS.row_h_described` | 60 | Minimum for a title and description or an agent prompt |
@@ -183,8 +248,9 @@ the inner shape is free and takes its component's own token.
 | Small button, value button | 4 | `radius.sm` | |
 | Selected segment | 4 | `radius.sm` | Track `md` (6) − 2 pt groove on every edge |
 | Prompt hover and search result | 4 | `radius.sm` | Card or popover `lg` (8) − 4 pt inset |
-| Sidebar item, push button, select, text field, list row fill, error panel | 6 | `radius.md` | |
-| Card, detail card, window content panel, empty-state badge | 8 | `radius.lg` | Sits 16 inside the panel: free |
+| Push button, select, text field, list row fill, error panel | 6 | `radius.md` | |
+| Sidebar item, sidebar Search field | 8 | `sidebar_v2::RADIUS` | Theme `lg` under Labs › New settings layout |
+| Card, detail card, window content panel, empty-state badge, new-layout group | 8 | `radius.lg` | Sits 16 inside the panel: free |
 | Modal, picker | 10 | `radius.xl` | Cards sit 16 inside: free, stay 8 |
 | Capsule shell (island, banner, panel, list, popover, toolbar, the recording pill at rest and open) | 14 | `CAPSULE.radius` | One silhouette: a capsule that opens changes its size, never its corners |
 | Capsule chip, inset 4 | 10 | `radius.xl` | `14 - 4` (compile-time assert) |
@@ -201,23 +267,25 @@ the title wraps.
 
 ## Typography by role
 
-Six sizes: 22 (headline), 18 (display), 14, 13, 12, 11. Never place two styles of the same
+Seven sizes: 22 (headline), 18 (display), 17 (pane title under Labs › New
+settings layout; 15 Classic), 14, 13, 12, 11. Never place two styles of the same
 size beside each other to make hierarchy; step size (13 over 12) or colour.
 Use `p.tabular(...)` (`'tnum' 1`) on any number that changes in place or
 stacks in a column; reserve `ty.mono` for code, paths, and commands only.
 
 | Role | Helper / Token | Colour |
 |---|---|---|
-| Section heading | `p.section_label()` (14/500, same 20 pt line as a row title) | `text_muted` |
+| Section heading | `p.section_label()` (`ty.ui_medium.lh(16)`, 13/530/16 under Labs › New settings layout) | `text_base` under the new layout, `text_muted` Classic |
 | Kind detail title | `p.title()` (`ty.body_medium`, 14/500/21) | `text_base` |
 | Document title leading its own full-width column (meeting name) | `ld::card_heading` (`HEADLINE`, 22/600/28, tracking −0.3) | `text_base` |
-| Pane, setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; tracking −0.3 for pane titles, `p.tabular` for stats) | `text_base` |
+| Pane title | `VIEW_TITLE` (17/600/22 under Labs › New settings layout; 15/610/20 Classic) | `text_base` |
+| Setup and modal titles, user-content detail title, stat number | `p.display()` (`DISPLAY`, 18/600/24; `p.tabular` for stats) | `text_base` |
 | Document body: transcript, summary | `p.k.ty.body` (14/400/21) | `text_base` |
 | Row value | `p.label()` (`ty.ui_medium` lh 16) | `text_base` |
 | Heading inside a detail, capsule title/primary row, button | `p.strong()` (`ty.ui_medium`, 13/530/20) | `text_base` |
 | Sidebar item, selectable list title | `p.item_title(selected)` (13/440/20, 530 when selected) | `text_base` / `text_muted` |
-| Row title, capsule secondary row | `p.row_title()` (`ty.ui`, 13/440/20) | `text_base` / `text_muted` |
-| Setting or prompt description | `ty.text_xsmall` (12/400/18), same line height as a command | `text_muted` |
+| Row title, capsule secondary row | `p.row_title()` (`ty.ui`, 13/440/20); Labs › New settings layout `controls::row_title(p)` (`ui_medium.lh(16)`, 13/530/16) | `text_base` / `text_muted` |
+| Setting or prompt description | `ty.text_xsmall` (12/400/18) Classic; Labs › New settings layout `controls::row_description(p)` (`ty.ui.lh(18)`, 13/440/18) | `text_muted` |
 | Note, detail meta, capsule detail/summary, empty hint | `p.description()` (`DESCRIPTION`, 12/440/16) | `text_muted` |
 | List item meta, sidebar footer, "Copied" hint | `p.meta()` (`ty.small`, 11/440/12) | `text_muted` / `success.fg` |
 | List time, transcript timestamp | `p.tabular(p.meta())` | `text_muted` |
@@ -250,15 +318,15 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 
 | Job | Piece |
 |---|---|
-| Settings page (the gutter and the rhythm between sections) | `page` (cards on the page's edge, labels `row_px` inside) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
+| Settings page (the gutter and the rhythm between sections) | `page` (cards on the page's edge filling the panel width, labels `row_px` inside Classic; in Labs › New settings layout labels stay flush with cards at `page_edge = 20`) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
 | Settings card, titled group, or group with an action | `card`, `section`, `section_with` (also in sheets). Only the leading group of essentials can go without a heading. Keep settings visible. Reserve disclosures for instructions and fine adjustments. |
 | Settings row (title, description, control) | `setting_row`, `described_row`, `link_row`, `toggle_row`. A whole-row toggle uses `pressable_row` with `row_switch`. Use `p.row_icon` for a glyph and `lists::lead_mark` for a number, app icon or dot. Output and Annotate share `step_row` for numbered steps with an optional description and tag. |
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |
-| Main, other, and destructive actions | `button(…, ButtonKind::{Primary, Secondary, Danger}, …)` in a pane header, a modal footer, or free-standing; inside a row: `lists::row_button` (24 pt, `ROW_CONTROL_H`, as tall as a row's select or value, so an action never stands taller than the choice beside it; `small_button` is its Secondary); icon only (with an accessible label): `icon_button` |
+| Main, other, and destructive actions | `button(…, ButtonKind::{Primary, Secondary, Danger}, …)` in a pane header, a modal footer, or free-standing; inside a row: `lists::row_button` (24 pt, `ROW_CONTROL_H`, as tall as a row's select or value, so an action never stands taller than the choice beside it; `small_button` is its Secondary; dark-mode Primary under Labs › New settings layout uses `style_primary_button` via `Button::skin_with`); icon only (with an accessible label): `icon_button` |
 | Modal shell, scrim, and transition | `modal_panel` (`ModalWidth`, title on the text rail, footer on the control rail) inside `modal_sheet` (`modal_transition` scale 0.96 + fade, `modal_scrim_transition`); a body that may outgrow a short window goes in `modal_scroll_body`, so the title and footer stay visible. For an action or status on the title line, pass `modal_header` to `modal_panel_under` |
 | Capsule destructive confirmation | `capsule_confirm` (no icon, title + detail on the 16 pt rail, Keep / Danger buttons at inset 8, hugs content) |
-| Shortcut keycaps | `keycaps` (Small keys in a recessed tray as tall as a recorder); one live key that sinks when pressed: `keycap` inside `key_tray`; the recorder is `settings::hotkey_control` |
+| Shortcut keycaps | `keycaps` (Classic: Small keys in a recessed tray as tall as a recorder; Labs › New settings layout: compact flat 18 pt squares with a 3 pt gap, no tray); one live key that sinks when pressed: `keycap` inside `key_tray`; the recorder is `settings::hotkey_control` |
 | Status (never clickable) | `tone_tag`; a live or recorded state: `status_dot` |
 | Short message under a control | `note` |
 | Wrapped text | Rune's pretty wrapping is on for every window (`rune::text::set_pretty_wrap`, set in `rune_ui::build` and `offscreen::runtime`), so no paragraph ends on a lone short word. Text cut with `max_lines` wraps greedily, so show a description whole where it fits; text that grows while it's read opts out with `wrap_greedy` |
@@ -310,7 +378,7 @@ missing capability omits the row instead of imitating it.
 
 To try the panel without starting the service or reading your settings,
 run `cargo run --features live-knobs -- app -- --scene mac-settings`.
-`mac-settings-rows` renders the settings layout; on macOS,
+Use `mac-settings-rows` for the new layout; on macOS,
 `mac-settings-rows-knobs` is the same fixture with Capture (Screenshots
 and Annotate) available in the sidebar. To run the full app with a
 separate data folder on macOS:
@@ -341,7 +409,6 @@ Click the target and pick any of these gaps or a card edge.
 For example, pick the space between General and Shortcut. Picking the
 heading itself opens **Section headings** for its type, color and inset.
 
-Try Recordings / Settings in `meetings-settings` for Segmented controls.
 In `mac-voice-filter`, pick an effect tile, the waveform or the Example /
 Your voice switch. Open Adjust effect before picking a slider. These controls
 change the layout while leaving the audio settings alone.
@@ -351,7 +418,7 @@ or document for Reading panes. Pick an empty state’s badge to adjust its
 size and spacing. Pick a settings description for its type, color and gap,
 a row for its title and icon, or a push button for its size and corners.
 Controls labeled “Extra” add to each component’s own measurements.
-The same controls work in every settings view.
+The same controls work with Labs › New settings layout on or off.
 
 Drag a slider or choose a token. Copy puts the current group’s values on
 the clipboard. Reset restores the group and Undo steps back through edits.

@@ -27,6 +27,9 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("labs.learn_from_corrections", "learn_from_corrections true"),
     ("labs.meeting_speaker_names", "meetings.speaker_names true"),
     ("labs.live_chapters", "meetings.live_chapters true"),
+    ("labs.sidebar_search", "labs.new_settings_window true"),
+    ("labs.settings_rows", "labs.new_settings_window"),
+    ("labs.settings_rows_icons", "labs.new_settings_window_icons"),
     (
         "labs.settings_rows_agents_done",
         "labs.new_settings_window_agents_done",
@@ -40,6 +43,7 @@ pub const NEEDS: &[(&str, &str)] = &[
     ("meetings.calendar.", "calendar"),
     ("meetings.speaker_names", "meeting_speaker_names"),
     ("labs.meet_app_speaker_names", "meeting_speaker_names"),
+    ("labs.speaker_voice_names", "meeting_speaker_names"),
     ("meetings.", "meetings"),
     ("labs.meeting_shortcut", "meetings"),
     ("labs.meeting_lifecycle_events", "meetings"),
