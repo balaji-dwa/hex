@@ -372,6 +372,16 @@ const PANES: &[Scene] = &[
         *ui = mac_fixture();
         ui.slippy_hud_preview = Some(labs::slippy::hud::capture_fixture("mac-slippy-chat-show"));
     }),
+    #[cfg(target_os = "macos")]
+    ("mac-slippy-reauth", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.team_auth = true;
+        ui.lab_store.team_auth.state = crate::team_auth::AuthState::NeedsReauth {
+            last_email: Some("alex@dwa1.com".into()),
+            reason: crate::team_auth::AuthError::Refresh.message().into(),
+        };
+        ui.pane = Pane::Slippy;
+    }),
     ("mac-labs-refined", refined_nav::labs),
     ("mac-labs-refined-enabled", refined_nav::labs_enabled),
     ("meetings-refined", refined_nav::meetings),

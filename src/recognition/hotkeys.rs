@@ -526,6 +526,26 @@ impl Hotkeys {
         cancelled
     }
 
+    /// Cancels only an active bare-Option or bare-Fn hold capture (used when
+    /// Option+Fn opens the Slippy sign-in pane without disturbing locked or
+    /// unrelated recordings).
+    pub(super) fn cancel_option_fn_hold_capture(&mut self) -> bool {
+        let mut cancelled = false;
+        for shortcut in [Shortcut::Dictation, Shortcut::Second] {
+            if let Some(machine) = self.machine_mut(shortcut)
+                && machine.is_holding()
+                && (machine.is_bare_option_hold() || machine.is_bare_function_hold())
+            {
+                machine.suspend();
+                cancelled = true;
+            }
+        }
+        if cancelled {
+            self.cancel_capture();
+        }
+        cancelled
+    }
+
     /// Records a newly started capture's owning shortcut and `raw` mode. Any
     /// leftover print reply from an older recording is failed immediately so
     /// it can never answer this capture. A Translate capture always takes the
@@ -893,6 +913,33 @@ mod tests {
 
         // Releasing Option afterward emits no Finish (nothing is transcribed or pasted).
         assert!(hotkeys.process(InputEvent::Flags(0), at(600)).is_empty());
+    }
+
+    #[test]
+    fn option_fn_hold_cancel_leaves_locked_and_unrelated_recordings_alone() {
+        let base = CaptureInstant::ZERO;
+        let at = |ms: u64| base + Duration::from_millis(ms);
+
+        // Toggle-locked bare-Option recording is NOT cancelled.
+        let mut locked = hotkeys();
+        assert!(locked.dictation.lock());
+        assert!(locked.any_recording());
+        assert!(!locked.any_holding());
+        assert!(!locked.cancel_option_fn_hold_capture());
+        assert!(locked.any_recording());
+
+        // Active bare-Option hold recording IS cancelled.
+        let mut hold = hotkeys();
+        assert_eq!(
+            hold.process(
+                InputEvent::Flags(crate::app_settings::OPTION_KEY_MASK),
+                at(0)
+            ),
+            [(Shortcut::Dictation, HotkeyAction::Start)]
+        );
+        assert!(hold.any_holding());
+        assert!(hold.cancel_option_fn_hold_capture());
+        assert!(!hold.any_recording());
     }
 
     /// A `hex dictation start --print` recording is finished by the shortcut

@@ -668,17 +668,23 @@ pub(super) fn reenable_disabled_taps(
     tracing::warn!(tap, reason, "macOS disabled the event tap; re-enabled it");
 }
 
-pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef) -> bool {
+pub(super) fn slippy_hud_tap(event_type: u32, event: EventRef, fn_held: bool) -> bool {
     use crate::app_settings::{
         COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
     };
     use crate::rune_ui::labs::slippy::hud::{self, TapDisposition, TapEvent};
 
     // SAFETY: the caller supplies a valid flags or keyboard event.
-    let flags = crate::app_settings::normalized_modifier_flags(
-        unsafe { CGEventGetFlags(event) },
-        physical_keys::snapshot(),
-    );
+    let raw_flags = unsafe { CGEventGetFlags(event) };
+    let raw_flags = if event_type == EVENT_FLAGS_CHANGED {
+        // SAFETY: same flags-changed event.
+        let code = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) } as u16;
+        super::session::keyless_function_kept(code, raw_flags, fn_held)
+    } else {
+        raw_flags
+    };
+    let flags =
+        crate::app_settings::normalized_modifier_flags(raw_flags, physical_keys::snapshot());
     // SAFETY: annotated session timestamps use nanoseconds.
     let at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
     let option_down = flags & OPTION_KEY_MASK != 0;

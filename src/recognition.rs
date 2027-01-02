@@ -49,6 +49,8 @@ use events::{
 use guards::paste_picker_paused;
 use guards::{Release, WarmRelease, capture_boundary, capture_refusal, paste_last_refusal};
 
+#[cfg(target_os = "macos")]
+pub(crate) use capture_actions::cancel_option_fn_hold_dictation;
 pub(crate) use capture_actions::cancel_shortcut_dictation;
 use hotkeys::{Hotkeys, Shortcut};
 use output::{finish_dictation, finish_dictation_with, interrupted_dictation};

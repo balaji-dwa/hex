@@ -46,11 +46,18 @@ fn the_pane_and_history_action_need_the_lab_and_a_signed_in_member() {
     let off = [
         ui(false, AuthState::SignedOut),
         ui(false, signed_in("nick@dwa1.com")),
+        ui(
+            false,
+            AuthState::NeedsReauth {
+                last_email: Some("nick@dwa1.com".into()),
+                reason: String::new(),
+            },
+        ),
         ui(true, AuthState::SignedOut),
         ui(
             true,
             AuthState::NeedsReauth {
-                last_email: Some("nick@dwa1.com".into()),
+                last_email: Some("nick@example.com".into()),
                 reason: String::new(),
             },
         ),
@@ -73,6 +80,212 @@ fn the_pane_and_history_action_need_the_lab_and_a_signed_in_member() {
     assert!(history_action(&on, paint(), &entry("hello")).is_some());
     // Nothing to send: no button.
     assert!(history_action(&on, paint(), &entry("  ")).is_none());
+}
+
+#[test]
+fn expired_dwa_session_keeps_slippy_pane_visible_with_reauth_prompt() {
+    use crate::team_auth::AuthError;
+
+    let mut ui = ui(
+        true,
+        AuthState::NeedsReauth {
+            last_email: Some("elias@dwa1.com".into()),
+            reason: AuthError::Refresh.message().into(),
+        },
+    );
+    ui.pane = Pane::Slippy;
+    assert_eq!(member(&ui), None);
+    assert!(visible(&ui));
+    assert!(super::needs_sign_in(&ui));
+    assert!(Pane::Slippy.shown(&ui));
+    assert!(crate::rune_ui::labs::main_panes(&ui).contains(&Pane::Slippy));
+    assert!(!super::unread(&ui));
+    assert!(history_action(&ui, paint(), &entry("hello")).is_none());
+
+    // Opening a Slippy task link while expired opens Pane::Slippy and keeps the link queued.
+    super::open_link(&mut ui, FRESH.into(), &mut rune::Tx::default());
+    assert_eq!(ui.lab_store.slippy.link.as_deref(), Some(FRESH));
+    assert_eq!(ui.pane, Pane::Slippy);
+
+    let mut layer = Vec::new();
+    let (actions, body) = super::view(&ui, paint(), &mut layer);
+    assert!(actions.is_empty());
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        ui,
+        crate::rune_ui::view,
+        (980.0, 700.0),
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    drop(body);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("slippy-sign-in").is_some());
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains(AuthError::Refresh.message()), "{tree}");
+    assert!(tree.contains("Sign in with Google"), "{tree}");
+    // Sidebar VoiceOver description names session expiry, never "Unread".
+    assert!(!tree.contains("\"description\":\"Unread\""), "{tree}");
+
+    // Starting re-auth keeps the Slippy pane visible while the browser flow runs.
+    rt.update(|ui, _| {
+        ui.lab_store.team_auth.begin_reauth_for_test();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(visible(&rt.state));
+    assert!(super::needs_sign_in(&rt.state));
+    assert!(rt.find("slippy-sign-in-cancel").is_some());
+    assert!(rt.find("slippy-sign-in").is_none());
+
+    // SignedOut unconditionally hides Slippy even if a reauth email was previously cached.
+    rt.update(|ui, _| {
+        ui.lab_store.team_auth.state = AuthState::SignedOut;
+    });
+    assert!(!visible(&rt.state));
+    assert!(!super::needs_sign_in(&rt.state));
+}
+
+#[test]
+fn reauth_chord_opens_slippy_on_clean_option_fn_and_ignores_other_keys() {
+    use super::hud::{TapDisposition, TapEvent};
+    use super::hud_gesture::ReauthChord;
+    use crate::audio::CaptureInstant;
+
+    let at = CaptureInstant::now();
+    let flags = |option_down, fn_down, shift_down, other_mods| TapEvent::Flags {
+        at,
+        option_down,
+        fn_down,
+        shift_down,
+        other_mods,
+    };
+    let key = |code, down, option_down, fn_down| TapEvent::Key {
+        at,
+        code,
+        down,
+        repeat: false,
+        option_down,
+        fn_down,
+        shift_down: false,
+        other_mods: false,
+    };
+
+    let mut chord = ReauthChord::default();
+    // Clean Option+Fn tap swallows Globe and opens only on release.
+    assert_eq!(
+        chord.event(flags(true, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, true, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(key(179, true, true, true)),
+        (TapDisposition::Swallow, false)
+    );
+    assert_eq!(
+        chord.event(key(179, false, true, false)),
+        (TapDisposition::Swallow, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, false, false, false)),
+        (TapDisposition::Pass, true)
+    );
+    // Pressing Fn again while Option stays held does not double-fire.
+    assert_eq!(
+        chord.event(flags(true, true, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(false, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+
+    // Holding Fn alone for 2s (dictation) then brushing Option does not arm re-auth.
+    let later = at + std::time::Duration::from_secs(2);
+    assert_eq!(
+        chord.event(flags(false, true, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(TapEvent::Flags {
+            at: later,
+            option_down: true,
+            fn_down: true,
+            shift_down: false,
+            other_mods: false,
+        }),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(TapEvent::Flags {
+            at: later,
+            option_down: false,
+            fn_down: true,
+            shift_down: false,
+            other_mods: false,
+        }),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(TapEvent::Flags {
+            at: later,
+            option_down: false,
+            fn_down: false,
+            shift_down: false,
+            other_mods: false,
+        }),
+        (TapDisposition::Pass, false)
+    );
+
+    // Option+Fn+Left (MacBook Option+Home) disarms and never opens Slippy.
+    assert_eq!(
+        chord.event(flags(true, true, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(key(123, true, true, true)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(false, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+
+    // Option+Fn+Shift or other modifiers never open Slippy.
+    assert_eq!(
+        chord.event(flags(true, true, true, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(false, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, true, false, false)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(true, true, false, true)),
+        (TapDisposition::Pass, false)
+    );
+    assert_eq!(
+        chord.event(flags(false, false, false, false)),
+        (TapDisposition::Pass, false)
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::super::hud_gesture::ButtonLedger;
+use super::super::hud_gesture::{ButtonLedger, ReauthChord};
 use crate::capture_host::visual::{self, TimedInput};
 use scrawl_capture::visual::motion::Event;
 use std::collections::VecDeque;
@@ -6,13 +6,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 
 use super::*;
 
-pub(crate) fn is_active() -> bool {
+static REAUTH_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static REAUTH_CHORD: LazyLock<Mutex<ReauthChord>> =
+    LazyLock::new(|| Mutex::new(ReauthChord::default()));
+
+pub(in crate::rune_ui) fn set_reauth_available(available: bool) {
+    let was = REAUTH_AVAILABLE.swap(available, AcqRel);
+    if was && !available {
+        *REAUTH_CHORD.lock().unwrap() = ReauthChord::default();
+    }
+}
+
+pub(super) fn hud_active() -> bool {
     slippy::active()
 }
 
+pub(crate) fn is_active() -> bool {
+    hud_active() || REAUTH_AVAILABLE.load(Acquire)
+}
+
 pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
+    if !hud_active() {
+        if !REAUTH_AVAILABLE.load(Acquire) || crate::app_settings::shortcuts_suspended() {
+            *REAUTH_CHORD.lock().unwrap() = ReauthChord::default();
+            return TapDisposition::Pass;
+        }
+        let (disposition, open_pane) = REAUTH_CHORD.lock().unwrap().event(event);
+        if open_pane {
+            crate::recognition::cancel_option_fn_hold_dictation();
+            crate::macos_rune::open_slippy_pane();
+        }
+        return disposition;
+    }
     let (disposition, action, rearm, cancel_dictation) = gesture(|machine| {
-        if !is_active() {
+        if !hud_active() {
             return (TapDisposition::Pass, None, false, false);
         }
         if machine.configure(enabled()) {
@@ -44,6 +71,7 @@ pub(crate) fn tap_event(event: TapEvent) -> TapDisposition {
 pub(crate) fn interrupt() {
     BUTTONS.store(0, Release);
     COMMAND_HELD.store(false, Release);
+    *REAUTH_CHORD.lock().unwrap() = ReauthChord::default();
     if let Some(action) = gesture(HudGestureMachine::interrupt) {
         present_gesture(action);
     }
@@ -56,6 +84,7 @@ pub(crate) fn revoke() {
     DRAIN_PENDING.store(false, Release);
     COMMAND_HELD.store(false, Release);
     FOCUSED.store(false, Release);
+    *REAUTH_CHORD.lock().unwrap() = ReauthChord::default();
     gesture(|machine| *machine = HudGestureMachine::default());
     hud_insets::set_watching(false);
     if let Some(overlay) = OVERLAY.get() {
@@ -76,7 +105,7 @@ pub(crate) fn revoke() {
 fn present_gesture(action: HudAction) {
     if let Some(overlay) = OVERLAY.get() {
         overlay.update_if(move |hud, tx| {
-            if !is_active() {
+            if !hud_active() {
                 return false;
             }
             hud.apply_action(action, tx)
@@ -87,7 +116,7 @@ fn present_gesture(action: HudAction) {
 /// Runs on the main thread, including while the overlay has no native window.
 pub(crate) fn tick() {
     let now = CaptureInstant::now();
-    let (action, deadline) = if is_active() {
+    let (action, deadline) = if hud_active() {
         gesture(|machine| {
             let on = enabled();
             let action = if machine.configure(on) {

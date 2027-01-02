@@ -4,9 +4,16 @@ use crate::dictation::context::ContextSnapshot;
 
 /// Planner and the Slippy HUD can cancel a shortcut capture before release.
 static CANCEL_SHORTCUT_DICTATION: AtomicBool = AtomicBool::new(false);
+/// Slippy's re-auth Option+Fn chord cancels only a provisional bare-Option/Fn hold.
+static CANCEL_OPTION_FN_HOLD: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn cancel_shortcut_dictation() {
     CANCEL_SHORTCUT_DICTATION.store(true, Ordering::Release);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cancel_option_fn_hold_dictation() {
+    CANCEL_OPTION_FN_HOLD.store(true, Ordering::Release);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -19,7 +26,11 @@ pub(super) fn drain_planner_cancel(
     indicator: DictationSink<'_>,
     release: &mut Release,
 ) -> Result<()> {
-    if CANCEL_SHORTCUT_DICTATION.swap(false, Ordering::AcqRel) && hotkeys.cancel_active_capture() {
+    let cancel_all = CANCEL_SHORTCUT_DICTATION.swap(false, Ordering::AcqRel);
+    let cancel_hold = CANCEL_OPTION_FN_HOLD.swap(false, Ordering::AcqRel);
+    if (cancel_all && hotkeys.cancel_active_capture())
+        || (cancel_hold && hotkeys.cancel_option_fn_hold_capture())
+    {
         handle_hotkey_action(
             HotkeyAction::Cancel,
             false,

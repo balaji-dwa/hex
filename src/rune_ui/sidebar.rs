@@ -435,7 +435,7 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
         &labs::LABS_ICON,
         tr("Labs"),
         ui.labs_open,
-        false,
+        None,
         |ui, tx| {
             if !ui.labs_open {
                 labs::open(ui, tx);
@@ -511,7 +511,7 @@ fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
         pane.icon(),
         pane.title(),
         ui.pane == pane && !ui.labs_open,
-        unread(ui, pane),
+        badge(ui, pane),
         move |ui, tx| ui.select_pane(pane, tx),
     )
 }
@@ -890,14 +890,19 @@ fn version_badge(version: &str) -> String {
 /// reaching halfway into the gaps around its item, so wherever the pointer
 /// is in the column, the nearest item shows its hover, and a press there
 /// selects it.
-fn unread(ui: &Ui, pane: Pane) -> bool {
+fn badge(ui: &Ui, pane: Pane) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
-    return pane == Pane::Slippy && super::labs::slippy::unread(ui);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (ui, pane);
-        false
+    if pane == Pane::Slippy {
+        if super::labs::slippy::needs_sign_in(ui) {
+            return Some(tr(crate::team_auth::AuthError::Refresh.message()));
+        }
+        if super::labs::slippy::unread(ui) {
+            return Some(tr("Unread"));
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (ui, pane);
+    None
 }
 
 fn nav_slot(
@@ -906,7 +911,7 @@ fn nav_slot(
     glyph: &'static Icon,
     title: &'static str,
     on: bool,
-    unread: bool,
+    badge: Option<&'static str>,
     press: impl Fn(&mut Ui, &mut Tx) + Copy + 'static,
 ) -> El {
     let c = &p.k.c;
@@ -974,9 +979,9 @@ fn nav_slot(
                 .truncate()
                 .a11y_hidden(),
         );
-    if unread {
+    if let Some(description) = badge {
         item = item
-            .description(tr("Unread"))
+            .description(description)
             .child(super::controls::status_dot(p.accent()));
     }
     if on {
