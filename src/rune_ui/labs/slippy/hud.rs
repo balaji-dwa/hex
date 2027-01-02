@@ -42,6 +42,7 @@ fn gesture<T>(f: impl FnOnce(&mut HudGestureMachine) -> T) -> T {
 
 #[path = "hud_input.rs"]
 mod input;
+pub(in crate::rune_ui) use input::set_reauth_available;
 pub(crate) use input::{
     close_if_open, interrupt, is_active, observe_command_held, observe_pointer, observing_pointer,
     revoke, shortcut_flags, tap_event, tick,
@@ -291,7 +292,7 @@ impl SlippyHud {
     }
 
     fn refresh(&mut self, tx: &mut Tx) -> bool {
-        if self.fixture || !is_active() {
+        if self.fixture || !input::hud_active() {
             return false;
         }
         let capture_changed = self.poll_capture(tx);

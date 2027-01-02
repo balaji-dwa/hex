@@ -24,33 +24,77 @@ pub(crate) use shortcut::{Key, key};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use rune::{El, Tx};
+use rune::{El, Tx, col};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::desktop::i18n::tr;
 use crate::history::{HistoryEntry, HistoryKind};
-use crate::rune_ui::{Ui, controls::Paint};
+use crate::rune_ui::{
+    Pane, Ui,
+    controls::{self, ButtonKind, METRICS, Paint},
+    lists,
+};
 use crate::slippy::{self, Error, Task};
-use crate::team_auth::AuthState;
+use crate::team_auth::{AuthError, AuthState};
 
-pub(in crate::rune_ui) fn member(ui: &Ui) -> Option<&str> {
-    if ui.platform.caps.os == crate::rune_ui::platform::Os::Macos
-        && crate::labs::team_auth(&ui.settings)
-        && let AuthState::SignedIn {
-            member_sub, email, ..
-        } = &ui.lab_store.team_auth.state
-        && email.rsplit_once('@').is_some_and(|(name, domain)| {
-            !name.is_empty() && domain.eq_ignore_ascii_case("dwa1.com")
-        })
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Access<'a> {
+    Active(&'a str),
+    NeedsSignIn,
+    Hidden,
+}
+
+fn is_slippy_email(email: &str) -> bool {
+    email
+        .rsplit_once('@')
+        .is_some_and(|(name, domain)| !name.is_empty() && domain.eq_ignore_ascii_case("dwa1.com"))
+}
+
+pub(super) fn access(ui: &Ui) -> Access<'_> {
+    if ui.platform.caps.os != crate::rune_ui::platform::Os::Macos
+        || !crate::labs::team_auth(&ui.settings)
     {
-        Some(member_sub)
-    } else {
-        None
+        return Access::Hidden;
+    }
+    match &ui.lab_store.team_auth.state {
+        AuthState::SignedIn {
+            member_sub, email, ..
+        } if is_slippy_email(email) => Access::Active(member_sub),
+        AuthState::SignedIn { .. } => Access::Hidden,
+        _ if ui
+            .lab_store
+            .team_auth
+            .reauth_email()
+            .is_some_and(is_slippy_email) =>
+        {
+            Access::NeedsSignIn
+        }
+        _ => Access::Hidden,
     }
 }
 
+pub(in crate::rune_ui) fn member(ui: &Ui) -> Option<&str> {
+    match access(ui) {
+        Access::Active(member_sub) => Some(member_sub),
+        Access::NeedsSignIn | Access::Hidden => None,
+    }
+}
+
+pub(in crate::rune_ui) fn needs_sign_in(ui: &Ui) -> bool {
+    matches!(access(ui), Access::NeedsSignIn)
+}
+
 pub(in crate::rune_ui) fn visible(ui: &Ui) -> bool {
-    member(ui).is_some()
+    !matches!(access(ui), Access::Hidden)
+}
+
+pub(crate) fn open_pane(ui: &mut Ui, tx: &mut Tx) -> bool {
+    if !visible(ui) {
+        return false;
+    }
+    crate::rune_ui::show(ui, crate::rune_ui::Destination::Settings, tx);
+    ui.select_pane(Pane::Slippy, tx);
+    true
 }
 
 /// Whether the capture capsule and the screenshot editor offer Slippy: its
@@ -61,6 +105,60 @@ pub(crate) fn offered() -> bool {
 
 pub(in crate::rune_ui) fn unread(ui: &Ui) -> bool {
     !ui.lab_store.slippy.snapshot.unread.is_empty()
+}
+
+pub(super) fn reauth_view(ui: &Ui, p: Paint) -> El {
+    let signing_in = ui.lab_store.team_auth.is_signing_in();
+    let reason = if signing_in {
+        tr("Finish sign-in in your browser…")
+    } else if let AuthState::NeedsReauth { reason, .. } = &ui.lab_store.team_auth.state
+        && !reason.is_empty()
+    {
+        tr(reason)
+    } else if let Some(error) = ui.lab_store.team_auth.error() {
+        tr(error.message())
+    } else {
+        tr(AuthError::Refresh.message())
+    };
+    let action = if signing_in {
+        controls::button(
+            p,
+            "slippy-sign-in-cancel",
+            tr("Cancel"),
+            ButtonKind::Secondary,
+            |ui, _| super::team_auth::cancel(ui),
+        )
+    } else {
+        controls::button(
+            p,
+            "slippy-sign-in",
+            tr("Sign in with Google"),
+            ButtonKind::Primary,
+            super::team_auth::sign_in,
+        )
+    };
+    col()
+        .key("slippy-reauth")
+        .grow(1.0)
+        .shrink()
+        .px(METRICS.gutter)
+        .center()
+        .pb(METRICS.section_gap * 2.0)
+        .child(
+            col()
+                .key("column")
+                .w_full()
+                .max_w(METRICS.setup_w)
+                .gap(METRICS.section_gap)
+                .items_center()
+                .child(lists::setup_header(
+                    p,
+                    Pane::Slippy.icon(),
+                    "Slippy",
+                    reason,
+                ))
+                .child(action),
+        )
 }
 
 pub(crate) const SEND: &str = "Send to Slippy";
@@ -85,7 +183,7 @@ pub(crate) fn result(receiver: &Receiver<Result<Task, Error>>) -> Option<Result<
 }
 
 pub(in crate::rune_ui) fn history_action(ui: &Ui, p: Paint, entry: &HistoryEntry) -> Option<El> {
-    if !visible(ui)
+    if member(ui).is_none()
         || !matches!(
             entry.kind,
             HistoryKind::Dictation | HistoryKind::Send | HistoryKind::Raw
@@ -113,7 +211,7 @@ pub(in crate::rune_ui) fn history_action(ui: &Ui, p: Paint, entry: &HistoryEntry
         Button::new(tr(label))
             .help(tr(TRANSCRIPT))
             .on_press(move |ui: &mut Ui, tx: &mut Tx| {
-                if !visible(ui)
+                if member(ui).is_none()
                     || ui
                         .lab_store
                         .slippy

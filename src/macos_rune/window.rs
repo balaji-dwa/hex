@@ -44,6 +44,18 @@ pub(crate) fn bring_window_forward() {
     with_window(bring_forward);
 }
 
+/// Opens the window directly on the Slippy pane (e.g. Option+Fn while Team
+/// sign-in needs re-authentication). Safe to call from any thread.
+pub(crate) fn open_slippy_pane() {
+    with_window(|window| {
+        window.update(|ui, tx| {
+            if crate::rune_ui::labs::slippy::open_pane(ui, tx) {
+                with_window(bring_forward);
+            }
+        });
+    });
+}
+
 #[cfg(hex_capture)]
 pub(crate) fn open_paste_history() {
     with_window(|window| {

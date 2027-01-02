@@ -28,6 +28,8 @@ pub(in crate::rune_ui) struct Card {
     #[cfg(all(target_os = "macos", test))]
     pub(in crate::rune_ui) meeting_sign_in_fixture: bool,
     error: Option<AuthError>,
+    reauth_email: Option<String>,
+    pending_sign_in: Option<bool>,
     checked: bool,
     next_refresh: Option<u64>,
     job: Option<Job>,
@@ -42,6 +44,8 @@ impl Default for Card {
             #[cfg(all(target_os = "macos", test))]
             meeting_sign_in_fixture: false,
             error: None,
+            reauth_email: None,
+            pending_sign_in: None,
             checked: false,
             next_refresh: None,
             job: None,
@@ -93,8 +97,43 @@ impl Card {
         }
         self.state = AuthState::SignedOut;
         self.error = None;
+        self.reauth_email = None;
+        self.pending_sign_in = None;
         self.checked = false;
         self.next_refresh = None;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::rune_ui) fn reauth_email(&self) -> Option<&str> {
+        match &self.state {
+            AuthState::NeedsReauth {
+                last_email: Some(email),
+                ..
+            } => Some(email.as_str()),
+            AuthState::SigningIn { .. }
+            | AuthState::NeedsReauth {
+                last_email: None, ..
+            } => self.reauth_email.as_deref(),
+            AuthState::SignedIn { .. } | AuthState::SignedOut => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::rune_ui) fn is_signing_in(&self) -> bool {
+        matches!(self.state, AuthState::SigningIn { .. }) || self.pending_sign_in.is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::rune_ui) fn error(&self) -> Option<AuthError> {
+        self.error
+    }
+
+    #[cfg(all(target_os = "macos", test))]
+    pub(in crate::rune_ui) fn begin_reauth_for_test(&mut self) {
+        if let Some(email) = self.reauth_email().map(str::to_owned) {
+            self.reauth_email = Some(email);
+        }
+        self.state = AuthState::SigningIn { started_at_ms: 0 };
     }
 
     #[cfg(target_os = "macos")]
@@ -116,9 +155,15 @@ impl Card {
     }
 
     fn start(&mut self, action: Action, live: bool) -> bool {
-        if self.job.is_some() {
+        if let Some(job) = &self.job {
+            if matches!(action, Action::SignIn) && !matches!(job.action, Action::SignIn) {
+                job.cancel.store(true, Ordering::Release);
+                self.pending_sign_in = Some(live);
+                return true;
+            }
             return false;
         }
+        self.pending_sign_in = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (sender, result) = mpsc::channel();
@@ -141,6 +186,16 @@ impl Card {
         });
         match action {
             Action::SignIn => {
+                if let Some(email) = match &self.state {
+                    AuthState::SignedIn { email, .. } => Some(email.clone()),
+                    AuthState::NeedsReauth {
+                        last_email: Some(email),
+                        ..
+                    } => Some(email.clone()),
+                    _ => None,
+                } {
+                    self.reauth_email = Some(email);
+                }
                 self.state = AuthState::SigningIn {
                     started_at_ms: now_ms(),
                 }
@@ -148,9 +203,11 @@ impl Card {
             Action::SignOut => {
                 self.state = AuthState::SignedOut;
                 self.next_refresh = None;
+                self.reauth_email = None;
                 #[cfg(target_os = "macos")]
                 {
                     crate::slippy::sign_out();
+                    super::slippy::hud::set_reauth_available(false);
                     crate::slippy::meetings::pause_enrollment(true);
                     crate::slippy::meetings::stop();
                 }
@@ -171,6 +228,9 @@ impl Card {
         let now = now_ms();
         match result {
             Ok(RefreshOutcome::Complete(state)) => {
+                if matches!(state, AuthState::SignedIn { .. } | AuthState::SignedOut) {
+                    self.reauth_email = None;
+                }
                 self.next_refresh = match state {
                     AuthState::SignedIn {
                         expires_at_ms: Some(expires),
@@ -184,16 +244,36 @@ impl Card {
                 self.state = state;
             }
             Ok(RefreshOutcome::Retry(state)) => {
+                if matches!(state, AuthState::SignedIn { .. } | AuthState::SignedOut) {
+                    self.reauth_email = None;
+                }
                 self.state = state;
                 self.next_refresh = Some(now + RETRY_DELAY_MS);
             }
             Err(error) => {
-                if let Some(state) = self.state.reauth(error) {
+                if let Some(mut state) = self.state.reauth(error) {
+                    if let AuthState::NeedsReauth { last_email, .. } = &mut state
+                        && last_email.is_none()
+                    {
+                        *last_email = self.reauth_email.clone();
+                    }
                     self.state = state;
                     self.next_refresh = None;
                 } else {
                     if matches!(self.state, AuthState::SigningIn { .. }) {
-                        self.state = AuthState::SignedOut;
+                        if let Some(email) = self.reauth_email.clone() {
+                            let reason = if error == AuthError::Cancelled {
+                                AuthError::Refresh.message()
+                            } else {
+                                error.message()
+                            };
+                            self.state = AuthState::NeedsReauth {
+                                last_email: Some(email),
+                                reason: reason.into(),
+                            };
+                        } else {
+                            self.state = AuthState::SignedOut;
+                        }
                     }
                     if error != AuthError::Cancelled {
                         self.error = Some(error);
@@ -224,6 +304,12 @@ impl Card {
             }
             self.job = None;
             changed = true;
+            if enabled
+                && let Some(live) = self.pending_sign_in.take()
+                && self.start(Action::SignIn, live)
+            {
+                tx.wake_after(Duration::from_millis(100));
+            }
         }
         if self.check_due(enabled) {
             self.checked = true;
@@ -255,6 +341,8 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     let changed = super::slippy::poll(ui, tx) | changed;
     #[cfg(target_os = "macos")]
     let changed = poll_meeting_uploads(ui, enabled) | changed;
+    #[cfg(target_os = "macos")]
+    super::slippy::hud::set_reauth_available(ui.live() && super::slippy::needs_sign_in(ui));
     changed
 }
 
@@ -272,6 +360,7 @@ fn switch_backend_origin(ui: &mut Ui, tx: &mut Tx, next_origin: String) {
     #[cfg(target_os = "macos")]
     {
         crate::slippy::sign_out();
+        super::slippy::hud::set_reauth_available(false);
         crate::slippy::meetings::stop();
     }
     start(ui, tx, Action::Check);
@@ -316,6 +405,7 @@ pub(in crate::rune_ui) fn settings_changed(ui: &mut Ui) {
         #[cfg(target_os = "macos")]
         {
             crate::slippy::sign_out();
+            super::slippy::hud::set_reauth_available(false);
             crate::slippy::meetings::pause_enrollment(true);
             crate::slippy::meetings::stop();
         }
@@ -345,6 +435,19 @@ pub(in crate::rune_ui) fn sign_in_from_meeting(ui: &mut Ui, tx: &mut Tx) {
         && (ui.settings.labs.team_auth || ui.update(|settings| settings.labs.team_auth = true))
     {
         start(ui, tx, Action::SignIn);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::rune_ui) fn sign_in(ui: &mut Ui, tx: &mut Tx) {
+    start(ui, tx, Action::SignIn);
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::rune_ui) fn cancel(ui: &mut Ui) {
+    ui.lab_store.team_auth.pending_sign_in = None;
+    if let Some(job) = &ui.lab_store.team_auth.job {
+        job.cancel.store(true, Ordering::Release);
     }
 }
 
@@ -646,5 +749,41 @@ mod tests {
         finish(&mut card, Action::SignIn, Err(AuthError::Denied));
         assert!(matches!(card.state, AuthState::NeedsReauth { .. }));
         assert!(card.next_refresh.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reauth_preserves_state_on_cancel_and_queues_sign_in_behind_a_draining_check() {
+        let mut card = Card {
+            state: AuthState::NeedsReauth {
+                last_email: Some("elias@dwa1.com".into()),
+                reason: AuthError::Refresh.message().into(),
+            },
+            checked: true,
+            ..Card::default()
+        };
+        card.begin_reauth_for_test();
+        finish(&mut card, Action::SignIn, Err(AuthError::Cancelled));
+        assert_eq!(
+            card.state,
+            AuthState::NeedsReauth {
+                last_email: Some("elias@dwa1.com".into()),
+                reason: AuthError::Refresh.message().into(),
+            }
+        );
+
+        // Clicking sign-in while a cancelled check job is still draining queues it.
+        let (sender, result) = mpsc::channel();
+        card.job = Some(Job {
+            action: Action::Check,
+            cancel: Arc::new(AtomicBool::new(true)),
+            result,
+        });
+        assert!(card.start(Action::SignIn, false));
+        assert!(card.is_signing_in());
+        sender.send(Err(AuthError::Cancelled)).unwrap();
+        assert!(card.poll(true, &mut Tx::default()));
+        assert!(card.pending_sign_in.is_none());
+        assert!(matches!(card.state, AuthState::SigningIn { .. }));
     }
 }

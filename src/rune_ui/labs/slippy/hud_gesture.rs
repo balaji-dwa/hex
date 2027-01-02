@@ -101,6 +101,100 @@ pub(crate) enum TapDisposition {
     Swallow,
 }
 
+/// Option+Fn detector used when Slippy's session expired: swallows Globe
+/// symmetrically so the Emoji picker stays closed, ignores chords joined long
+/// after a lone Option/Fn dictation hold started, disarms on any other key or
+/// modifier, and opens the Slippy sign-in pane on a clean release.
+#[derive(Default)]
+pub(super) struct ReauthChord {
+    option_down: bool,
+    fn_down: bool,
+    first_down_at: Option<CaptureInstant>,
+    armed: bool,
+    until_release: bool,
+    globe_swallowed: bool,
+}
+
+const REAUTH_CHORD_JOIN_WINDOW: Duration = Duration::from_millis(500);
+
+impl ReauthChord {
+    pub(super) fn event(&mut self, event: TapEvent) -> (TapDisposition, bool) {
+        match event {
+            TapEvent::Key {
+                code,
+                down,
+                option_down,
+                ..
+            } => {
+                if code == GLOBE_KEY_CODE {
+                    let swallow = if down {
+                        let swallow = self.option_down || option_down;
+                        self.globe_swallowed = swallow;
+                        swallow
+                    } else {
+                        std::mem::take(&mut self.globe_swallowed)
+                    };
+                    let disposition = if swallow {
+                        TapDisposition::Swallow
+                    } else {
+                        TapDisposition::Pass
+                    };
+                    return (disposition, false);
+                }
+                self.armed = false;
+                if self.option_down || self.fn_down {
+                    self.until_release = true;
+                }
+                (TapDisposition::Pass, false)
+            }
+            TapEvent::Flags {
+                at,
+                option_down,
+                fn_down,
+                shift_down,
+                other_mods,
+            } => {
+                let was_neutral = !self.option_down && !self.fn_down;
+                let was_chord = self.option_down && self.fn_down;
+                self.option_down = option_down;
+                self.fn_down = fn_down;
+                let chord = option_down && fn_down;
+                let neutral = !option_down && !fn_down;
+                if neutral {
+                    self.first_down_at = None;
+                    self.until_release = false;
+                } else if was_neutral {
+                    self.first_down_at = Some(at);
+                }
+                if shift_down || other_mods {
+                    self.armed = false;
+                    if !neutral {
+                        self.until_release = true;
+                    }
+                    return (TapDisposition::Pass, false);
+                }
+                if !was_chord && chord && !self.until_release {
+                    let fresh = self
+                        .first_down_at
+                        .is_none_or(|start| at.duration_since(start) <= REAUTH_CHORD_JOIN_WINDOW);
+                    if fresh {
+                        self.armed = true;
+                    } else {
+                        self.until_release = true;
+                    }
+                    return (TapDisposition::Pass, false);
+                }
+                if was_chord && !chord {
+                    let open = std::mem::take(&mut self.armed);
+                    self.until_release = !neutral;
+                    return (TapDisposition::Pass, open);
+                }
+                (TapDisposition::Pass, false)
+            }
+        }
+    }
+}
+
 /// AppKit retains the window that took each down through its up. Never
 /// replay or filter either half. A press serial catches a complete click
 /// between two timer ticks, even if the button is already up again.

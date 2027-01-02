@@ -88,7 +88,7 @@ pub(super) fn is_own_globe_key(code: u16, binding: RuntimeHotkey) -> bool {
 /// A flags change no key made (Mission Control's, during a trackpad
 /// gesture) keeps Fn as it was: it can neither press nor release it. Only
 /// the Globe key's own flags change moves Fn.
-fn keyless_function_kept(code: u16, flags: u64, function_held: bool) -> u64 {
+pub(super) fn keyless_function_kept(code: u16, flags: u64, function_held: bool) -> u64 {
     if code != NO_KEY_CODE {
         flags
     } else if function_held {
@@ -265,7 +265,11 @@ pub(super) unsafe extern "C" fn event_callback(
         event_type,
         EVENT_FLAGS_CHANGED | EVENT_KEY_DOWN | EVENT_KEY_UP
     ) && crate::rune_ui::labs::slippy::hud::is_active()
-        && tap::slippy_hud_tap(event_type, event)
+        && tap::slippy_hud_tap(
+            event_type,
+            event,
+            context.function_held.load(Ordering::Relaxed),
+        )
     {
         return ptr::null_mut();
     }

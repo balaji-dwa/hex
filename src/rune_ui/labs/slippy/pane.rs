@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rune::{Align, Color, Cursor, El, SurfaceFit, TextEdit, Tx, Waker, col, el, row, text};
 use rune_kit::{Badge, TextArea};
 
-use super::{Progress, member, result, visible};
+use super::{Progress, member, needs_sign_in, result};
 use crate::desktop::i18n::{event_age, tr};
 use crate::rune_ui::{
     Destination, Pane, Ui,
@@ -32,7 +32,8 @@ pub(in crate::rune_ui) struct Data {
     editors: HashMap<slippy::Target, Editor>,
     archived: bool,
     pub(super) history: Option<(u64, Progress)>,
-    link: Option<String>,
+    pub(super) link: Option<String>,
+    link_prompted: bool,
     /// Decodes fetched attachments off the window's thread.
     images: Option<rune::ImageCache>,
     /// Each thumbnail's decode, kept while the worker holds its bytes.
@@ -206,10 +207,20 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
         && slippy::active()
         && let Some(ts) = ui.lab_store.slippy.link.take()
     {
+        ui.lab_store.slippy.link_prompted = false;
         open_link(ui, ts, tx);
         changed = true;
-    } else if ui.lab_store.team_auth.signed_out() {
+    } else if needs_sign_in(ui)
+        && ui.lab_store.slippy.link.is_some()
+        && !ui.lab_store.slippy.link_prompted
+    {
+        ui.lab_store.slippy.link_prompted = true;
+        crate::rune_ui::show(ui, Destination::Settings, tx);
+        ui.select_pane(Pane::Slippy, tx);
+        changed = true;
+    } else if !needs_sign_in(ui) && ui.lab_store.team_auth.signed_out() {
         ui.lab_store.slippy.link = None;
+        ui.lab_store.slippy.link_prompted = false;
     }
     if let Some(receiver) = &ui.lab_store.slippy.editor.reply {
         match result(receiver) {
@@ -262,8 +273,15 @@ pub(in crate::rune_ui) fn open_link(ui: &mut Ui, ts: String, tx: &mut Tx) {
     if !crate::labs::team_auth(&ui.settings) || !valid_ts(&ts) {
         return;
     }
-    if !visible(ui) || !slippy::active() {
+    if member(ui).is_none() || !slippy::active() {
         ui.lab_store.slippy.link = Some(ts);
+        if needs_sign_in(ui) {
+            ui.lab_store.slippy.link_prompted = true;
+            crate::rune_ui::show(ui, Destination::Settings, tx);
+            ui.select_pane(Pane::Slippy, tx);
+        } else {
+            ui.lab_store.slippy.link_prompted = false;
+        }
         return;
     }
     crate::rune_ui::show(ui, Destination::Settings, tx);
@@ -360,13 +378,16 @@ fn task_row(p: Paint, task: &Task, selected: bool, unread: bool) -> El {
 }
 
 pub(in crate::rune_ui) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
+    if needs_sign_in(ui) {
+        return (Vec::new(), super::reauth_view(ui, p));
+    }
     let refresh = controls::button(
         p,
         "slippy-refresh",
         tr("Refresh"),
         ButtonKind::Secondary,
         |ui, _| {
-            if visible(ui)
+            if member(ui).is_some()
                 && let Ok(handle) = slippy::handle()
             {
                 handle.refresh();
@@ -474,7 +495,7 @@ pub(in crate::rune_ui) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<E
 }
 
 fn select(ui: &mut Ui, ts: String) {
-    if visible(ui)
+    if member(ui).is_some()
         && let Ok(handle) = slippy::handle()
     {
         close_preview(ui);
@@ -596,7 +617,7 @@ fn thread(ui: &Ui, p: Paint, detail: &Detail) -> El {
         tr("Send to Slippy"),
         ButtonKind::Primary,
         move |ui, tx| {
-            if !visible(ui)
+            if member(ui).is_none()
                 || ui.lab_store.slippy.editor.reply.is_some()
                 || ui.lab_store.slippy.editor.draft.text.trim().is_empty()
             {

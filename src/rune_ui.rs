@@ -1577,6 +1577,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let setup = !ui.labs_open
         && match ui.pane {
             Pane::Meetings => meetings::setup_shown(ui),
+            #[cfg(target_os = "macos")]
+            Pane::Slippy => labs::slippy::needs_sign_in(ui),
             #[cfg(hex_capture)]
             Pane::Annotate => capture::annotate_setup_shown(ui),
             #[cfg(hex_capture)]
